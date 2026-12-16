@@ -36,3 +36,10 @@ collection so ordinary quotation and order reads never carry it, and only people
 
 API: `GET/PUT /api/quotes/{id}/referral`, `GET/PUT /api/sales/{id}/referral` (`{pct, architect_id?}`, pct 0–30, empty
 or 0 removes it), `GET /api/referral-payouts?status=&architect_id=`.
+
+## Leads from an architect's portal link
+
+A lead made from an architect's portal link (docs on the Architect portal) carries the share MADIO agreed with that
+architect (`studio_referral_pct`). Converting that lead to a quotation starts the quotation's referral share at that
+rate, with the architect as referrer, so the order's payout uses it without retyping. Staff with Incentives access can
+still change it on the quotation or the order.

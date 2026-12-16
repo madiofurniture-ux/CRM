@@ -27687,6 +27687,20 @@ async def set_sale_referral(sale_id: str, payload: ReferralShareIn, user: dict =
     return await _sale_referral_view(sale, user, roles)
 
 
+async def _carry_studio_referral(lead: dict, quote: dict, user: dict) -> None:
+    """A lead from an architect's portal link carries the share MADIO agreed with that architect (studio_referral_pct).
+    Its quotation starts with that referral share, so the order's payout uses it without retyping."""
+    try:
+        pct = rshare.clean_pct(lead.get("studio_referral_pct"))
+    except ValueError:
+        return
+    if not pct:
+        return
+    architect = await _architect_card((await _deal_architect(quote, user)).get("architect_id", ""), user)
+    if architect and not await _referral_share_doc(user, quote_id=quote["id"]):
+        await _keep_referral_share(user, pct, architect, quote_id=quote["id"])
+
+
 @api.get("/quotes/{quote_id}/referral")
 async def get_quote_referral(quote_id: str, user: dict = Depends(get_current_user)):
     roles = await _referral_roles(user)
@@ -29059,6 +29073,7 @@ async def lead_to_quote(lead_id: str, user: dict = Depends(get_current_user)):
     await db.leads.update_one(
         tenancy.scope({"id": lead_id}, "leads", user), {"$set": {"stage": "Quoted"}})
     await record_activity("quote", quote["id"], "convert", user, note=f"From lead {lead_id}")
+    await _carry_studio_referral(lead, quote, user)
     await _ensure_primary_quote(lead_id, user)
     await _sync_quote_opportunity(quote["id"], user)
     await run_stage_automation("quotes", None, quote, user, created=True)

@@ -241,3 +241,25 @@ def test_a_second_order_on_the_same_project_leaves_the_first_orders_payout_alone
     assert view["payout"] is None
     ok(c.put("/api/sales/sale-extra/referral", headers=H["boss"], json={"pct": 0}))
     assert _one(db, "commission_payouts", id=payout["id"]), "the first order's payout stays"
+
+
+def test_a_portal_lead_carries_the_architects_agreed_share_onto_its_quotation_and_order(world):
+    """A lead made from an architect's portal link names the architect and the share MADIO agreed with them."""
+    c, db = world
+    arch = ok(c.post("/api/architects", headers=H["boss"], json={"name": "Ar. Asha Rao", "type": "Designer",
+                                                                    "phone": "9876500014"}))
+    lead = ok(c.post("/api/leads", headers=H["boss"], json={
+        "date": "2026-12-16", "source": "Architect", "name": "Portal Buyer", "phone": "9000000250", "division": "Furniture", "reference": arch["name"],
+        "reference_type": "architect", "reference_id": arch["id"]}))
+    asyncio.run(db.leads.update_one({"id": lead["id"]}, {"$set": {"studio_referral_pct": 10}}))
+    quote = ok(c.post(f"/api/convert/lead-to-quote/{lead['id']}", headers=H["boss"]))
+    view = ok(c.get(f"/api/quotes/{quote['id']}/referral", headers=H["boss"]))
+    assert view["architect_id"] == arch["id"] and view["pct"] == 10
+
+    ok(c.post("/api/quote-lines", headers=H["boss"], json={
+        "quote_id": quote["id"], "description": "Kit", "qty": 1, "rate": 500000, "unit": "Set"}))
+    quote = ok(c.post(f"/api/quotes/{quote['id']}/save-total", headers=H["boss"], json={}))
+    sale = ok(c.post(f"/api/convert/quote-to-sale/{quote['id']}", headers=H["boss"]))
+    p = _one(db, "commission_payouts", payee_type="architect")
+    assert p["rate_pct"] == 10 and p["sale_id"] == sale["id"]
+    assert p["commission_amount"] == round(rshare.base_of(quote["grand_total"], quote.get("tax_total")) * 0.10, 2)
