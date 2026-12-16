@@ -391,3 +391,18 @@ def test_a_saved_message_list_with_nothing_for_orders_still_offers_the_order_def
     saved = [{"id": "hello", "name": "Hello", "for": ["lead"], "text": "Hi {first_name}"}]
     assert [t["id"] for t in wac.templates_for(saved, "lead")] == ["hello"]
     assert "order-confirmed" in [t["id"] for t in wac.templates_for(saved, "sale")]
+
+
+def test_an_order_without_its_own_lines_names_its_quotations_products():
+    async def go():
+        await _company()
+        await _quote("qi", phone="9000000011")
+        sale = {"id": "s2", "sale_no": "ZZ-SO-2", "date": "2026-11-05", "customer": "Mr. ZZ Suresh",
+                "quote_id": "qi", "phone": "9000000011", "by_user": ADMIN["name"], "value": 50000,
+                "created_at": "2026-11-05T00:00:00"}
+        await server.db.sales.insert_one(stamp(dict(sale), "sales", ADMIN))
+        out = await server.whatsapp_compose(server.WhatsAppCompose(record_type="sale", record_id="s2"), user=ADMIN)
+        assert out["values"]["items"] == "ZZ Sofa"
+        confirmed = next(t for t in out["templates"] if t["id"] == "order-confirmed")["filled"]
+        assert "It covers ZZ Sofa." in confirmed
+    run(go())
