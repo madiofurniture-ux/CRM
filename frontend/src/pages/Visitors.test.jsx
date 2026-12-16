@@ -7,7 +7,9 @@ import api from "@/lib/api";
 // returning customer brings their last architect and location (docs/VISITOR_TO_LEAD.md "Enter the architect once").
 jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn(), post: jest.fn(), put: jest.fn(), delete: jest.fn() },
   formatApiError: (d) => (typeof d === "string" ? d : "") }));
-jest.mock("react-router-dom", () => ({ useNavigate: () => jest.fn() }));
+let mockParams = "";
+const mockSetParams = jest.fn();
+jest.mock("react-router-dom", () => ({ useNavigate: () => jest.fn(), useSearchParams: () => [new URLSearchParams(mockParams), mockSetParams] }));
 jest.mock("@/components/Topbar", () => ({ onAdd, addLabel }) => (onAdd ? <button data-testid="topbar-add" onClick={onAdd}>{addLabel}</button> : null));
 jest.mock("@/components/guide/GuideProvider", () => ({ EmptyTip: () => null }));
 jest.mock("@/components/ColumnFilters", () => () => null);
@@ -37,7 +39,7 @@ beforeEach(() => {
     return Promise.resolve({ data: DATA[url.split("?")[0]] ?? [] });
   });
 });
-afterEach(() => { if (root) act(() => root.unmount()); document.body.innerHTML = ""; root = undefined; jest.clearAllMocks(); });
+afterEach(() => { mockParams = ""; if (root) act(() => root.unmount()); document.body.innerHTML = ""; root = undefined; jest.clearAllMocks(); });
 const $ = (s) => document.querySelector(s);
 const mount = async () => {
   const host = document.createElement("div");
@@ -215,4 +217,18 @@ test("a company switch replaces the Male / Female / Company chips", async () => 
   await act(async () => { $("[data-testid=vf-company]").click(); });
   expect($("[data-testid=vf-surname]")).toBeNull();
   expect($("[data-testid=vf-name]")).not.toBeNull();
+});
+
+// Home's "Log Visitor" shortcut (docs/TODAY_PANEL.md "Log Visitor shortcut") lands on /visitors?new=1: the form is
+// already open, attended by whoever is logging it, and the address is tidied so it doesn't open again.
+test("/visitors?new=1 opens the Log Visitor form once", async () => {
+  mockParams = "new=1";
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => { root.render(<Visitors />); });
+  await act(async () => {});
+  expect($("[data-testid=vf-source]")).not.toBeNull();
+  expect(mockSetParams).toHaveBeenCalled();
+  expect(mockSetParams.mock.calls[0][0].get("new")).toBeNull();
 });

@@ -3,6 +3,7 @@ import DashboardTabs from "@/components/home/DashboardTabs";
 import SalesDashboards from "@/pages/SalesDashboards";
 import SalesDashboard from "@/pages/SalesDashboard";
 import TodayPanel from "@/components/home/TodayPanel";
+import LogVisitorShortcut from "@/components/home/LogVisitorShortcut";
 import BusinessPulse from "@/pages/BusinessPulse";
 import { useAuth } from "@/context/AuthContext";
 
@@ -18,7 +19,11 @@ export default function HomeDashboards() {
   const canAccess = useAuth()?.canAccess || (() => false);
   const tabs = (
     <>
-      <DashboardTabs homeView={view} onPick={setView} />
+      {/* The everyday walk-in entry sits beside the dashboard strip, one tap from Home on phone and desktop. */}
+      <div className="flex flex-wrap items-center justify-between gap-2" data-testid="home-top-row">
+        <div className="min-w-0 max-w-full"><DashboardTabs homeView={view} onPick={setView} /></div>
+        <LogVisitorShortcut />
+      </div>
       <TodayPanel />
     </>
   );
