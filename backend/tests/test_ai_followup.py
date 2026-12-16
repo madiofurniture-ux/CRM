@@ -158,3 +158,20 @@ def test_another_company_cannot_draft_on_a_record():
     other = {"id": "u9", "tenant_id": "globex", "name": "ZZ Other", "role": "admin"}
     with pytest.raises(Exception):
         run(server.whatsapp_ai_draft(server.WhatsAppAiDraft(record_type="lead", record_id="l1"), other))
+
+def test_hindi_telugu_and_hinglish_private_notes_and_spelt_out_amounts_stay_out():
+    for note in ("लैंडिंग पचास हजार, नकद स्वीकार", "ల్యాండింగ్ ధర చెప్పాను", "నగదు ఇస్తారు",
+                 "nakad dega", "budget teen lakh", "पचास हज़ार रुपये", "యాభై వేలు"):
+        assert af.safe_note(note) == "", note
+    assert af.safe_note("ग्राहक अगले हफ्ते शोरूम आएंगे") == "ग्राहक अगले हफ्ते शोरूम आएंगे"
+    assert af.safe_note("వచ్చే వారం షోరూమ్‌కి వస్తారు") == "వచ్చే వారం షోరూమ్‌కి వస్తారు"
+
+
+def test_an_ai_draft_with_an_amount_in_words_or_a_private_word_in_hindi_or_telugu_is_refused():
+    ctx = {"record_type": "lead", "amount": "", "link": ""}
+    assert af.check_ai_text("नमस्ते, आपका सोफ़ा ₹पचास हज़ार में मिलेगा।", ctx) == ""
+    assert af.check_ai_text("నమస్తే, సోఫా యాభై వేలకు వస్తుంది.", ctx) == ""
+    assert af.check_ai_text("नमस्ते, नकद देने पर छूट मिलेगी।", ctx) == ""
+    assert af.check_ai_text("Hi, it comes to fifty thousand.", ctx) == ""
+    ok = "नमस्ते, क्या आप इस हफ्ते शोरूम आ सकते हैं?"
+    assert af.check_ai_text(ok, ctx) == ok

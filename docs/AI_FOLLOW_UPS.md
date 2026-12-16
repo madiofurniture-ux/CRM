@@ -23,6 +23,10 @@ for the admin and the promoters, so they never reach the AI.
 `check_ai_text()` throws a draft away when it mentions any amount other than the quotation's own total, or one of
 those private words; the ready-made message for the situation is used instead.
 
+The same holds in Hindi, Telugu and Hinglish (`PRIVATE_WORDS_IN`): a note that says नकद, లాండింగ్, nakad and the like,
+or spells out an amount (हज़ार, లక్ష, lakh, thousand, rupees), is left out, and an AI draft that spells out an amount
+(`MONEY_WORDS`) is refused, because a spelt-out amount can't be checked against the quotation's total.
+
 ## Without the AI
 
 When `ANTHROPIC_API_KEY` is not set on the server, the AI fails, or its draft is refused, the composer gets a
