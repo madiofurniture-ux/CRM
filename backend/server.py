@@ -37698,7 +37698,7 @@ async def public_studio_client(token: str):
                                             {"$inc": {"views": 1}, "$set": {"last_viewed_at": now_iso()}})
     return {"company": await _portal_company(viewer), "kind": "client", "client_name": c.get("client_name") or "",
             "architect": {"name": row.get("architect_name") or "", "firm": row.get("architect_firm") or ""},
-            "asked": bool(c.get("lead_id")),
+            "asked": c.get("lead_id") not in ("", None, "pending"),
             "kit": await _portal_kit_view(kit, viewer, c.get("selections") or {}, c.get("exclude") or [])}
 
 
@@ -37728,11 +37728,30 @@ async def public_studio_client_enquiry(token: str, payload: dict):
     if c.get("lead_id") and await db.leads.find_one(tenancy.scope({"id": c["lead_id"]}, "leads", writer), {"_id": 1}):
         await db.leads.update_one(tenancy.scope({"id": c["lead_id"]}, "leads", writer), {"$push": {"log": entry}})
         return {"ok": True, "again": True}
+    # One lead per link: claim the link first. A claim left by a request that died part-way is taken again after
+    # two minutes, and a failure below gives the claim back, so the client's enquiry is never lost.
+    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+    stale = (_dt.now(_tz.utc) - _td(minutes=2)).isoformat()
     claimed = await db.studio_client_links.update_one(
-        tenancy.scope({"id": c["id"], "lead_id": ""}, "studio_client_links", viewer), {"$set": {"lead_id": "pending"}})
-    if not claimed.modified_count:
+        tenancy.scope({"id": c["id"], "$or": [{"lead_id": {"$in": ["", None]}},
+                                              {"lead_id": "pending", "claimed_at": {"$lt": stale}}]},
+                      "studio_client_links", viewer),
+        {"$set": {"lead_id": "pending", "claimed_at": now_iso()}})
+    if not claimed.modified_count:                  # the same enquiry is being saved by a request a moment ago
         return {"ok": True, "again": True}
-    found = await _open_leads_by_phone(f["phone"], writer)
+    try:
+        return await _portal_enquiry_save(c, row, viewer, writer, kit, f, note, entry)
+    except Exception:
+        await db.studio_client_links.update_one(
+            tenancy.scope({"id": c["id"], "lead_id": "pending"}, "studio_client_links", viewer),
+            {"$set": {"lead_id": ""}})
+        raise
+
+
+async def _portal_enquiry_save(c: dict, row: dict, viewer: dict, writer: dict, kit: dict, f: dict, note: str,
+                               entry: dict) -> dict:
+    """The claimed enquiry: a note on an open Furniture lead on the same number, else a new Architect lead."""
+    found = await _open_leads_by_phone(f["phone"], writer, divisions=["Furniture"])
     if found:                                       # already an open lead on this number: a note there, no second lead
         await db.leads.update_one(tenancy.scope({"id": found[0]["id"]}, "leads", writer), {"$push": {"log": entry}})
         await db.studio_client_links.update_one(tenancy.scope({"id": c["id"]}, "studio_client_links", viewer),

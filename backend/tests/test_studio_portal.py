@@ -168,6 +168,45 @@ def test_a_second_client_on_a_number_with_an_open_lead_adds_a_note(portal):
     assert len(leads) == 1 and len(leads[0]["log"]) >= 2
 
 
+def test_an_open_lead_in_another_division_does_not_take_the_furniture_enquiry(portal):
+    client, db, k, _ = portal
+    asyncio.run(db.leads.insert_one({"id": "dw1", "tenant_id": TENANT, "name": "A", "phone": "9876511111",
+                                     "stage": "New", "division": "Doors & Windows", "divisions": ["Doors & Windows"],
+                                     "created_at": "2026-12-01T00:00:00+00:00", "log": []}))
+    tok = _link(client)["token"]
+    ct = client.post(f"/api/public/studio/{tok}/client-links", json={"kit_id": k["id"], "client_name": "A"}).json()["token"]
+    assert client.post(f"/api/public/studio-client/{ct}/enquiry", json={"name": "A", "phone": "9876511111"}).json() \
+        == {"ok": True, "again": False}
+    mine = asyncio.run(db.leads.find_one({"tenant_id": TENANT, "source": "Architect"}, {"_id": 0}))
+    assert mine and mine["division"] == "Furniture" and mine["architect_id"] == "a1"
+    assert asyncio.run(db.leads.find_one({"id": "dw1"}))["log"] == []
+
+
+def test_an_enquiry_left_half_saved_is_taken_again_and_a_failure_gives_the_claim_back(portal, monkeypatch):
+    client, db, k, _ = portal
+    tok = _link(client)["token"]
+    ct = client.post(f"/api/public/studio/{tok}/client-links", json={"kit_id": k["id"], "client_name": "A"}).json()["token"]
+    # a claim made a moment ago is the same enquiry being saved: no second lead
+    asyncio.run(db.studio_client_links.update_one({"token": ct}, {"$set": {"lead_id": "pending",
+                                                                       "claimed_at": server.now_iso()}}))
+    assert client.post(f"/api/public/studio-client/{ct}/enquiry", json={"name": "A", "phone": "9876522222"}).json()["again"]
+    assert client.get(f"/api/public/studio-client/{ct}").json()["asked"] is False
+    # a claim left by a request that died is taken again
+    asyncio.run(db.studio_client_links.update_one({"token": ct}, {"$set": {"claimed_at": "2026-01-01T00:00:00+00:00"}}))
+
+    async def boom(*a, **kw):
+        raise RuntimeError("database went away")
+    real = server._portal_enquiry_save
+    monkeypatch.setattr(server, "_portal_enquiry_save", boom)
+    with pytest.raises(RuntimeError):
+        client.post(f"/api/public/studio-client/{ct}/enquiry", json={"name": "A", "phone": "9876522222"})
+    assert asyncio.run(db.studio_client_links.find_one({"token": ct}))["lead_id"] == ""      # the claim is given back
+    monkeypatch.setattr(server, "_portal_enquiry_save", real)
+    ok = client.post(f"/api/public/studio-client/{ct}/enquiry", json={"name": "A", "phone": "9876522222"})
+    assert ok.json() == {"ok": True, "again": False}
+    assert asyncio.run(db.leads.count_documents({"tenant_id": TENANT, "source": "Architect"})) == 1
+
+
 def test_the_client_link_cap(portal, monkeypatch):
     client, _, k, _ = portal
     monkeypatch.setattr(sp, "CLIENT_LINKS_MAX", 1)
