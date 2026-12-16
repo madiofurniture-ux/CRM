@@ -118,6 +118,23 @@ def test_a_sofa_set_takes_the_two_seaters_place():
     assert out["total"] == 550000.0 and out["band"]["status"] == "within"
 
 
+
+def test_a_sofa_set_swaps_only_for_another_set_and_a_single_sofa_never_for_a_set():
+    """A set takes the 2-seater's place too, so swapping it for a single 3-seater (or a single one for a set) would
+    leave the kit a sofa short or a sofa over."""
+    sets = [P("SET1", "Verona 3+2 Sofa Set", 200000), P("SET2", "Milan 3+2 Sofa Set", 210000)]
+    singles = [P("S3", "Oslo 3 Seater Sofa", 190000), P("S2", "Oslo 2 Seater Sofa", 90000)]
+    rest = [P("BK", "King Bed", 150000), P("BQ", "Queen Bed", 120000), P("DN", "6 Seater Dining Set", 80000)]
+    out = sc.fill("2BHK", sets + singles + rest, make_id=_ids)
+    sofa = next(s for s in out["slots"] if s["label"] == "3-seater sofa")
+    picked_set = sofa["default_sku"].startswith("SET")
+    for o in sofa["options"]:
+        assert o.startswith("SET") == picked_set, (sofa["default_sku"], sofa["options"])
+    out = sc.fill("2BHK", sets[:1] + [P("S3", "Oslo 3 Seater Sofa", 60000), P("S2", "Oslo 2 Seater Sofa", 50000)] + rest,
+                  make_id=_ids)
+    sofa = next(s for s in out["slots"] if s["label"] == "3-seater sofa")
+    assert all(o.startswith("SET") == sofa["default_sku"].startswith("SET") for o in sofa["options"])
+
 def test_bad_requests():
     with pytest.raises(sc.ComboError):
         sc.fill("4BHK", collection())

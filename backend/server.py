@@ -37054,7 +37054,7 @@ async def studio_kit_from_template(payload: dict, user: dict = Depends(get_curre
     fields = _kit_or_400(skits.clean_fields, filled["fields"], partial=False)
     slots = _kit_or_400(skits.clean_slots, filled["slots"], new_id)
     combo = {"template": str(payload.get("template")), "sofa_style": str(payload.get("sofa_style") or "static"),
-             "collection": collection}
+             "collection": collection, "gaps": filled["gaps"], "notes": filled["notes"]}   # shown on the draft
     kit = await _kit_insert(fields, slots, user, {"combo": combo})
     view = await _kit_view(kit, user, roles)
     view["fill"] = {k: filled[k] for k in ("gaps", "notes", "total", "band")}
@@ -37082,7 +37082,7 @@ async def studio_kits_list(status: str = "", q: str = "", user: dict = Depends(g
         settings = await _kit_settings(user)
     out = []
     for k in rows:
-        slots = k.pop("slots", None) or []
+        slots = k.get("slots") or []
         if money_ok:
             try:
                 card = skits.price_card(k, skits.choose(slots), prods, settings)
@@ -37093,6 +37093,7 @@ async def studio_kits_list(status: str = "", q: str = "", user: dict = Depends(g
         k.pop("kit_price", None)
         k.pop("band_min", None)
         k.pop("band_max", None)
+        k.pop("slots", None)
         k["slots"] = len(slots)
         k["pieces"] = sum(int(s.get("qty") or 0) for s in slots)
         out.append(k)

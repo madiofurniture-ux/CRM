@@ -80,7 +80,7 @@ def test_templates_and_collections_for_builders_only(combos):
 def test_a_combo_is_filled_from_one_collection_inside_the_band(combos, tpl, style, beds):
     client, _ = combos
     k = _combo(client, template=tpl, sofa_style=style)
-    assert k["status"] == "Draft" and k["flat_type"] == tpl and k["combo"] == {"template": tpl, "sofa_style": style, "collection": "v-lc"}
+    assert k["status"] == "Draft" and k["flat_type"] == tpl and k["combo"] == {"template": tpl, "sofa_style": style, "collection": "v-lc", "gaps": [], "notes": []}
     assert k["band_min"] == 500000 and k["band_max"] == 600000
     assert k["fill"]["band"]["status"] == "within" and not k["fill"]["gaps"]
     assert k["card"]["band"] == {"min": 500000.0, "max": 600000.0, "status": "within"}
@@ -124,3 +124,17 @@ def test_partners_see_the_combo_price_and_swaps_but_never_cost(combos):
     lo = _do(client, "stockonly", "GET", "/api/studio/kits").json()["kits"]
     assert all("price" not in x and "band" not in x for x in lo)
 
+
+
+def test_the_kit_list_price_follows_a_target_kit_price_and_the_draft_keeps_its_warnings(combos):
+    client, _ = combos
+    small = _combo(client, collection="v-tz")
+    got = _do(client, "boss", "GET", f"/api/studio/kits/{small['id']}").json()
+    assert got["combo"]["gaps"] and got["combo"]["gaps"] == small["fill"]["gaps"]       # still there on reopening
+    assert "combo" not in _do(client, "rep1", "GET", f"/api/studio/kits/{small['id']}").text
+    k = _combo(client)
+    r = _do(client, "boss", "PUT", f"/api/studio/kits/{k['id']}", {"kit_price": 550000, "expected_revision": k["revision"]})
+    assert r.status_code == 200, r.text
+    detail = r.json()["card"]["price"]
+    row = next(x for x in _do(client, "boss", "GET", "/api/studio/kits").json()["kits"] if x["id"] == k["id"])
+    assert detail == 550000 and row["price"] == detail

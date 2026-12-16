@@ -246,8 +246,10 @@ def fill(template_key: str, pool: Iterable[dict], *, style: str = "static", band
         others = [p for p in every if p["sku"] != d["sku"]]
         if s["key"] == "sofa2":                         # a 3+2 set is never a 2-seater's swap
             others = [p for p in others if not p["_c"]["set"]]
+        elif s["key"] == "sofa3":                       # a set swaps only for a set (it takes the 2-seater's place too)
+            others = [p for p in others if bool(p["_c"]["set"]) == bool(d["_c"]["set"])]
         if s["kind"] == "sofa":                         # same seats (or unknown) first, either style, nearest price
-            rank = lambda p: 0 if p["_c"]["seats"] in (s.get("seats"), None) or (s["key"] == "sofa3" and p["_c"]["set"]) else 1  # noqa: E731
+            rank = lambda p: 0 if p["_c"]["seats"] in (s.get("seats"), None) or p["_c"]["set"] else 1  # noqa: E731
         else:
             rank = lambda p: -_fits(s, p["_c"], style)  # noqa: E731
         others.sort(key=lambda p: (rank(p), abs(_money(p["mrp"]) - price), p["sku"]))

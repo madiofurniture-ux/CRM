@@ -220,7 +220,7 @@ function KitList() {
 
 function KitDetail({ id }) {
   const nav = useNavigate();
-  const fill = useLocation().state?.fill;
+  const navFill = useLocation().state?.fill;
   const [kit, setKit] = useState(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
@@ -307,12 +307,12 @@ function KitDetail({ id }) {
             <button type="button" disabled={busy} onClick={del} className={`${btn} text-[var(--color-danger)] ml-auto`}><Trash2 size={14} /> Delete</button>
           )}
         </div>
-        {fill && kit.status === "Draft" && (fill.gaps?.length > 0 || fill.notes?.length > 0) && (
+        {(() => { const fill = kit.combo || navFill; return fill && kit.status === "Draft" && (fill.gaps?.length > 0 || fill.notes?.length > 0) && (
           <section className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 space-y-1" data-testid="kit-fill-notes">
             <div className="font-semibold text-sm">Check these before you publish</div>
             {[...(fill.gaps || []), ...(fill.notes || [])].map((g) => <div key={g}>{g}</div>)}
           </section>
-        )}
+        ); })()}
         {kit.status === "Published" && kit.can_manage && (
           <p className="text-xs text-[var(--color-text-muted)]">A published kit is locked so quotations always match it. Make a new version to change it.</p>
         )}
