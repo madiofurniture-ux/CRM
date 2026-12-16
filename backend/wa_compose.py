@@ -13,7 +13,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
-RECORD_TYPES = ("lead", "quote", "customer")
+RECORD_TYPES = ("lead", "quote", "customer", "sale")
 MAX_TEMPLATES = 40
 MAX_TEXT = 1000
 SHARE_DAYS = 60                       # how long a quotation link keeps working
@@ -32,12 +32,18 @@ FIELDS = {
     "amount": "Quotation total",
     "valid_until": "Quotation valid until",
     "link": "Link that opens the quotation PDF",
+    "order_no": "Sales order number",
+    "items": "What the quotation or order is for, by name and quantity (never prices)",
+    "delivery": "Where the order's delivery stands (Dispatched, Delivered …)",
 }
+
+# The most products named in {items}; the rest are counted ("and 3 more").
+ITEMS_SHOWN = 4
 
 DEFAULT_TEMPLATES = [
     {"id": "quote", "name": "Send quotation", "for": ["quote"],
      "text": "Hi {first_name}, thank you for your time with {company}. Your quotation {quote_no} "
-             "for ₹{amount} is here:\n{link}\n\nIt is valid until {valid_until}. Happy to walk you through it "
+             "for ₹{amount} is here:\n{link}\n\nIt covers {items}. It is valid until {valid_until}. Happy to walk you through it "
              "or make changes.\n– {staff}, {company}"},
     {"id": "quote-follow-up", "name": "Quotation follow-up", "for": ["quote"],
      "text": "Hi {first_name}, did you get a chance to look at quotation {quote_no}?\n{link}\n\n"
@@ -48,12 +54,18 @@ DEFAULT_TEMPLATES = [
     {"id": "thank-you", "name": "Thank you for visiting", "for": ["lead", "customer"],
      "text": "Hi {first_name}, thank you for visiting {company} today. It was a pleasure meeting you. "
              "I'll share the details we discussed shortly.\n– {staff}"},
-    {"id": "site-visit", "name": "Site visit", "for": ["lead", "quote", "customer"],
-     "text": "Hi {first_name}, our team would like to visit your site to take measurements. Could you share "
-             "a convenient day and time, and the site location?\n– {staff}, {company}"},
-    {"id": "payment-reminder", "name": "Payment reminder", "for": ["quote", "customer"],
+    {"id": "order-confirmed", "name": "Order confirmed", "for": ["sale"],
+     "text": "Hi {first_name}, thank you for your order with {company}. Your order {order_no} is confirmed. "
+             "It covers {items}. Order value: ₹{amount}.\n\nWe'll keep you posted on production and delivery.\n– {staff}, {company}"},
+    {"id": "order-update", "name": "Delivery update", "for": ["sale"],
+     "text": "Hi {first_name}, this is {staff} from {company} about your order {order_no}. Right now {delivery}. "
+             "Please share a convenient time for delivery and installation."},
+    {"id": "payment-reminder", "name": "Payment reminder", "for": ["quote", "customer", "sale"],
      "text": "Hi {first_name}, a gentle reminder about the pending payment on your order with {company}. "
              "Please let us know once it's done, or if you have any questions.\n– {staff}"},
+    {"id": "site-visit", "name": "Site visit", "for": ["lead", "quote", "customer", "sale"],
+     "text": "Hi {first_name}, our team would like to visit your site to take measurements. Could you share "
+             "a convenient day and time, and the site location?\n– {staff}, {company}"},
 ]
 
 
@@ -118,7 +130,7 @@ def clean_templates(rows: Any) -> list:
                                f"fill in. Use one of: {', '.join('{' + f + '}' for f in FIELDS)}.")
         kinds = r.get("for") or []
         if not isinstance(kinds, list) or any(k not in RECORD_TYPES for k in kinds):
-            raise ComposeError(f"“{name}”: pick where it's used from leads, quotations and customers.")
+            raise ComposeError(f"“{name}”: pick where it's used from leads, quotations, customers and sales orders.")
         rid = _slug(_s(r.get("id")) or name)
         base, n = rid, 2
         while rid in seen:
@@ -131,7 +143,11 @@ def clean_templates(rows: Any) -> list:
 def templates_for(saved: Any, record_type: str) -> list:
     """The messages offered on a record: the company's own list when it has saved one, else the defaults."""
     rows = saved if isinstance(saved, list) and saved else DEFAULT_TEMPLATES
-    return [dict(t) for t in rows if not t.get("for") or record_type in t["for"]]
+    out = [dict(t) for t in rows if not t.get("for") or record_type in t["for"]]
+    if not out and rows is not DEFAULT_TEMPLATES:
+        # A list saved before this kind of record had messages (sales orders came later): its defaults, not nothing.
+        out = [dict(t) for t in DEFAULT_TEMPLATES if not t.get("for") or record_type in t["for"]]
+    return out
 
 
 def money_text(v: Any) -> str:
@@ -177,6 +193,45 @@ def fill(text: str, values: dict) -> str:
                  "\n".join(lines))
     out = re.sub(r"[ \t]+\n", "\n", out)
     return re.sub(r"\n{3,}", "\n\n", out).strip()
+
+
+def items_text(lines: Any, shown: int = ITEMS_SHOWN) -> str:
+    """'ZZ Sofa, 2 × Dining chair and 3 more' from quotation or order lines: names and quantities only. Prices,
+    rates, landing costs and any cash split are never read here, so a message can't carry them."""
+    names = []
+    for ln in lines or []:
+        if not isinstance(ln, dict) or ln.get("is_heading") or ln.get("type") == "heading":
+            continue
+        name = _s(ln.get("product_name") or ln.get("item_name") or ln.get("name") or ln.get("description"))
+        name = re.sub(r"\s+", " ", name.split("\n")[0])[:60].strip()
+        if not name:
+            continue
+        try:
+            qty = float(ln.get("qty") or ln.get("quantity") or 1)
+        except (TypeError, ValueError):
+            qty = 1
+        q = int(qty) if qty == int(qty) else round(qty, 2)
+        names.append(f"{q} × {name}" if qty and qty != 1 else name)
+    if not names:
+        return ""
+    head, rest = names[:shown], len(names) - shown
+    if rest > 0:
+        return f"{', '.join(head)} and {rest} more"
+    return head[0] if len(head) == 1 else f"{', '.join(head[:-1])} and {head[-1]}"
+
+
+def delivery_text(sale: dict) -> str:
+    """Where an order stands, as part of a sentence for the customer ("it has been dispatched"): its delivery status
+    from the challans, else the fulfilment roll-up of its lines. "" when neither says."""
+    d = _s(sale.get("delivery_status")).lower()
+    words = {"partly dispatched": "part of it has been dispatched", "dispatched": "it has been dispatched",
+             "partly delivered": "part of it has been delivered", "delivered": "it has been delivered"}
+    if d in words:
+        return words[d]
+    f = _s(sale.get("fulfilment_status"))
+    return {"awaiting_procurement": "it is being prepared", "partially_ready": "part of it is ready",
+            "ready_for_dispatch": "it is ready for dispatch", "dispatched": "it has been dispatched",
+            "installed": "it has been installed"}.get(f, "")
 
 
 def valid_until(quote: dict) -> str:

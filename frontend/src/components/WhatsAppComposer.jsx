@@ -5,6 +5,7 @@ import api, { formatApiError } from "@/lib/api";
 import Dialog from "@/components/ui/Dialog";
 import PhoneField from "@/components/PhoneField";
 import { fmtDate } from "@/lib/format";
+import { preferredWhatsAppMode, setPreferredWhatsAppMode, whatsappHref } from "@/lib/whatsapp";
 
 /** wa.me digits for a number and its country code, "" when WhatsApp couldn't open it (mirrors wa_compose.wa_number). */
 export function composerNumber(phone, code = "+91") {
@@ -19,39 +20,50 @@ export function composerNumber(phone, code = "+91") {
   return d.length >= 6 && d.length <= 14 ? `${cc}${d}` : "";
 }
 
+const DRAFT_ID = "__draft";
+
 /**
- * Send a WhatsApp message about a lead, quotation or customer from the staff member's own WhatsApp
+ * Send a WhatsApp message about a lead, quotation, customer or sales order from the staff member's own WhatsApp
  * (docs/WHATSAPP.md "Composer and quotation links"). Pick a ready message (filled in by the server with the
  * record's details; a quotation's carries a link that opens its PDF), edit it, check the number (type one when the
  * record has none), and "Open WhatsApp" opens the chat with the text in place. What was sent is written on the
  * record's timeline. Render it only while open.
+ *
+ * `initialText` (optional) opens the composer on a message another screen wrote, such as an AI follow-up draft,
+ * shown first as `initialLabel`; the ready messages stay one tap away. Nothing is ever sent by the CRM itself.
  */
-export default function WhatsAppComposer({ recordType, recordId, onClose, onSent }) {
+export default function WhatsAppComposer({ recordType, recordId, onClose, onSent, initialText = "", initialLabel = "Suggested" }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [templateId, setTemplateId] = useState("");
   const [text, setText] = useState("");
   const [phone, setPhone] = useState("");
   const [code, setCode] = useState("+91");
+  const [mode, setMode] = useState(preferredWhatsAppMode);
 
   useEffect(() => {
     let live = true;
     api.post("/whatsapp/compose", { record_type: recordType, record_id: recordId, origin: window.location.origin })
       .then(({ data: d }) => {
         if (!live) return;
-        setData(d);
         setPhone(d.phone || "");
         setCode(d.phone_country_code || "+91");
-        const first = d.templates?.[0];
+        const draft = String(initialText || "").trim();
+        const list = draft ? [{ id: DRAFT_ID, name: initialLabel || "Suggested", filled: draft }, ...(d.templates || [])]
+          : (d.templates || []);
+        setData({ ...d, templates: list });
+        const first = list[0];
         if (first) { setTemplateId(first.id); setText(first.filled); }
       })
       .catch((e) => live && setError(formatApiError(e?.response?.data?.detail) || "Couldn't open the composer"));
     return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [recordType, recordId]);
 
   const template = useMemo(() => data?.templates?.find((t) => t.id === templateId), [data, templateId]);
   const number = composerNumber(phone, code);
-  const href = number ? `https://wa.me/${number}?text=${encodeURIComponent(text)}` : "";
+  const href = number ? whatsappHref(number, text, mode) : "";
+  const pickMode = (m) => { setMode(m); setPreferredWhatsAppMode(m); };
 
   const pick = (id) => {
     setTemplateId(id);
@@ -63,7 +75,8 @@ export default function WhatsAppComposer({ recordType, recordId, onClose, onSent
     // The browser follows the link itself (a plain <a>, so no popup blocker); this only records it.
     api.post("/whatsapp/sent", {
       record_type: recordType, record_id: recordId, phone, phone_country_code: code, text,
-      template_id: template?.id || "", template_name: template?.name || "",
+      template_id: template && template.id !== DRAFT_ID ? template.id : (template ? "draft" : ""),
+      template_name: template?.name || "",
     }).then(() => { toast.success("Logged on the timeline"); onSent?.(); })
       .catch((e) => toast.error(formatApiError(e?.response?.data?.detail) || "WhatsApp opened, but it wasn't logged"));
     onClose();
@@ -118,9 +131,19 @@ export default function WhatsAppComposer({ recordType, recordId, onClose, onSent
                 {data.share.views ? `, opened ${data.share.views} time${data.share.views === 1 ? "" : "s"} so far` : ""}. You can switch it off from the quotation.</span>
             </p>
           )}
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-[var(--color-text-muted)]">Open in</span>
+            <div className="inline-flex rounded-full border border-[var(--color-border)] overflow-hidden" role="radiogroup" aria-label="Open in">
+              {[["web", "WhatsApp Web"], ["app", "WhatsApp app"]].map(([m, label]) => (
+                <button key={m} type="button" role="radio" aria-checked={mode === m} onClick={() => pickMode(m)}
+                        className={`px-2.5 py-1 ${mode === m ? "bg-[var(--color-primary)] text-white" : "hover:bg-[var(--color-surface-muted)]"}`}
+                        data-testid={`wa-mode-${m}`}>{label}</button>
+              ))}
+            </div>
+          </div>
           <p className="text-xs text-[var(--color-text-muted)] flex items-start gap-1.5">
             <MessageCircle size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
-            <span>WhatsApp opens with this message ready. Press send there; the CRM writes it on the timeline.</span>
+            <span>WhatsApp opens with this message ready, from your own number. Nothing goes until you press send there; the CRM writes it on the timeline.</span>
           </p>
         </div>
       )}

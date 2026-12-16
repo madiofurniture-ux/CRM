@@ -35,3 +35,40 @@ export function logWhatsAppClick(context, { to, customerName = "", refType = "",
     context, to, customer_name: customerName, ref_type: refType, ref_id: refId,
   }).catch(() => {});
 }
+
+// ── Click-to-chat links any screen can use (the composer, and drafts from the AI follow-ups) ──────────────────
+// Free and needs no WhatsApp Business account: the link opens the staff member's own WhatsApp with the text in
+// place, and nothing is sent until they press send there. "app" is wa.me (the phone app, or WhatsApp's page that
+// offers the desktop app / WhatsApp Web); "web" opens web.whatsapp.com straight away, for staff working on a
+// computer with WhatsApp Web signed in.
+const MODE_KEY = "madio.whatsapp.mode";
+
+export function isPhoneDevice() {
+  if (typeof window === "undefined") return false;
+  const coarse = window.matchMedia?.("(pointer: coarse)")?.matches;
+  return !!coarse || /Android|iPhone|iPad|iPod/i.test(window.navigator?.userAgent || "");
+}
+
+/** "app" or "web": what this person picked last on this device, else the app on a phone and WhatsApp Web on a computer. */
+export function preferredWhatsAppMode() {
+  try {
+    const saved = window.localStorage.getItem(MODE_KEY);
+    if (saved === "app" || saved === "web") return saved;
+  } catch { /* private mode */ }
+  return isPhoneDevice() ? "app" : "web";
+}
+
+export function setPreferredWhatsAppMode(mode) {
+  try { window.localStorage.setItem(MODE_KEY, mode === "web" ? "web" : "app"); } catch { /* private mode */ }
+}
+
+/** The link that opens a chat with `number` (wa.me digits, country code first: 919876543210) and `text` typed in.
+ * "" with no number. */
+export function whatsappHref(number, text = "", mode = preferredWhatsAppMode()) {
+  const n = String(number || "").replace(/\D/g, "");
+  if (!n) return "";
+  const t = encodeURIComponent(text || "");
+  return mode === "web"
+    ? `https://web.whatsapp.com/send?phone=${n}${t ? `&text=${t}` : ""}`
+    : `https://wa.me/${n}${t ? `?text=${t}` : ""}`;
+}
