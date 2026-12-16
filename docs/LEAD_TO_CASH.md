@@ -65,6 +65,24 @@ quote once the order is cancelled; Salesforce lets you move a Closed Won opportu
 already activated stay as they are. MADIO follows the same idea and adds the guard: only an order with nothing
 recorded against it can be undone.
 
+## Orders made by Approve
+
+Until 13 Dec 2026 (PR #133) approving a quotation's discount also made a Confirmed sales order and project, so a
+quotation an admin was still building could become an order. **Admin → Data check → Orders made by mistake**
+(`GET /admin/mistaken-orders`) lists them: an order made from a quotation with no "convert" activity (Convert to Sale
+writes one) whose quotation was approved within five minutes of the order ("Made by Approve"), plus older orders made
+from a quotation before the fix with no Convert on record either ("No Convert on record", less sure). Go-live imports
+are left out. Each row shows what hangs off the order. Ticked rows go through Reopen quotation
+(`POST /admin/mistaken-orders/reopen`), so the same guard applies: an order with money, an invoice, a PO, a challan
+or a paid incentive is refused and stays. Admins and the "Convert quotations to sales" access only.
+
+Reopen also takes the architect's referral payout made for the order (by `sale_id`) while it is only Earned, and
+leaves the referral share on the quotation for the next order.
+
+Salesforce and Dynamics 365 handle the same clean-up as a report plus a mass update: a list of Closed Won
+opportunities with no close action, then Reopen Opportunity / back to an open stage for the ones picked. Activated
+orders are cancelled, not reopened, in both.
+
 ## Locked once it is an order
 
 A quotation that became a sales order is the record of what was sold:

@@ -26684,6 +26684,9 @@ _REOPEN_PROJECT_OK = {"a sales order", "quotations"}      # the order itself and
 
 async def _reopen_blockers(quote: dict, sale: dict, user: dict) -> tuple[list, dict | None]:
     found = [b for b in await _sale_blockers(sale, user) if b != "a project"]
+    if await db.commission_payouts.count_documents(tenancy.scope(
+            {"sale_id": sale["id"], "status": {"$nin": ["", None, "Earned"]}}, "commission_payouts", user), limit=1):
+        found.append("approved or paid incentives")
     if await db.sales_order_items.count_documents(tenancy.scope(
             {"sale_id": sale["id"], "po_id": {"$nin": [None, ""]}}, "sales_order_items", user), limit=1):
         if "purchase orders" not in found:
@@ -26712,7 +26715,8 @@ async def _reopen_blockers(quote: dict, sale: dict, user: dict) -> tuple[list, d
         if await db.commission_payouts.count_documents(tenancy.scope(
                 {"project_id": project["id"], "status": {"$nin": ["", None, "Earned"]}}, "commission_payouts", user),
                 limit=1):
-            found.append("approved or paid incentives")
+            if "approved or paid incentives" not in found:
+                found.append("approved or paid incentives")
     return found, project
 
 
@@ -26745,8 +26749,9 @@ async def quote_reopen(quote_id: str, payload: dict | None = None, user: dict = 
             refs.append(project["id"])
             removed["project"] = project.get("project_no", "")
             for coll, key in (("cashbooks", "wallets"), ("commission_payouts", "incentives")):
-                rows = await db[coll].find(tenancy.scope({"project_id": project["id"]}, coll, user),
-                                           {"_id": 0}).to_list(200)
+                q = {"project_id": project["id"]} if coll == "cashbooks" else \
+                    {"$or": [{"project_id": project["id"]}, {"sale_id": sale["id"]}]}
+                rows = await db[coll].find(tenancy.scope(q, coll, user), {"_id": 0}).to_list(200)
                 for r in rows:
                     await _to_recycle_bin(coll, r, user)
                 await db[coll].delete_many(tenancy.scope({"id": {"$in": [r["id"] for r in rows]}}, coll, user))
@@ -26757,6 +26762,18 @@ async def quote_reopen(quote_id: str, payload: dict | None = None, user: dict = 
             await _to_recycle_bin("tasks", t, user)
         await db.tasks.delete_many(tenancy.scope({"id": {"$in": [t["id"] for t in tasks]}}, "tasks", user))
         removed["tasks"] = len(tasks)
+        if not project:
+            # An architect's referral payout made for the order itself (sale_id) goes with it.
+            rows = await db.commission_payouts.find(tenancy.scope({"sale_id": sale["id"]}, "commission_payouts", user),
+                                                    {"_id": 0}).to_list(200)
+            for r in rows:
+                await _to_recycle_bin("commission_payouts", r, user)
+            await db.commission_payouts.delete_many(tenancy.scope({"id": {"$in": [r["id"] for r in rows]}},
+                                                                  "commission_payouts", user))
+            removed["incentives"] = len(rows)
+        # The referral share agreed on the quotation stays with it, ready for the next order.
+        await db.referral_shares.update_many(tenancy.scope({"sale_id": sale["id"]}, "referral_shares", user),
+                                             {"$set": {"sale_id": ""}})
         await db.sales_order_items.delete_many(tenancy.scope({"sale_id": sale["id"]}, "sales_order_items", user))
         await db.fulfilment_outbox.delete_many(tenancy.scope({"sale_id": sale["id"]}, "fulfilment_outbox", user))
         await _release_sale_reservation(sale["id"], user, why=f"{sale.get('sale_no') or 'Order'} reopened as a quotation")
@@ -26805,6 +26822,121 @@ async def _reopen_lead(lead_id: str, quote_id: str, user: dict) -> None:
     fresh = {**lead, field: target["label"]}
     await run_stage_automation("leads", lead.get(field), fresh, user)
     await _sync_lead_followup_task(fresh, user)
+
+
+# ── Orders that Approve made by mistake (docs/LEAD_TO_CASH.md "Orders made by Approve") ──────────────────────────────
+# Until Dec 13 2026 (PR #133) approving a quotation's discount also made a Confirmed sales order and project, so a
+# quotation an admin was still building became an order. Convert to Sale writes a "convert" activity on the order;
+# Approve wrote only an "approve" activity on the quotation. An order with no convert activity whose quotation was
+# approved in the minutes around its making came from Approve. Like Salesforce's report of Closed Won opportunities
+# with no close action, this only lists them: undoing is the admin's pick, one at a time or ticked together, through
+# the same Reopen as the quotation page (refused while money, an invoice, a PO, a challan or a paid incentive hangs off).
+APPROVE_CONVERT_FIX_AT = "2026-12-13T15:00:00+00:00"      # PR #133 live on Render: no order is made by Approve after this
+_APPROVE_WINDOW_S = 300
+
+
+def _iso_ts(v) -> Optional[float]:
+    from datetime import datetime as _dt, timezone as _tz
+    try:
+        d = _dt.fromisoformat(str(v or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=_tz.utc)
+    return d.timestamp()
+
+
+def _require_order_fixer(user: dict) -> None:
+    if user.get("role") != "admin" and not perm.has_special(user, "convert_quotes"):
+        raise HTTPException(status_code=403, detail="Only an admin, or someone with the \"Convert quotations to sales\" "
+                            "access, can see and undo orders made by mistake.")
+
+
+async def _mistaken_orders(user: dict) -> list:
+    sales = await db.sales.find(tenancy.scope({"quote_id": {"$nin": [None, ""]}, "source": {"$ne": "go-live import"}},
+                                              "sales", user), {"_id": 0, "line_items": 0}).to_list(None)
+    if not sales:
+        return []
+    sale_ids = [x["id"] for x in sales]
+    quote_ids = list({x["quote_id"] for x in sales})
+    converted = {a["entity_id"] async for a in db.activities.find(tenancy.scope(
+        {"entity": "sale", "action": "convert", "entity_id": {"$in": sale_ids}}, "activities", user),
+        {"_id": 0, "entity_id": 1})}
+    approvals: dict = {}
+    async for a in db.activities.find(tenancy.scope(
+            {"entity": "quote", "action": "approve", "entity_id": {"$in": quote_ids}}, "activities", user),
+            {"_id": 0, "entity_id": 1, "at": 1, "by_user": 1}):
+        approvals.setdefault(a["entity_id"], []).append(a)
+    quotes = {q["id"]: q async for q in db.quotes.find(tenancy.scope({"id": {"$in": quote_ids}}, "quotes", user),
+                                                         {"_id": 0})}
+    fix_at = _iso_ts(APPROVE_CONVERT_FIX_AT)
+    out = []
+    for sale in sales:
+        if sale["id"] in converted:
+            continue
+        made = _iso_ts(sale.get("created_at"))
+        quote = quotes.get(sale["quote_id"]) or {}
+        near = [a for a in approvals.get(sale["quote_id"], [])
+                if made is not None and (t := _iso_ts(a.get("at"))) is not None and -60 <= made - t <= _APPROVE_WINDOW_S]
+        approved_at = _iso_ts(quote.get("approved_at"))
+        by_approve = bool(near) or (made is not None and approved_at is not None
+                                    and -60 <= made - approved_at <= _APPROVE_WINDOW_S)
+        if by_approve:
+            how = "approve"
+        elif made is not None and fix_at is not None and made < fix_at and sale.get("converted_by"):
+            how = "no_record"          # made from a quotation before the fix, with no Convert on record either
+        else:
+            continue
+        found, _project = await _reopen_blockers(quote or {"id": sale["quote_id"]}, sale, user) if quote else (["no quotation"], None)
+        out.append({
+            "sale_id": sale["id"], "sale_no": sale.get("sale_no", ""), "date": sale.get("date", ""),
+            "created_at": sale.get("created_at", ""), "division": sale.get("division", ""),
+            "customer": sale.get("customer", ""), "value": lc.money(sale.get("value")), "paid": lc.money(sale.get("paid")),
+            "quote_id": sale["quote_id"], "quote_no": quote.get("quote_no") or sale.get("quote_ref", ""),
+            "converted_by": sale.get("converted_by", ""), "owner": sale.get("by_user", ""),
+            "approved_by": (near[0].get("by_user") if near else quote.get("approved_by", "")) or "",
+            "how": how, "sure": "high" if how == "approve" else "low",
+            "blockers": found, "money_received": lc.money(sale.get("paid")) > 0 or "payments" in found,
+            "can_reopen": not found,
+        })
+    out.sort(key=lambda r: (r["division"], r["created_at"]))
+    return out
+
+
+@api.get("/admin/mistaken-orders")
+async def list_mistaken_orders(user: dict = Depends(get_current_user)):
+    """Orders made by Approve (and older ones made from a quotation with no Convert on record), with what hangs off
+    each. Read-only."""
+    _require_order_fixer(user)
+    rows = await _mistaken_orders(user)
+    return {"orders": rows, "count": len(rows), "fix_at": APPROVE_CONVERT_FIX_AT,
+            "can_reopen": sum(1 for r in rows if r["can_reopen"])}
+
+
+@api.post("/admin/mistaken-orders/reopen")
+async def reopen_mistaken_orders(payload: dict, user: dict = Depends(get_current_user)):
+    """Reopen the ticked quotations (only ones this list shows): each goes through Reopen quotation, so an order with
+    money, an invoice, a PO, a challan or a paid incentive is refused and left as it is. Every undo is in the recycle
+    bin and the Audit Trail."""
+    _require_order_fixer(user)
+    wanted = [str(q) for q in (payload or {}).get("quote_ids") or [] if q]
+    if not wanted:
+        raise HTTPException(status_code=400, detail="Tick the quotations to reopen.")
+    listed = {r["quote_id"] for r in await _mistaken_orders(user)}
+    results = []
+    for qid in dict.fromkeys(wanted):
+        if qid not in listed:
+            results.append({"quote_id": qid, "ok": False, "why": "Not on the list of orders made by mistake."})
+            continue
+        try:
+            res = await quote_reopen(qid, None, user)
+            results.append({"quote_id": qid, "ok": True, "quote_no": res["quote"].get("quote_no", ""),
+                            "order": res["removed"]["order"]})
+        except HTTPException as e:
+            results.append({"quote_id": qid, "ok": False, "why": str(e.detail)})
+    done = sum(1 for r in results if r["ok"])
+    await _audit("mistaken_orders_reopen", user, f"{done} of {len(results)} reopened")
+    return {"reopened": done, "results": results}
 
 
 @api.post("/quotes/{quote_id}/revise")
