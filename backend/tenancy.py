@@ -130,6 +130,8 @@ TENANT_COLLECTIONS = {
     "moodboards",
     "studio_kits",
     "commission_rules", "commission_payouts",
+    # The referring architect's / interior designer's share on a deal (referral_share.py, docs/REFERRAL_SHARE.md).
+    "referral_shares",
     "teams", "roles", "audit_log", "notification_logs",
     # Call log (cold calls etc.) — server.py "Call log" section.
     "calls",
