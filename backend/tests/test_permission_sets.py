@@ -72,7 +72,8 @@ def test_special_access_keeps_what_accounts_had_and_adds_from_roles_and_sets():
     assert perm.special_access({"role": "admin"}) == frozenset(perm.SPECIAL_ACCESS)
     assert perm.special_access({"role": "accountant"}) == (frozenset(perm.SPECIAL_ACCESS) - perm.GUARDED_SPECIAL
                                                            - {"convert_quotes", "amend_sales", "view_company_analytics"})
-    assert perm.special_access({"role": "user", "can_view_cost": True}) == frozenset()     # the old tick grants nothing
+    # the old tick shows no landing prices; it keeps the catalogue work it opened
+    assert perm.special_access({"role": "user", "can_view_cost": True}) == {"manage_catalogue"}
     assert perm.special_access({"role": "user"}) == frozenset()
     u = {"role": "user", "role_id": "r1", "permission_set_ids": ["p1"]}
     assert perm.special_access(u, [ROLE, SET_STOCK]) == {"view_cost"}
@@ -97,7 +98,8 @@ def test_landing_prices_and_cash_come_only_from_a_permission_set():
     role = {**ROLE, "special": ["view_cost", "view_cash", "split_payments", "run_payroll"]}
     promoters = {**SET_STOCK, "id": "p9", "name": "ZZ Landing prices and cash", "special": sorted(perm.GUARDED_SPECIAL)}
     in_role = {"role": "user", "role_id": "r1"}
-    assert perm.special_access(in_role, [role]) == {"run_payroll"}            # a Role's guarded ticks count for nothing
+    # a Role's guarded ticks count for nothing; its landing-price tick keeps catalogue work only
+    assert perm.special_access(in_role, [role]) == {"run_payroll", "manage_catalogue"}
     promoter = {"role": "user", "role_id": "r1", "permission_set_ids": ["p9"]}
     assert perm.special_access(promoter, [ROLE, promoters]) >= perm.GUARDED_SPECIAL
     acct = {"role": "accountant", "role_id": "r1", "permission_set_ids": ["p9"]}
@@ -168,7 +170,9 @@ def test_giving_a_set_opens_stock_and_landing_price_and_taking_it_away_closes_th
 def test_the_accountant_keeps_everything_it_had(api):
     client, _ = api
     # Everything it had; "Convert quotations to sales" came later and is given by a Role, not the account type.
-    assert set(client.get("/api/auth/me", headers=ACCTS).json()["special_access"]) == set(perm.SPECIAL_ACCESS) - {"convert_quotes", "amend_sales", "view_company_analytics"}
+    # Landing prices and cash (GUARDED_SPECIAL) came off on Dec 16 2026; catalogue work stays without the prices.
+    assert set(client.get("/api/auth/me", headers=ACCTS).json()["special_access"]) == \
+        set(perm.SPECIAL_ACCESS) - {"convert_quotes", "amend_sales", "view_company_analytics"} - perm.GUARDED_SPECIAL
 
 
 def test_a_stored_special_access_on_the_account_counts_for_nothing(api):

@@ -188,6 +188,11 @@ Have to be cautious with exposure to Audits."
   without it (`payment_split.without_cash`).
 - Roles & Permissions → People & access → **Landing prices and cash** lists who sees them and what still says so but no
   longer counts (`GET /admin/access/guarded`).
+- **Catalogue work** (`manage_catalogue`, the owner's choice Dec 16 2026): product pictures, product documents (datasheets),
+  product details (attributes) and editing a virtual item's own fields, without landing prices. The vendor's price,
+  code and markup stay hidden and cannot be changed through it. Anyone whose landing-price access stopped counting
+  (a Role's tick, the old personal tick, the Accountant account type) keeps catalogue work. Importing vendor
+  catalogues, vendor brochures, re-pricing, D&W vendor rates, price lists and project costing stay with landing prices.
 - Not covered yet: single cash receipts on a sales order's payment list (mode Cash / Other) still show to whoever can open
   the order.
 

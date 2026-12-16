@@ -15,7 +15,10 @@ import server  # noqa: E402
 import tenancy  # noqa: E402
 
 ADMIN = {"id": "u1", "tenant_id": "madio", "name": "Admin", "role": "admin", "username": "admin"}
-ACCOUNTANT = {"id": "u2", "tenant_id": "madio", "name": "Accounts", "role": "accountant", "username": "acc"}
+# The accountant given the "Landing prices and cash" permission set (the split is no longer the account type's own).
+ACCOUNTANT = {"id": "u2", "tenant_id": "madio", "name": "Accounts", "role": "accountant", "username": "acc",
+              "special_access": ["split_payments", "view_cash", "view_cost"]}
+PLAIN_ACCOUNTANT = {"id": "u4", "tenant_id": "madio", "name": "Accounts 2", "role": "accountant", "username": "acc2"}
 STAFF = {"id": "u3", "tenant_id": "madio", "name": "Ravi", "role": "staff", "username": "ravi"}
 OTHER = {"id": "u9", "tenant_id": "studio", "name": "S", "role": "admin", "username": "s"}
 
@@ -106,6 +109,7 @@ def test_summary_without_a_plan_still_shows_receipts_by_mode():
 def test_only_owner_and_accountant_hold_the_permission():
     assert perm.has_special(ADMIN, "split_payments")
     assert perm.has_special(ACCOUNTANT, "split_payments")
+    assert not perm.has_special(PLAIN_ACCOUNTANT, "split_payments")
     assert not perm.has_special(STAFF, "split_payments")
 
 

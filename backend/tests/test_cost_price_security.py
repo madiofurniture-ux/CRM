@@ -58,11 +58,13 @@ def test_admin_sees_real_cost_and_margin():
     assert out["margin"] == MARGIN
 
 
-def test_accountant_sees_real_cost():
-    """Accountants are the other half of the existing _can_see_vendor_names
-    pair; cost is purchase-side commercial data they legitimately reconcile."""
+def test_landing_price_set_holder_sees_real_cost_and_the_plain_accountant_does_not():
+    """Dec 16 2026 (owner, for audits): landing prices only for administrators and whoever holds the
+    "Landing prices and cash" permission set; the accountant account type no longer carries them."""
+    holder = {**ACCOUNTANT, "special_access": ["view_cost"]}
+    assert server.redact_inventory({"sku": "S", "cost": COST, "margin": MARGIN}, holder)["cost"] == COST
     out = server.redact_inventory({"sku": "S", "cost": COST, "margin": MARGIN}, ACCOUNTANT)
-    assert out["cost"] == COST
+    assert "cost" not in out and "margin" not in out
 
 
 def test_non_admin_response_has_no_cost_field_at_all():

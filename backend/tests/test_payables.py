@@ -29,7 +29,7 @@ ROLES = {"accounts": [grant("cashbook", "view", "create")],
 
 ADMIN = {"id": "u1", "tenant_id": "madio", "name": "Admin", "role": "admin", "username": "admin"}
 ACCOUNTS = {"id": "u2", "tenant_id": "madio", "name": "Asha", "role": "user", "role_id": "role-accounts",
-            "username": "asha"}
+            "username": "asha", "special_access": ["view_cash"]}         # holds the "Landing prices and cash" set
 SITE = {"id": "u3", "tenant_id": "madio", "name": "Ravi", "role": "user", "role_id": "role-cash-own", "username": "ravi"}
 ROLELESS = {"id": "u4", "tenant_id": "madio", "name": "New", "role": "user", "username": "new"}
 OTHER = {"id": "u9", "tenant_id": "studio", "name": "S", "role": "admin", "username": "s"}

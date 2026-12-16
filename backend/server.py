@@ -29237,6 +29237,17 @@ def _require_cost_holder(user: dict, what: str = "do this") -> None:
         raise HTTPException(status_code=403, detail=f"Only people who can see landing prices can {what}")
 
 
+def _can_do_catalogue_work(user: dict) -> bool:
+    """Catalogue work (product pictures, documents, product details and the virtual catalogue's own fields): landing-price
+    holders, and anyone given "Catalogue work" (manage_catalogue), who does it without seeing landing prices."""
+    return _can_see_cost_prices(user) or perm.has_special(user, "manage_catalogue")
+
+
+def _require_catalogue_worker(user: dict, what: str = "do this") -> None:
+    if not _can_do_catalogue_work(user):
+        raise HTTPException(status_code=403, detail=f"Only people with catalogue work access can {what}")
+
+
 async def _require_product_view(user: dict) -> None:
     """Virtual items are quoted and shown to visitors, so anyone who works on
     quotations, invoices, stock, leads or walk-ins can see them (landing
@@ -29587,7 +29598,7 @@ async def picture_from_url(payload: dict, user: dict = Depends(get_current_user)
     fetched by the server from public addresses only, then re-encoded like an
     uploaded picture (its metadata dropped). Returns it as a data: URL for the
     review or the edit dialog to keep."""
-    _require_cost_holder(user, "add pictures to the virtual catalogue")
+    _require_catalogue_worker(user, "add pictures to the virtual catalogue")
     url = str((payload or {}).get("url") or "").strip()[:2000]
     try:
         data, _ = await asyncio.to_thread(safe_fetch.fetch, url, vcat.MAX_PICTURE_BYTES)
@@ -29977,9 +29988,14 @@ async def update_virtual_item(item_id: str, payload: dict, user: dict = Depends(
     """Edit a virtual item: MADIO's name, specification, description, price
     and pictures (`images`: the pictures to keep, in order; a new one as a
     data: URL)."""
-    _require_cost_holder(user, "edit the virtual catalogue")
+    _require_catalogue_worker(user, "edit the virtual catalogue")
     existing = await _virtual_or_404(item_id, user)
     payload = dict(payload or {})
+    if not _can_see_cost_prices(user):
+        # Catalogue work without landing prices: the vendor's price, code and markup stay as they are (the edit form
+        # never had them, and a blank must not wipe what the landing-price holder set).
+        for f in VIRTUAL_PRIVATE:
+            payload.pop(f, None)
     try:
         fields = vcat.clean_item(payload, partial=True)
         if "images" in payload:
@@ -35481,8 +35497,8 @@ async def studio_config(user: dict = Depends(get_current_user)):
             "can_save": perm.can(user, roles, "quotes", "create"), "can_edit": perm.can(user, roles, "quotes", "edit"),
             "max_items": studio.MAX_ITEMS, "variant_fields": list(studio.VARIANT_FIELDS),
             "estimate_note": studio.ESTIMATE_NOTE,
-            "can_manage": _can_see_cost_prices(user),
-            "can_manage_documents": _can_see_cost_prices(user) and perm.can(user, roles, "documents", "create"),
+            "can_manage": _can_do_catalogue_work(user),
+            "can_manage_documents": _can_do_catalogue_work(user) and perm.can(user, roles, "documents", "create"),
             "attribute_schema": sc.schema_view(await _picklists(user)),
             "datasheet_types": list(sc.DOC_TYPES), "audiences": list(sc.AUDIENCES),
             "limits": {"images": sc.MAX_PRODUCT_IMAGES, "image_mb": vcat.MAX_PICTURE_BYTES // 1048576,
@@ -35612,7 +35628,7 @@ async def _studio_detail(sku: str, user: dict) -> dict:
     out["image_rev"] = int(p.get("image_rev") or 0)
     out["datasheets"] = []
     if p.get("virtual") and p.get("id"):
-        manage = _can_see_cost_prices(user)
+        manage = _can_do_catalogue_work(user)
         rows = await db.documents.find(tenancy.scope({"entity_type": "virtual_item", "entity_id": p["id"]}, "documents", user),
                                        {"_id": 0}).sort("uploaded_at", -1).to_list(sc.MAX_DOCS_PER_PRODUCT + 5)
         out["datasheets"] = [sc.doc_view(d, sku, manage) for d in rows if manage or d.get("audience") == "architect"]
@@ -35644,7 +35660,7 @@ async def _virtual_by_sku(sku: str, user: dict, projection: dict | None = None) 
 async def studio_set_attributes(sku: str, payload: dict, user: dict = Depends(get_current_user)):
     """Set or clear attributes (a partial update: "" / null / [] clears one). Validated against the product's division and
     the company's controlled lists. Never touches price, size text, specification lines or any quotation."""
-    _require_cost_holder(user, "edit product attributes")
+    _require_catalogue_worker(user, "edit product attributes")
     item = await _virtual_by_sku(sku, user, {"_id": 0, "id": 1, "division": 1, "attributes": 1})
     raw = (payload or {}).get("attributes")
     try:
@@ -35704,7 +35720,7 @@ def _picture_data_url(raw: bytes, kind: str) -> str:
 @api.post("/studio/products/{sku}/images")
 async def studio_add_image(sku: str, file: UploadFile = File(...), alt: str = Form(""), caption: str = Form(""),
                            user: dict = Depends(get_current_user)):
-    _require_cost_holder(user, "manage product pictures")
+    _require_catalogue_worker(user, "manage product pictures")
     await _virtual_by_sku(sku, user, {"_id": 1})
     try:
         ext = sc.check_upload_name(file.filename, sc.IMAGE_EXTENSIONS)
@@ -35744,7 +35760,7 @@ async def studio_add_image(sku: str, file: UploadFile = File(...), alt: str = Fo
 async def studio_update_images(sku: str, payload: dict, user: dict = Depends(get_current_user)):
     """Reorder (`order`: every picture id), choose the primary (`primary`: an id) and edit alt text / captions
     (`meta`: {id: {alt, caption}}). `expected_rev` (the image_rev you loaded) turns a stale save into a 409."""
-    _require_cost_holder(user, "manage product pictures")
+    _require_catalogue_worker(user, "manage product pictures")
     payload = payload or {}
     exp = payload.get("expected_rev")
     try:
@@ -35771,7 +35787,7 @@ async def studio_update_images(sku: str, payload: dict, user: dict = Depends(get
 async def studio_delete_image(sku: str, image_id: str, user: dict = Depends(get_current_user)):
     """Remove one picture (by id). Retry-safe: a picture already gone is not an error. Its caption goes with it; the
     product's list thumbnail follows the new primary. Quotations already made keep the picture they were made with."""
-    _require_cost_holder(user, "manage product pictures")
+    _require_catalogue_worker(user, "manage product pictures")
 
     def drop(imgs, cur):
         keep = [x for x in imgs if sc.image_id(x) != image_id]
@@ -35818,7 +35834,7 @@ async def _store_datasheet(user: dict, raw: bytes, original: str) -> str:
 @api.post("/studio/products/{sku}/datasheets")
 async def studio_add_datasheet(sku: str, file: UploadFile = File(...), title: str = Form(""), doc_type: str = Form("Datasheet"),
                                revision: str = Form(""), audience: str = Form("internal"), user: dict = Depends(get_current_user)):
-    _require_cost_holder(user, "attach product documents")
+    _require_catalogue_worker(user, "attach product documents")
     await _require_permission("documents", "create", user)
     item = await _virtual_by_sku(sku, user, {"_id": 0, "id": 1, "sku": 1, "division": 1})
     try:
@@ -35846,7 +35862,7 @@ async def studio_update_datasheet(sku: str, doc_id: str, file: Optional[UploadFi
                                   audience: Optional[str] = Form(None), user: dict = Depends(get_current_user)):
     """Edit the details and/or replace the file. A replacement is stored first, the row switched over, and only then the old
     file removed, so a failure leaves the old document in place."""
-    _require_cost_holder(user, "change product documents")
+    _require_catalogue_worker(user, "change product documents")
     await _require_permission("documents", "edit", user)
     item, d = await _datasheet_or_404(sku, doc_id, user)
     try:
@@ -35873,7 +35889,7 @@ async def studio_update_datasheet(sku: str, doc_id: str, file: Optional[UploadFi
 
 @api.delete("/studio/products/{sku}/datasheets/{doc_id}")
 async def studio_delete_datasheet(sku: str, doc_id: str, user: dict = Depends(get_current_user)):
-    _require_cost_holder(user, "remove product documents")
+    _require_catalogue_worker(user, "remove product documents")
     await _require_permission("documents", "delete", user)
     item, d = await _datasheet_or_404(sku, doc_id, user)
     await db.documents.delete_one(tenancy.scope({"id": doc_id}, "documents", user))
@@ -35888,7 +35904,7 @@ async def studio_datasheet_file(sku: str, doc_id: str, download: bool = False, u
     catalogue itself), and the document either marked for architects or the caller a catalogue manager. Internal documents are a 404 to everyone else."""
     await _require_product_view(user)
     item, d = await _datasheet_or_404(sku, doc_id, user)
-    if d.get("audience") != "architect" and not _can_see_cost_prices(user):
+    if d.get("audience") != "architect" and not _can_do_catalogue_work(user):
         raise HTTPException(status_code=404, detail="Not found")
     return await _stored_file_response(str(d.get("file_url") or ""), d.get("file_name") or "", d.get("content_type") or "", download=download)
 

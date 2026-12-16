@@ -20,7 +20,8 @@ STRICT_ROLES = True
 ADMIN = {"id": "u1", "tenant_id": "madio", "name": "Admin", "role": "admin", "username": "admin"}
 OTHER = {"id": "u9", "tenant_id": "studio", "name": "S", "role": "admin", "username": "s"}
 FIELD = {"id": "u5", "tenant_id": "madio", "name": "Ravi", "role": "user", "username": "ravi", "role_id": "r-field"}
-FINANCE = {"id": "u6", "tenant_id": "madio", "name": "Sravani", "role": "user", "username": "sravani", "role_id": "r-fin"}
+FINANCE = {"id": "u6", "tenant_id": "madio", "name": "Sravani", "role": "user", "username": "sravani", "role_id": "r-fin",
+           "special_access": ["view_cash"]}                                   # holds the "Landing prices and cash" set
 RECEIPT = "data:image/jpeg;base64,AA"
 
 

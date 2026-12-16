@@ -30,7 +30,7 @@ import server  # noqa: E402
 from models import QuoteLineCreate  # noqa: E402
 
 ADMIN = {"id": "u1", "tenant_id": "madio", "name": "Admin", "role": "admin", "username": "admin"}
-MANAGER = {"id": "u2", "tenant_id": "madio", "name": "GK", "role": "user", "role_id": "", "can_view_cost": True}
+MANAGER = {"id": "u2", "tenant_id": "madio", "name": "GK", "role": "user", "role_id": "", "can_view_cost": True, "special_access": ["view_cost"]}  # holds the "Landing prices and cash" set (the old tick alone no longer shows them)
 FLOOR = {"id": "u3", "tenant_id": "madio", "name": "Rooth", "role": "user", "role_id": ""}
 OTHER = {"id": "u9", "tenant_id": "studio", "name": "S", "role": "admin", "username": "s"}
 

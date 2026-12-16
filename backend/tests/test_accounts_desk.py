@@ -40,9 +40,13 @@ def api(monkeypatch):
 
     async def seed():
         await db.roles.insert_many([{"id": f"role-{k}", "tenant_id": T, "name": k, "permissions": v} for k, v in ROLES.items()])
+        await db.roles.insert_one({"id": "set-cash", "tenant_id": T, "name": "Landing prices and cash", "kind": "permission_set",
+                                   "permissions": [], "special": ["split_payments", "view_cash", "view_cost"]})
         await db.users.insert_many([
             {"id": "a1", "tenant_id": T, "username": "boss", "name": "Boss", "role": "admin"},
-            {"id": "u1", "tenant_id": T, "username": "acc", "name": "Accounts", "role": "user", "role_id": "role-accounts"},
+            {"id": "u1", "tenant_id": T, "username": "acc", "name": "Accounts", "role": "user", "role_id": "role-accounts",
+             "permission_set_ids": ["set-cash"]},                               # holds "Landing prices and cash"
+            {"id": "u3", "tenant_id": T, "username": "acc2", "name": "Accounts Two", "role": "user", "role_id": "role-accounts"},
             {"id": "u2", "tenant_id": T, "username": "rep", "name": "Rep", "role": "user", "role_id": "role-sales-own"}])
         await db.sales.insert_many([
             {"id": "s1", "tenant_id": T, "sale_no": "SO-1", "customer": "Ravi", "customer_id": "c1", "value": 100000,
@@ -105,6 +109,9 @@ def test_accounts_sees_money_owed_due_received_requests_and_wallets(api):
 def test_privacy_mode_hides_wallet_balances(api):
     w = api.get("/api/accounts/desk", headers=h("u1", "acc")).json()["wallets"]
     assert w["hidden"] is True and w["total"] is None and all(i["balance"] is None for i in w["items"])
+    # Without the set, asking for the cash figures changes nothing (Dec 16 2026: cash for administrators and promoters).
+    w = api.get("/api/accounts/desk", params={"mask_other": False}, headers=h("u3", "acc2")).json()["wallets"]
+    assert w["hidden"] is True and w["total"] is None
 
 
 def test_a_rep_limited_to_own_records_gets_no_company_money(api):

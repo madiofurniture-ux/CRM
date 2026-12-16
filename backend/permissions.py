@@ -72,6 +72,7 @@ SPECIAL_ACCESS = {
     # Payments' Other part, vendor and manufacturer cash payments, P&L settlement spend). Without it the server always
     # masks them, whatever the request asks (owner, Dec 16 2026: audits).
     "view_cash": "See cash amounts (cash parts of payments, cashbook, privacy-masked figures)",
+    "manage_catalogue": "Catalogue work: product pictures, documents and details (landing prices stay hidden)",
 }
 
 # Landing prices and cash (owner, Dec 16 2026): "Except the admin and promoters no one should be able to see landing
@@ -81,6 +82,10 @@ SPECIAL_ACCESS = {
 # administrator can read off Users & access. Salesforce: field-level security granted by permission set only;
 # Dynamics: a field security profile given to named users.
 GUARDED_SPECIAL = frozenset({"view_cost", "view_cash", "split_payments"})
+# Catalogue work (pictures, documents, product details, the virtual catalogue's own fields) used to sit behind landing
+# prices. It has its own key so staff keep doing it without seeing them (owner's choice, Dec 16 2026). Anyone whose
+# landing-price access stopped counting (a Role tick, the old personal tick, the accountant) keeps catalogue work.
+CATALOGUE_FROM_COST = "manage_catalogue"
 # The account types that carry special access of their own, unchanged from before (never configurable away, so the
 # accounts login keeps exactly what it had). Everything else comes from a Role or a permission set.
 ACCOUNT_TYPE_SPECIAL = {
@@ -88,7 +93,8 @@ ACCOUNT_TYPE_SPECIAL = {
     # split_payments added Dec 2026 at the owner's request: the payment split is the owner's and the accountant's.
     # Dec 16 2026: view_cost and split_payments came off (GUARDED_SPECIAL); an administrator can give them back to the
     # accountant through a permission set.
-    "accountant": frozenset({"view_supplier_names", "view_project_money", "run_payroll", "manage_attendance"}),
+    "accountant": frozenset({"view_supplier_names", "view_project_money", "run_payroll", "manage_attendance",
+                             "manage_catalogue"}),
 }
 
 
@@ -202,11 +208,16 @@ def special_access(user: dict, roles: Optional[list[dict]] = None) -> frozenset:
     if user.get("role") == "admin":
         return frozenset(SPECIAL_ACCESS)
     out = set(ACCOUNT_TYPE_SPECIAL.get(user.get("role") or "", ())) - GUARDED_SPECIAL
-    # The person's own "Can see landing price" tick no longer grants anything (GUARDED_SPECIAL).
+    # The person's own "Can see landing price" tick no longer shows landing prices (GUARDED_SPECIAL); it keeps the
+    # catalogue work it used to open.
+    if user.get("can_view_cost"):
+        out.add(CATALOGUE_FROM_COST)
     for grant in grants_for(user, roles or []):
         guarded_ok = kind_of(grant) == SET_KIND
-        out.update(k for k in (grant.get("special") or [])
-                   if k in SPECIAL_ACCESS and (guarded_ok or k not in GUARDED_SPECIAL))
+        ticks = grant.get("special") or []
+        out.update(k for k in ticks if k in SPECIAL_ACCESS and (guarded_ok or k not in GUARDED_SPECIAL))
+        if "view_cost" in ticks and not guarded_ok:      # a Role's landing-price tick: catalogue work stays
+            out.add(CATALOGUE_FROM_COST)
     return frozenset(out)
 
 
