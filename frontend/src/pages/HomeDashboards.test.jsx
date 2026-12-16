@@ -6,6 +6,7 @@ jest.mock("@/pages/SalesDashboards", () => ({ __esModule: true, default: ({ tabs
 jest.mock("@/pages/SalesDashboard", () => ({ __esModule: true, default: ({ tabs }) => <div data-testid="figures">{tabs}</div> }));
 jest.mock("@/components/home/DashboardTabs", () => ({ __esModule: true,
   default: ({ onPick }) => <button data-testid="pick-figures" onClick={() => onPick("figures")}>figures</button> }));
+jest.mock("@/components/home/TodayPanel", () => ({ __esModule: true, default: () => <div data-testid="today" /> }));
 global.IS_REACT_ACT_ENVIRONMENT = true;
 
 let root;
@@ -17,6 +18,7 @@ const $ = (s) => document.querySelector(s);
 test("Home opens on the donut Dashboards, switches to Sales figures and remembers it", () => {
   mount();
   expect($("[data-testid=charts]")).not.toBeNull();
+  expect($("[data-testid=today]")).not.toBeNull();
   act(() => $("[data-testid=pick-figures]").click());
   expect($("[data-testid=figures]")).not.toBeNull();
   act(() => root.unmount()); root = undefined; document.body.innerHTML = "";

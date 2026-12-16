@@ -467,3 +467,29 @@ def quote_field_terms(preset: dict, extra: dict | None) -> list[str]:
         if value and f.get("term"):
             out.append(f["term"].replace("{value}", value))
     return out
+
+
+def office_bank_lines(office: dict) -> list:
+    """The company's bank account as saved in Master Data → Company & GST (the one its tax invoices print)."""
+    o = office or {}
+    rows = [("Name", o.get("bank_account_name") or o.get("legal_name")), ("Ac no", o.get("bank_account_no")),
+            ("Bank", o.get("bank_name")), ("Branch", o.get("bank_branch")), ("IFSC", o.get("bank_ifsc")),
+            ("UPI", o.get("upi_id"))]
+    if not (o.get("bank_account_no") or o.get("upi_id")):
+        return []
+    return [f"{k}: {str(v).strip()}" for k, v in rows if str(v or "").strip()]
+
+
+def with_seller(preset: dict, saved: dict | None, office: dict | None) -> dict:
+    """The preset with MADIO's own GSTIN and bank details for the quotation (docs/QUOTATIONS.md "Our GSTIN and bank
+    details on every quotation"). Each comes from the first place it is saved: the division's own (Master Data →
+    Quotations → Seller details), the division's standard preset, then the company's Company & GST record. Nothing is
+    made up: what isn't saved anywhere isn't printed."""
+    out = dict(preset)
+    own = ((saved or {}).get(out.get("division") or "") or {})
+    o = office or {}
+    out["seller_gstin"] = str(own.get("gstin") or out.get("seller_gstin") or o.get("gstin") or "").strip().upper()
+    out["seller_legal_name"] = str(own.get("legal_name") or out.get("seller_legal_name") or o.get("legal_name") or "").strip()
+    bank = [str(b).strip() for b in (own.get("bank") or []) if str(b).strip()]
+    out["bank"] = bank or list(out.get("bank") or []) or office_bank_lines(o)
+    return out

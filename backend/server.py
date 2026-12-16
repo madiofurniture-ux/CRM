@@ -52,6 +52,7 @@ import catalogue_pptx
 import brochure_rebrand
 import studio
 import studio_catalogue as sc
+import studio_kits as skits
 import stock_catalogue as stkcat
 import mockups
 import vendor_catalogue as vcat
@@ -109,6 +110,7 @@ import activity
 import lifecycle as lc
 import lead_response as lresp
 import lead_paging
+import lead_score
 import bulk_actions as bulk
 import credit_notes
 import eway_bill
@@ -1699,7 +1701,8 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
               normalize=None, redact=None, mask=None, personal: bool = False,
               list_filters: tuple = (), entity: str = None, after_delete=None,
               admin_writes: bool = False, write_module: str = None, delete_guard=None, after_update=None,
-              lean_list=None, delete_actions: tuple = ("delete",), pager=None, server_fields: tuple = ()):
+              lean_list=None, delete_actions: tuple = ("delete",), pager=None, server_fields: tuple = (),
+              list_scope=None):
     """`after_write`, when given, runs after a successful create/update with the
     saved document and the acting user — for side effects that must stay in
     lockstep with this collection's own writes (e.g. leads syncing a
@@ -1790,6 +1793,9 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
     time: when the request carries `page`, it answers instead of the full list, with
     `q` already holding every scope rule above (tenant, financial year, Role, division).
     Without `page` the list answers as before (docs/LEADS_PAGING.md).
+
+    `list_scope(q, roles, user) -> q` — optional async hook that narrows the list to what the caller may see when
+    that is decided by a parent record (a quotation line is visible when its quotation is).
     """
     async def _check_writer(user: dict, action: str) -> None:
         if admin_writes and user.get("role") != "admin":
@@ -1820,6 +1826,8 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
             q = _merge_visibility(q, _division_clause(user, roles, module))
         if personal:
             q = _merge_visibility(q, personal_visibility_query(user, collection))
+        if list_scope:
+            q = await list_scope(q, roles if module else [], user)
         if pager and request is not None and request.query_params.get("page"):
             return await pager(q, request, user)
         if lean_list:
@@ -5039,6 +5047,29 @@ async def lead_response_backfill(user: dict = Depends(require_admin)):
     return {"checked": checked, "marked": marked}
 
 
+async def _lead_scorer(user: dict):
+    """score(lead, has_quote=None) for this company's lead workflow (closed stages, stage probabilities)
+    (docs/LEAD_SCORE.md). Read once per request, used for every row."""
+    doc = await workflow_doc("lead", user)
+    stages = (doc or {}).get("stages") or tenancy.default_workflow("lead")
+    closed = [n for st in stages if st.get("terminal") for n in (st.get("key"), st.get("label"))]
+    points = {}
+    for st in stages:
+        if st.get("probability") is not None:
+            for n in (st.get("key"), st.get("label")):
+                if n:
+                    points[str(n)] = st["probability"]
+    today = lc.parse_date(lc.today_iso())
+
+    def run(lead: dict, has_quote=None):
+        try:
+            return lead_score.score(lead, closed=closed, stage_points=points, today=today, has_quote=has_quote)
+        except Exception:                      # a score is a hint: never break the list for one odd row
+            logger.exception("lead score failed")
+            return None
+    return run
+
+
 # ---------- Leads one page at a time (build plan session 4; lead_paging.py, docs/LEADS_PAGING.md) ----------
 async def _lead_stage_labels(user: dict) -> list:
     doc = await workflow_doc("lead", user)
@@ -5083,7 +5114,17 @@ async def _leads_page(q: dict, request: Request, user: dict) -> dict:
                                         meta["ids"])[skip:skip + size]
     else:
         rows = await db.leads.aggregate(lead_paging.pipeline(tenancy.scope(full, "leads", user), sort_key, direction, skip, size)).to_list(size)
-    out = {"rows": [_lead_out(r, user) for r in rows], "total": total, "page": page, "size": size,
+    scorer = await _lead_scorer(user)
+    # Which of this page's leads already have a live quotation, so the next step chases it rather than asking for
+    # another one (one read for the page, the same rule as the lead page).
+    page_ids = [r["id"] for r in rows if r.get("id")]
+    quoted: set = set()
+    if page_ids:
+        async for qd in db.quotes.find(tenancy.scope({"lead_id": {"$in": page_ids}, "stage": {"$nin": ["Lost", "lost"]}},
+                                                     "quotes", user), {"_id": 0, "lead_id": 1}):
+            quoted.add(qd.get("lead_id"))
+    out = {"rows": [{**_lead_out(r, user), "smart_score": scorer(r, has_quote=r.get("id") in quoted)} for r in rows],
+           "total": total, "page": page, "size": size,
            "value_total": round(value_total, 2)}
     if params.get("facets") == "stage":
         board, _ = lead_paging.build_filter(params, user, closed, skip_stage=True)
@@ -5736,7 +5777,17 @@ def _price_item(item: dict) -> dict:
     A row with both Width (mm) and Height (mm) filled (Doors & Windows) bills
     by area instead of by qty — the same W×H/90,000 formula lc.calc_line uses
     — with qty then read as a count of openings, not units."""
-    qty = lc.money(item.get("qty", 1)) or 1
+    # Nothing below zero, a discount up to 100% and GST up to the highest slab: a 250% discount used to make a
+    # negative line, and a negative GST rate took tax off the total (docs/QUOTATIONS.md "Numbers a line accepts").
+    # A quantity below zero prices the row at nothing (a blank or 0 quantity still counts as 1): clamping it to 0 let
+    # the "blank means 1" rule bill it as one unit. Saving one is refused (_check_builder_quantities).
+    negative_qty = lc.money(item.get("qty", 1)) < 0
+    for k in ("qty", "unit_rate", "w", "h"):
+        if k in item and lc.money(item.get(k)) < 0:
+            item[k] = 0
+    item["discount_pct"] = min(max(lc.money(item.get("discount_pct")), 0), 100)
+    item["gst_rate"] = min(max(lc.money(item.get("gst_rate")), 0), QUOTE_GST_MAX)
+    qty = 0.0 if negative_qty else (lc.money(item.get("qty", 1)) or 1)
     rate = lc.money(item.get("unit_rate"))
     w, h = lc.money(item.get("w")), lc.money(item.get("h"))
     if w > 0 and h > 0:
@@ -5791,6 +5842,46 @@ def _guard_quote_approval(doc: dict, existing: dict | None) -> None:
     if unchanged:
         return
     if lc.needs_approval(subtotal, discount):
+        doc.update(approval="pending", approved_by="", approved_at="")
+    elif existing is None or prev.get("approval") == "approved" \
+            or discount < lc.money(prev.get("discount")) - 0.005:
+        # A discount brought under the threshold needs no sign-off. Typing a bigger subtotal under the same discount
+        # doesn't clear a sign-off that is waiting or was refused (it used to, so a rep could convert around it).
+        doc.update(approval="", approved_by="", approved_at="")
+
+
+def _check_builder_quantities(sections: list) -> None:
+    """A Quote Builder row can't be saved with a quantity below zero (docs/QUOTATIONS.md "Numbers a line accepts")."""
+    for sec in sections or []:
+        if sec.get("type") != "ITEM_GRID":
+            continue
+        for item in sec.get("items") or []:
+            if lc.money(item.get("qty", 1)) < 0:
+                name = str(item.get("name") or "A row").strip() or "A row"
+                raise HTTPException(status_code=400, detail=f"{name}: the quantity can not be below zero.")
+
+
+def _builder_approval(q: dict) -> str:
+    """Whether a Quote Builder quotation's item discounts need sign-off, from its section totals."""
+    fs = q.get("financial_summary") or _compute_quote_financials(q.get("sections") or [])
+    return "pending" if lc.needs_approval(lc.money(fs.get("subtotal")), lc.money(fs.get("total_discount"))) else ""
+
+
+def _builder_totals_and_approval(doc: dict, existing: dict | None) -> None:
+    """A Quote Builder quotation (priced by its sections) keeps the same totals every other quotation does: what it
+    comes to before GST (`value`), its GST (`tax_total`, so the order and the P&L count GST right) and its subtotal.
+    Its item discounts need the same sign-off as a discount on any other quotation (docs/QUOTATIONS.md "Quote
+    Builder discounts need sign-off too"): past the threshold the quotation waits for an admin's Approve."""
+    fs = doc.get("financial_summary") or {}
+    sub, disc = lc.money(fs.get("subtotal")), lc.money(fs.get("total_discount"))
+    doc.update(subtotal=round(sub, 2), tax_total=round(lc.money(fs.get("total_tax")), 2),
+               value=round(sub - disc, 2))
+    prev = existing or {}
+    prev_fs = prev.get("financial_summary") or {}
+    if existing is not None and abs(disc - lc.money(prev_fs.get("total_discount"))) < 0.005 \
+            and abs(sub - lc.money(prev_fs.get("subtotal"))) < 0.005 and prev_fs:
+        return                                          # same discount on the same items: the sign-off stands
+    if lc.needs_approval(sub, disc):
         doc.update(approval="pending", approved_by="", approved_at="")
     elif existing is None or prev.get("approval") in ("pending", "rejected", "approved"):
         doc.update(approval="", approved_by="", approved_at="")
@@ -6112,7 +6203,13 @@ async def normalize_quote_template(doc: dict, existing: dict | None, user: dict)
         # person. See docs/QUOTATIONS.md "A new quote is prepared by its creator unless given".
         doc["by_user"] = user.get("name", "")
     if existing is not None:
+        # The version number moves only with Revise (docs/QUOTATIONS.md "Versions"): an edit that set it would
+        # show an earlier version's lines as the current quotation, or new lines on a version already sent.
+        if "version" in doc and int(lc.money(doc.get("version")) or 1) != int(existing.get("version") or 1):
+            raise HTTPException(status_code=400, detail="The version changes only with Revise.")
+        doc.pop("version", None)
         await _refuse_won_quote_money(doc, existing, user)
+        await _check_quote_stage_move(doc, existing, user)
     if existing is not None and "by_user" in doc:
         # Change owner (Salesforce: Owner is a lookup to a User). A new "Prepared by" on an edit has to be one of the
         # company's active staff, so the PDF, dashboards and own / team scope all point at a real person; an unchanged
@@ -6163,6 +6260,12 @@ async def normalize_quote_template(doc: dict, existing: dict | None, user: dict)
                     + "; ".join(f'"{t[:60]}"' for t in missing[:3])))
     if doc.get("print_layout") and doc["print_layout"] not in quotation_templates.PRINT_LAYOUTS:
         raise HTTPException(status_code=400, detail=f"Unknown print layout '{doc['print_layout']}'")
+    if doc.get("print_layout") and doc["print_layout"] != (existing or {}).get("print_layout"):
+        # The picture price list prints products with their MRP: it fits a catalogue division (Furniture, Kitchens,
+        # Wardrobes), not D&W openings or MAP areas, which it printed with no sizes or areas.
+        div = doc.get("division") or (existing or {}).get("division") or "Furniture"
+        if quotation_templates.division_preset(tenancy.tenant_of(user), div).get("layout") != "catalogue":
+            raise HTTPException(status_code=400, detail="The picture price list is for Furniture, Kitchens and Wardrobes quotations.")
     doc.pop("priced_by_lines", None)          # server-owned (_refresh_quote_totals)
     if existing is None and doc.get("template_id"):
         # Quote Builder has no separate division picker — the chosen template
@@ -6222,8 +6325,10 @@ async def normalize_quote_template(doc: dict, existing: dict | None, user: dict)
                 for item in sec.get("items") or []:
                     if item.get("image_url"):
                         item["image_url"] = _form_line_picture(str(item["image_url"]))
+        _check_builder_quantities(doc["sections"])
         doc["financial_summary"] = _compute_quote_financials(doc["sections"])
         doc["grand_total"] = doc["financial_summary"]["grand_total"]
+        _builder_totals_and_approval(doc, existing)
     elif "line_items" in doc or "subtotal" in doc or "grand_total" in doc:
         # Legacy flat-quote shape (QuoteWorkspace) — same financial_summary
         # contract, derived from the fields that path already computes
@@ -6483,6 +6588,7 @@ async def _branded_builder_pdf(quote: dict, user: dict, render=None) -> bytes:
     lines, totals, extras = _builder_lines(quote, preset, settings)
     terms, _ = lc.quote_terms(quote.get("terms") or None, quote.get("remarks"))
     office = await _get_settings(user)
+    preset = quotation_templates.with_seller(preset, settings.get("seller"), office)
     customer = await _quote_customer(quote, user)
     return await asyncio.to_thread(
         render or qpdf.render, quote=quote, lines=lines, totals=totals, summary={}, preset=preset, office=office,
@@ -6523,6 +6629,16 @@ async def _branded_quote_pdf(quote: dict, lines: list, user: dict, render=None) 
             l["mrp"] = round(lc.money(item["mrp"]), 2)
     customer = await _quote_customer(quote, user)
     totals = _quote_totals(quote, lines, preset)
+    if not lines and not quote.get("priced_by_lines") and lc.money(quote.get("grand_total") or quote.get("value")) > 0:
+        # A typed or imported quotation with no lines prints the amount it was saved with, not ₹0 (the same rule
+        # _refresh_quote_totals keeps for it).
+        stored = lc.money(quote.get("grand_total") or quote.get("value"))
+        totals.update(subtotal=lc.money(quote.get("subtotal")) or lc.money(quote.get("value")) or stored,
+                      discount=lc.money(quote.get("discount")), tax_total=lc.money(quote.get("tax_total")),
+                      transport=lc.money(quote.get("transport")), round_off=lc.money(quote.get("round_off")),
+                      grand_total=stored, value=lc.money(quote.get("value")) or stored)
+        # MAP prints "Total Before GST" from before_tax: the saved value plus its transport.
+        totals["before_tax"] = round(totals["value"] + totals["transport"], 2)
     view = _quote_view(quote, lines, preset)
     totals["list_total"] = view["discounts"]["list_total"]          # the lines at their list prices (line discounts)
     preset["highlights"] = [quotation_templates.glass_highlight(h, view["lines"]) for h in preset.get("highlights") or []]
@@ -6530,9 +6646,12 @@ async def _branded_quote_pdf(quote: dict, lines: list, user: dict, render=None) 
     if not terms and preset.get("terms"):
         # Nothing saved (quotations loaded from the AF sheet at go-live, which carried none): a customer's quotation
         # never goes out without terms, so it prints the division's standard ones at this quotation's own GST rate.
-        terms = quotation_templates.retarget_gst_terms(list(preset["terms"]), preset, _quote_gst_rate(quote.get("tax_pct")))
+        # A quotation saved without a rate is billed at 18% (_quote_totals), so its terms say 18%, not 0%.
+        terms = quotation_templates.retarget_gst_terms(
+            list(preset["terms"]), preset, _quote_gst_rate(quote.get("tax_pct") if quote.get("tax_pct") is not None else 18))
     terms = terms + [t for t in quotation_templates.quote_field_terms(preset, quote.get("extra")) if t not in terms]
     office = await _get_settings(user)
+    preset = quotation_templates.with_seller(preset, settings.get("seller"), office)
     printed = {**quote, "quote_no": _quote_display_no(quote)}
     return await asyncio.to_thread(
         render or qpdf.render, quote=printed, lines=view["lines"], totals=totals, summary=view["summary"],
@@ -6787,6 +6906,22 @@ async def _refuse_won_quote(quote_id: str, user: dict) -> None:
         raise HTTPException(status_code=409, detail=_quote_locked_detail(sale))
 
 
+async def _check_quote_stage_move(doc: dict, existing: dict, user: dict) -> None:
+    """A quotation that already became an order can't be moved to a lost stage (docs/QUOTATIONS.md "A converted
+    quotation isn't marked Lost"): the order stood, and the quotation read as a lost deal beside it. The order is
+    cancelled instead."""
+    stage = str(doc.get("stage") or "").strip()
+    if not stage or stage == str(existing.get("stage") or "").strip():
+        return
+    stages = (await workflow_for("quote", user))[0]
+    if lc.quote_status({"stage": stage}, stages) != "Lost":
+        return
+    sale = await _quote_sale(existing.get("id", ""), user)
+    if sale:
+        raise HTTPException(status_code=409, detail=(
+            f"This quotation became order {sale.get('sale_no') or ''}. Cancel the order if the deal is off."))
+
+
 async def _refuse_won_quote_money(doc: dict, existing: dict, user: dict) -> None:
     """An edit of a converted quotation may change its notes, stage or contacts, never its money. Values an edit form
     resends unchanged pass; form product lines are left as they are (not rebuilt)."""
@@ -6803,6 +6938,10 @@ async def _refuse_won_quote_money(doc: dict, existing: dict, user: dict) -> None
         if changed:
             raise HTTPException(status_code=409, detail=_quote_locked_detail(sale))
     if "sections" in doc and doc.get("sections") != existing.get("sections"):
+        raise HTTPException(status_code=409, detail=_quote_locked_detail(sale))
+    if "division" in doc and str(doc.get("division") or "") != str(existing.get("division") or ""):
+        # The division sets how the lines are measured and rounded: changing it re-totalled the quotation under
+        # its order (a D&W quote turned Furniture lost its round-down).
         raise HTTPException(status_code=409, detail=_quote_locked_detail(sale))
     doc.pop("line_items", None)          # the order already has the lines; the form's copy is not rebuilt
 
@@ -11728,6 +11867,22 @@ async def _require_product_lookup(user: dict) -> None:
 def _lookup_words(q: str) -> list:
     """Search words, each matched on its own (so "walnut dining chair" finds a chair whose finish is walnut)."""
     return [re.escape(w) for w in str(q or "").strip().split()[:6] if w][:6]
+
+
+@api.get("/inventory/by-code")
+async def inventory_by_code(code: str = "", user: dict = Depends(get_current_user)):
+    """The stock item a scanned price tag names (docs/PRICE_TAGS.md "Where a scan opens"): exact code, any case,
+    this company only. 404 when no stock item has it (a vendor-catalogue MV code is not stock)."""
+    await _require_permission("inventory", "view", user)
+    code = str(code or "").strip()[:80]
+    if not code:
+        raise HTTPException(status_code=400, detail="No code")
+    item = await db.inventory.find_one(
+        tenancy.scope({"sku": {"$regex": f"^{re.escape(code)}$", "$options": "i"}}, "inventory", user),
+        {"_id": 0, "id": 1, "sku": 1, "name": 1, "status": 1})
+    if not item:
+        raise HTTPException(status_code=404, detail=f"No stock item has the code {code}")
+    return item
 
 
 @api.get("/inventory/lookup")
@@ -21248,7 +21403,10 @@ async def lead_context(lead_id: str, user: dict = Depends(get_current_user)):
             tenancy.scope(oq, "leads", user),
             {"_id": 0, "id": 1, "name": 1, "stage": 1, "division": 1, "divisions": 1, "date": 1, "value": 1,
              "assigned_to": 1, "requirement": 1}).sort("date", -1).to_list(50)
-    return {"lead": _lead_out(lead, user), "customer": customer, "records": records, "other_leads": other_leads,
+    scorer = await _lead_scorer(user)
+    has_quote = bool([q for q in records.get("quotes") or [] if str(q.get("stage") or "").lower() != "lost"])
+    return {"lead": {**_lead_out(lead, user), "smart_score": scorer(lead, has_quote=has_quote)},
+            "customer": customer, "records": records, "other_leads": other_leads,
             "totals": {k: len(v) for k, v in records.items()},
             "timeline": _with_record_events(timeline, {**records, "leads": [lead]})}
 
@@ -21706,7 +21864,8 @@ async def _quote_settings(user: dict) -> dict:
     return {"markup": dict(saved.get("markup") or {}), "catalogue_markup": dict(saved.get("catalogue_markup") or {}),
             "typologies": list(typologies), "aluminium_rate": str(saved.get("aluminium_rate") or ""),
             "line_discount_limit": lc.money(limit) if limit is not None else DEFAULT_LINE_DISCOUNT_LIMIT,
-            "quote_no_prefix": lc.clean_quote_series(saved.get("quote_no_prefix")) or lc.default_quote_series(tid)}
+            "quote_no_prefix": lc.clean_quote_series(saved.get("quote_no_prefix")) or lc.default_quote_series(tid),
+            "seller": dict(saved.get("seller") or {})}
 
 
 # A quotation line discounted by more than this % of its list price needs an admin's sign-off (Master Data →
@@ -21806,6 +21965,41 @@ async def _refuse_locked_quote_line(line: dict, existing: dict | None, quote: di
             f"{int(quote.get('version') or 1)}. Earlier versions stay as they were sent; change the current one."))
 
 
+QUOTE_LINE_NUMBERS = ("qty", "rate", "w", "h", "cost_rate", "mrp")
+QUOTE_LINE_TEXT_MAX = 1500          # a description longer than this can't be laid out on the PDF's line row
+
+
+def _check_quote_line_numbers(doc: dict, existing: dict | None) -> None:
+    """The numbers a quotation line accepts (docs/QUOTATIONS.md "Numbers a line accepts"): quantity, sizes and
+    rates are 0 or more, wastage is 0 – 100%, the description fits the PDF. A line can't move to another quotation
+    or another version; a new line takes the version being worked on."""
+    if existing is not None:
+        if "quote_id" in doc and (doc.get("quote_id") or "") != (existing.get("quote_id") or ""):
+            raise HTTPException(status_code=400, detail="A line can't be moved to another quotation. Add it there instead.")
+        if "version" in doc and int(lc.money(doc.get("version")) or 1) != int(existing.get("version") or 1):
+            raise HTTPException(status_code=400, detail="A line stays on its own version of the quotation.")
+    else:
+        doc.pop("version", None)
+    for k in QUOTE_LINE_NUMBERS:
+        if k in doc and doc.get(k) not in (None, ""):
+            v = doc.get(k)
+            n = lc.money(v)
+            if isinstance(v, str):
+                try:
+                    float(v)
+                except ValueError:
+                    raise HTTPException(status_code=400, detail=f"A line's {k} must be a number")
+            if n < 0:
+                raise HTTPException(status_code=400, detail=f"A line's {k} can't be negative")
+    if "wastage_pct" in doc and doc.get("wastage_pct") not in (None, ""):
+        if not 0 <= lc.money(doc.get("wastage_pct")) <= 100:
+            raise HTTPException(status_code=400, detail="Wastage is between 0 and 100%")
+    if isinstance(doc.get("description"), str) and len(doc["description"]) > QUOTE_LINE_TEXT_MAX:
+        raise HTTPException(status_code=400, detail=(
+            f"A line's description can be up to {QUOTE_LINE_TEXT_MAX} characters. Put the rest in the quotation's "
+            "notes or a specification."))
+
+
 async def normalize_quote_line(doc: dict, existing: dict | None, user: dict) -> None:
     """Lines picked from stock (price_auto) take the rate of their quantity's
     price break; the screen clears price_auto when someone types a rate.
@@ -21821,10 +22015,15 @@ async def normalize_quote_line(doc: dict, existing: dict | None, user: dict) -> 
         for k in ("sku", "model_no"):
             if k in doc and not str(doc.get(k) or "").strip() and existing.get(k):
                 doc[k] = existing[k]
+    _check_quote_line_numbers(doc, existing)
     merged = {**(existing or {}), **doc}
     quote = await db.quotes.find_one(tenancy.scope({"id": merged.get("quote_id")}, "quotes", user),
                                      {"_id": 0, "tax_pct": 1, "division": 1, "by_user": 1, "version": 1}) or {}
     await _refuse_locked_quote_line(merged, existing, quote, user)
+    if existing is None and quote:
+        # A new line goes on the version being worked on: one written into an earlier version would change a
+        # quotation already sent (docs/QUOTATIONS.md "Versions").
+        doc["version"] = merged["version"] = int(quote.get("version") or 1)
     if quote and user.get("role_id") and user.get("role") != "admin":
         # A line belongs to its quote: a Role limited to its own / team's quotes
         # cannot add to or re-price someone else's.
@@ -21836,6 +22035,10 @@ async def normalize_quote_line(doc: dict, existing: dict | None, user: dict) -> 
             raise HTTPException(status_code=404, detail="Quote not found")
     settings = await _quote_settings(user)
     preset = await _quote_preset_for(quote, user, settings)
+    if preset.get("layout") == "openings" and not merged.get("dim_unit"):
+        # A Doors & Windows opening is measured in millimetres (sft = W×H / 90,000). A line sent without its unit
+        # (an import, the API) used to bill millimetres as feet: 1200 × 1500 came to 18 lakh sft.
+        doc["dim_unit"] = merged["dim_unit"] = "mm"
     if "markup" in doc:
         try:
             doc["markup"] = merged["markup"] = dwest.check_markup(doc.get("markup"), preset, what="A line's markup")
@@ -22075,10 +22278,27 @@ async def _quote_line_delete_guard(existing: dict, user: dict) -> None:
         raise HTTPException(status_code=404, detail="Not found")
 
 
+async def _quote_line_list_scope(q: dict, roles: list, user: dict) -> dict:
+    """The quotation lines a Role limited to its own / team's quotations, or to some divisions, may list: those of
+    the quotations it can open. It used to list every line in the company, with customer rates."""
+    if user.get("role") == "admin" or not user.get("role_id"):
+        return q
+    seen = {}
+    owners = await _scope_owners(user, roles, "quotes")
+    if owners is not None:
+        seen["by_user"] = {"$in": owners}
+    seen = _merge_visibility(seen, _division_clause(user, roles, "quotes"))
+    if not seen:
+        return q
+    ids = await db.quotes.distinct("id", tenancy.scope(seen, "quotes", user))
+    return {**q, "quote_id": {"$in": ids}}
+
+
 make_crud(api, "quote-lines", "quote_lines", QuoteLineCreate, QuoteLine, normalize=normalize_quote_line,
           redact=_redact_quote_line, after_write=_quote_line_after_write, after_delete=_quote_line_after_delete,
           module="quotes", delete_guard=_quote_line_delete_guard, after_update=_quote_line_price_log,
-          delete_actions=("delete", "create", "edit"))     # removing a row is editing the quotation
+          delete_actions=("delete", "create", "edit"),     # removing a row is editing the quotation
+          list_scope=_quote_line_list_scope)
 make_crud(api, "dw-openings", "dw_openings", DWOpeningCreate, DWOpening, module="quotes")
 make_crud(api, "commission-rules", "commission_rules", CommissionRuleCreate, CommissionRule, module="commissions")
 async def normalize_customer(doc: dict, existing: dict | None, user: dict) -> None:
@@ -24932,7 +25152,11 @@ async def _refresh_quote_totals(quote_id: str, user: dict) -> dict | None:
            "grand_total": totals["grand_total"], "value": totals["value"], "priced_by_lines": True}
     # The discount threshold is rechecked as lines change: a discount that
     # needed no sign-off can come to need one when the subtotal shrinks.
-    upd.update(_quote_approval(q, lines, totals, settings["line_discount_limit"]))
+    # A deal price works the discount back from a fixed figure, so adding lines raises the discount itself: the
+    # admin's sign-off covers only the discount they saw (docs/QUOTATIONS.md "Deal price"). A % or ₹ discount on more
+    # lines is the same or a smaller share, so its sign-off stands.
+    kept = not lc.money(q.get("deal_price")) or totals["discount"] <= lc.money(q.get("discount")) + 0.005
+    upd.update(_quote_approval(q, lines, totals, settings["line_discount_limit"], discount_kept=kept))
     if any(q.get(k) != v for k, v in upd.items()):
         await db.quotes.update_one(owned, {"$set": upd})
         q = {**q, **upd}
@@ -25664,9 +25888,20 @@ async def quote_save_total(quote_id: str, payload: dict,
     lines = [lc.calc_line(dict(l)) for l in await _quote_lines(quote_id, user)
              if int(l.get("version") or 1) == version]
     subtotal = lc.lines_subtotal(lines)
-    discount = lc.money(payload.get("discount"))
-    transport = lc.money(payload["transport"]) if "transport" in payload else lc.money(q.get("transport"))
     prev_pct = lc.money(q.get("discount_pct"))
+    # A save that doesn't send the ₹ discount keeps the one on the quote (docs/QUOTATIONS.md "Saving the totals keeps
+    # what you didn't change"); only a new % or a deal price replaces it. It used to fall to 0, so re-saving the
+    # quotation form wiped a ₹ discount or a deal price.
+    pct_sent = "discount_pct" in payload and abs(lc.money(payload.get("discount_pct")) - prev_pct) >= 0.005
+    if "discount" in payload:
+        discount = lc.money(payload.get("discount"))
+    else:
+        discount = 0.0 if (pct_sent or lc.money(payload.get("deal_price"))) else lc.money(q.get("discount"))
+    if discount < 0:
+        raise HTTPException(status_code=400, detail="The discount can't be negative")
+    transport = lc.money(payload["transport"]) if "transport" in payload else lc.money(q.get("transport"))
+    if transport < 0:
+        raise HTTPException(status_code=400, detail="Transport can't be negative")
     prev_deal = (lc.money(q.get("deal_price")), str(q.get("deal_price_basis") or "incl"))
     if "deal_price" in payload:
         # A round figure the deal closed at (docs/QUOTATIONS.md "Deal price"): the discount is worked back from
@@ -25678,7 +25913,7 @@ async def quote_save_total(quote_id: str, payload: dict,
         q = {**q, "deal_price": round(deal, 2) if deal else 0, "deal_price_basis": basis}
         if deal:
             q["discount_pct"] = 0
-    elif "discount" in payload or "discount_pct" in payload:
+    elif "discount" in payload or pct_sent:
         q = {**q, "deal_price": 0}                   # an ordinary discount replaces a deal price
     if "discount_pct" in payload and not lc.money(q.get("deal_price")):
         pct = lc.money(payload.get("discount_pct"))
@@ -25749,6 +25984,17 @@ async def get_quote_settings(user: dict = Depends(get_current_user)):
         for field in ("markup", "catalogue_markup"):
             out[field] = {div: quotation_templates.division_preset(tenancy.tenant_of(user), div, st).get(field) or 0
                           for div in quotation_templates.GENERIC}
+    if user.get("role") == "admin":
+        # Each division's own GSTIN and bank details (blank: taken from Company & GST), and what its quotations print.
+        office = await _get_settings(user)
+        tid = tenancy.tenant_of(user)
+        divs = [d for d in (quotation_templates.COMPANY_PRESETS.get(str(tid or "")) or {}) if d != "_all"] \
+            or list(quotation_templates.GENERIC)
+        out["seller"] = {d: {"gstin": "", "legal_name": "", "bank": [], **(st["seller"].get(d) or {})} for d in divs}
+        out["seller_printed"] = {}
+        for d in divs:
+            pr = quotation_templates.with_seller(quotation_templates.division_preset(tid, d, st), st["seller"], office)
+            out["seller_printed"][d] = {"gstin": pr["seller_gstin"], "bank": pr["bank"]}
     return out
 
 
@@ -25806,6 +26052,25 @@ async def put_quote_settings(payload: dict, user: dict = Depends(require_admin))
         if not 0 <= limit <= 100:
             raise HTTPException(status_code=400, detail="The line discount limit is a % between 0 and 100")
         upd["line_discount_limit"] = round(limit, 2)
+    if "seller" in (payload or {}):
+        # Each division's own GSTIN and bank details for its quotations (docs/QUOTATIONS.md "Our GSTIN and bank
+        # details on every quotation"). Blank falls back to the Company & GST record.
+        seller = dict(st.get("seller") or {})
+        for div, v in (payload.get("seller") or {}).items():
+            key = quotation_templates.division_key(div)
+            v = v if isinstance(v, dict) else {}
+            gstin = eway_bill.clean_gstin(v.get("gstin"))
+            if gstin and (problem := eway_bill.gstin_problem(gstin, f"{key} GSTIN")):
+                raise HTTPException(status_code=400, detail=problem)
+            bank = v.get("bank") or []
+            if isinstance(bank, str):
+                bank = bank.splitlines()
+            bank = [re.sub(r"\s+", " ", str(b)).strip()[:80] for b in bank if str(b or "").strip()]
+            if len(bank) > 8:
+                raise HTTPException(status_code=400, detail="Bank details fit in 8 lines")
+            legal = re.sub(r"\s+", " ", str(v.get("legal_name") or "")).strip()[:120]
+            seller[key] = {"gstin": gstin, "legal_name": legal, "bank": bank}
+        upd["seller"] = seller
     if "quote_no_prefix" in (payload or {}):
         # Salesforce Auto Number display format: new quotations are numbered in the new prefix (its own running
         # number); saved quotations keep theirs.
@@ -26433,8 +26698,9 @@ async def quote_revise(quote_id: str, user: dict = Depends(get_current_user)):
     # needs approval instead of blanket-clearing: otherwise revising an
     # over-threshold quote would silently drop its pending flag and re-enable
     # conversion without anyone signing off.
-    approval = "pending" if lc.needs_approval(
-        lc.lines_subtotal(carried), lc.money(q.get("discount"))) else ""
+    # A Quote Builder quotation's discounts live in its sections, not its lines.
+    approval = _builder_approval(q) if q.get("sections") else ("pending" if lc.needs_approval(
+        lc.lines_subtotal(carried), lc.money(q.get("discount"))) else "")
     owned = tenancy.scope({"id": quote_id}, "quotes", user)
     await db.quotes.update_one(owned, {"$set": {
         "version": new_version, "status": "Sent",
@@ -28482,11 +28748,12 @@ async def quote_to_sale(quote_id: str, user: dict = Depends(get_current_user)):
         quote = await _quote_or_404(quote_id, user)
     # A discount past the threshold needs Approve first (which only signs it off; this is the one place an order is
     # made). Converting around the approval would leave an order standing on a quote that still says "pending".
+    # Checked on the fresh totals: a line change since the last refresh can be what makes the discount need sign-off.
+    quote = await _ready_to_convert(quote, user)
     if str(quote.get("approval") or "") == "pending":
         raise HTTPException(status_code=400, detail="This quote's discount is awaiting approval. Approve it (admin) to convert it.")
     if str(quote.get("approval") or "") == "rejected":
         raise HTTPException(status_code=400, detail="This quote's discount was rejected, so it can't be converted.")
-    quote = await _ready_to_convert(quote, user)
     sale, _project = await _generate_sales_order_and_project(quote, user)
     await db.quotes.update_one(tenancy.scope({"id": quote_id}, "quotes", user),
                                {"$set": {"stage": "Adv Received", "status": "Won"}})
@@ -28528,6 +28795,12 @@ async def survey_to_quote(survey_id: str, user: dict = Depends(get_current_user)
         survey = await db.dw_surveys.find_one(owned_s, {"_id": 0}) or survey
         made = await _survey_quote(survey, user)
         if made:
+            try:                                    # only a quotation this person may open comes back whole
+                made = await _quote_or_404(made["id"], user)
+            except HTTPException:
+                raise HTTPException(status_code=409, detail=(
+                    f"This survey is already quoted ({made.get('quote_no') or 'on a quotation you can not open'}). "
+                    "Ask its owner or an admin for it."))
             return {**made, "already_quoted": True}
         raise HTTPException(status_code=409, detail="This survey is being quoted right now. Open it again in a moment.")
     openings = await db.dw_openings.find(
@@ -28543,11 +28816,18 @@ async def survey_to_quote(survey_id: str, user: dict = Depends(get_current_user)
         "log": [{"at": now_iso(), "by": user.get("name", ""), "by_id": user.get("id", ""), "kind": "note",
                  "text": f"From survey {survey.get('survey_id')} · {len(openings)} openings · {total_area} sqft"}],
     }
-    await normalize_quote_template(quote, None, user)
-    await _link("quotes", quote, user)
-    stamp_fy(quote, "quotes")
-    tenancy.stamp(quote, "quotes", user)
-    await db.quotes.insert_one(dict(quote))
+    try:
+        await normalize_quote_template(quote, None, user)
+        await _link("quotes", quote, user)
+        stamp_fy(quote, "quotes")
+        tenancy.stamp(quote, "quotes", user)
+        await db.quotes.insert_one(dict(quote))
+    except Exception:
+        # Nothing was made: give the survey back, so the next click can quote it (it used to stay claimed by a
+        # quotation that never existed, and every later click said "being quoted right now").
+        await db.dw_surveys.update_one(tenancy.scope({"id": survey_id, "quote_id": quote_id}, "dw_surveys", user),
+                                       {"$set": {"quote_id": ""}})
+        raise
     # One quote_line per opening, in the D&W quotation's own terms: the survey
     # measures in inches, the quotation in millimetres (sft = W×H/90,000), so
     # W/H are converted rather than copied — copied inches were read as feet
@@ -32359,10 +32639,20 @@ async def public_quote(token: str):
     q = await db.quotes.find_one(tenancy.scope({"id": share["quote_id"]}, "quotes", viewer), {"_id": 0})
     if not q:
         raise HTTPException(status_code=404, detail="This quotation is no longer available. Ask us for a new one.")
+    version = int(share.get("version") or 1)
+    total = lc.money(q.get("grand_total") or q.get("value"))
+    if int(q.get("version") or 1) > version:
+        # Revised since this link was sent: the total above the PDF is the sent version's, as the PDF below it is.
+        total = lc.money(share.get("grand_total"))
+        if not total:
+            lines = [lc.calc_line(dict(l)) for l in await _quote_lines(q["id"], viewer)
+                     if int(l.get("version") or 1) == version]
+            if lines:
+                total = _quote_totals(q, lines, await _quote_preset_for(q, viewer))["grand_total"]
     return {"company": await _wa_brand(viewer, q.get("division")), "quote_no": share.get("quote_no") or _quote_display_no(q),
-            "version": int(share.get("version") or 1), "customer_name": q.get("customer_name") or q.get("customer", ""),
+            "version": version, "customer_name": q.get("customer_name") or q.get("customer", ""),
             "division": q.get("division", ""), "date": q.get("date", ""), "valid_until": wac.valid_until(q),
-            "grand_total": lc.money(q.get("grand_total") or q.get("value")), "expires_at": share.get("expires_at", "")}
+            "grand_total": total, "expires_at": share.get("expires_at", "")}
 
 
 @api.get("/public/quotes/{token}/pdf")
@@ -36529,6 +36819,486 @@ async def _quote_request_reply(board: dict, div: str, quote: dict, created: bool
                       "needs_estimator": bool(review.get("needs_estimator")), "needs_pricing": bool(review.get("needs_pricing")),
                       "reasons": list(review.get("reasons") or (plan or {}).get("reasons") or [])},
             "board": await _board_view(board, user, roles)}
+
+
+# ══════════════════════════════════════════════════════════════════
+# Studio kits (docs/STUDIO_KITS.md). Rules: studio_kits.py.
+# A kit is a furniture package for one flat: slots with quantities, a default product and its swap choices, built
+# from the Virtual Catalogue and stock. Landing-price holders build, price and publish kits; anyone who can see
+# products may read Published kits, and people who make quotations turn one into a DRAFT quotation grouped by room.
+# Cost and margin are worked out only for landing-price holders and never stored on a kit or a quotation.
+# ══════════════════════════════════════════════════════════════════
+_KIT_LIST_FIELDS = {"_id": 0, "id": 1, "code": 1, "version": 1, "family": 1, "name": 1, "flat_type": 1, "range": 1,
+                    "status": 1, "revision": 1, "updated_at": 1, "updated_by": 1, "published_at": 1, "slots": 1,
+                    "discount_pct": 1, "kit_price": 1}
+
+
+async def _kit_settings(user: dict) -> dict:
+    doc = await db.settings.find_one(tenancy.scope({"key": "studio_kits"}, "settings", user), {"_id": 0}) or {}
+    try:
+        return skits.clean_settings(doc)
+    except skits.KitError:
+        return skits.clean_settings({})
+
+
+async def _kit_access(user: dict, manage: bool = False) -> list:
+    await _require_product_view(user)
+    if manage:
+        _require_cost_holder(user, "build or change furniture kits")
+    return await _roles_if_needed(user)
+
+
+async def _kit_or_404(kit_id: str, user: dict) -> tuple:
+    """(scoped filter, kit). People who don't build kits see Published kits only."""
+    query = tenancy.scope({"id": str(kit_id or "")}, "studio_kits", user)
+    kit = await db.studio_kits.find_one(query, {"_id": 0})
+    if not kit or (kit.get("status") != "Published" and not _can_see_cost_prices(user)):
+        raise HTTPException(status_code=404, detail="Kit not found")
+    return query, kit
+
+
+async def _kit_costs(skus: list, user: dict) -> Optional[dict]:
+    """sku -> landing cost, for landing-price holders only (None for everyone else)."""
+    if not _can_see_cost_prices(user):
+        return None
+    skus = [s for s in dict.fromkeys(str(x) for x in skus if x)]
+    out: dict = {}
+    if not skus:
+        return out
+    async for v in db.virtual_items.find(tenancy.scope({"sku": {"$in": skus}}, "virtual_items", user), {"_id": 0, "sku": 1, "cost": 1}):
+        out[v["sku"]] = lc.money(v.get("cost"))
+    rest = [s for s in skus if s not in out]
+    if rest:
+        async for i in db.inventory.find(tenancy.scope({"sku": {"$in": rest}}, "inventory", user), {"_id": 0, "sku": 1, "cost": 1}):
+            out[i["sku"]] = lc.money(i.get("cost"))
+    return out
+
+
+def _kit_money_ok(user: dict, roles: list) -> bool:
+    return _can_see_cost_prices(user) or perm.can(user, roles, "quotes", "view")
+
+
+async def _kit_card(kit: dict, chosen: list, prods: dict, user: dict, roles: list) -> Optional[dict]:
+    """The price card this caller may see: with cost and margin for landing-price holders, prices only for people
+    who work on quotations, nothing for anyone else."""
+    if not _kit_money_ok(user, roles):
+        return None
+    settings = await _kit_settings(user)
+    costs = await _kit_costs([sku for _, sku in chosen], user)
+    card = skits.price_card(kit, chosen, prods, settings, costs)
+    return card if costs is not None else skits.strip_cost(card)
+
+
+def _kit_product_view(p: dict, tenant_id: str, money_ok: bool) -> dict:
+    out = {k: p.get(k, "") for k in ("sku", "name", "division", "category", "dimensions", "unit", "status")}
+    out["virtual"] = bool(p.get("virtual"))
+    out["thumb"] = _studio_thumb(p, tenant_id)
+    if money_ok:
+        out["mrp"] = lc.money(p.get("mrp"))
+    return out
+
+
+async def _kit_view(kit: dict, user: dict, roles: list, selections: Optional[dict] = None, exclude: Optional[list] = None) -> dict:
+    prods = await _studio_products(skits.skus_of(kit.get("slots") or []), user)
+    money_ok = _kit_money_ok(user, roles)
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    try:
+        chosen = skits.choose(kit.get("slots") or [], selections, exclude)
+    except skits.KitError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    out = {k: v for k, v in kit.items() if k not in ("tenant_id",)}
+    if not money_ok:
+        out.pop("discount_pct", None)
+        out.pop("kit_price", None)
+    out["rooms"] = skits.room_order(kit.get("slots") or [])
+    out["products"] = {sku: _kit_product_view(p, tid, money_ok) for sku, p in prods.items()}
+    out["card"] = await _kit_card(kit, chosen, prods, user, roles)
+    out["quoted"] = await db.quotes.count_documents(tenancy.scope({"kit_id": kit["id"]}, "quotes", user))
+    out["can_manage"] = _can_see_cost_prices(user)
+    out["can_quote"] = kit.get("status") == "Published" and perm.can(user, roles, "quotes", "create")
+    return out
+
+
+def _kit_or_400(fn, *a, **kw):
+    try:
+        return fn(*a, **kw)
+    except skits.KitError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@api.get("/studio/kits/settings")
+async def studio_kit_settings(user: dict = Depends(get_current_user)):
+    await _kit_access(user, manage=True)
+    return {**(await _kit_settings(user)), "flat_types": list(skits.FLAT_TYPES), "ranges": list(skits.RANGES),
+            "rooms": list(skits.ROOMS), "max_slots": skits.MAX_SLOTS, "max_options": skits.MAX_OPTIONS,
+            "max_qty": skits.MAX_QTY, "max_discount_pct": skits.MAX_DISCOUNT_PCT}
+
+
+@api.put("/studio/kits/settings")
+async def studio_kit_settings_update(payload: dict, user: dict = Depends(require_admin)):
+    _require_cost_holder(user, "change the kit margin rules")
+    clean = _kit_or_400(skits.clean_settings, payload or {})
+    await db.settings.update_one(tenancy.scope({"key": "studio_kits"}, "settings", user),
+                                 {"$set": {"key": "studio_kits", **clean, "updated_at": now_iso()},
+                                  "$setOnInsert": {"id": new_id(), "tenant_id": tenancy.tenant_of(user)}}, upsert=True)
+    await _audit("studio_kit_settings", user, "kit margin rules changed")
+    return clean
+
+
+@api.get("/studio/kits/products")
+async def studio_kit_products(q: str = "", user: dict = Depends(get_current_user)):
+    """The kit builder's product search: furniture from the Virtual Catalogue AND from stock (the Studio's own
+    catalogue shows catalogue items only). Never a landing cost or vendor."""
+    await _kit_access(user, manage=True)
+    term = re.escape(str(q or "").strip())[:60]
+    if len(term) < 2:
+        return {"items": []}
+    fields = ("name", "sku", "category", "model_no")
+    tenant_id = tenancy.tenant_of(user)
+    out: list = []
+    seen: set = set()
+    keep = {"_id": 0, "sku": 1, "name": 1, "division": 1, "category": 1, "mrp": 1, "status": 1, "thumb": 1}
+    vq = tenancy.scope({"status": {"$ne": "Archived"}, "$or": [{f: {"$regex": term, "$options": "i"}} for f in fields]},
+                       "virtual_items", user)
+    for v in await db.virtual_items.find(vq, keep).sort("sku", 1).limit(40).to_list(40):
+        if quotation_templates.division_key(v.get("division")) == "Furniture" and v["sku"] not in seen:
+            seen.add(v["sku"])
+            out.append({"sku": v["sku"], "name": v.get("name", ""), "category": v.get("category", ""), "stock": False,
+                        "price": lc.money(v.get("mrp")), "thumb": _studio_thumb(v, tenant_id)})
+    iq = tenancy.scope({"$or": [{f: {"$regex": term, "$options": "i"}} for f in fields]}, "inventory", user)
+    for i in await db.inventory.find(iq, {"_id": 0, "sku": 1, "name": 1, "division": 1, "category": 1, "mrp": 1,
+                                          "image_url": 1}).sort("sku", 1).limit(40).to_list(40):
+        if quotation_templates.division_key(i.get("division")) == "Furniture" and i.get("sku") and i["sku"] not in seen:
+            seen.add(i["sku"])
+            out.append({"sku": i["sku"], "name": i.get("name", ""), "category": i.get("category", ""), "stock": True,
+                        "price": lc.money(i.get("mrp")), "thumb": _studio_thumb(i, tenant_id)})
+    return {"items": out[:16]}
+
+
+@api.get("/studio/kits")
+async def studio_kits_list(status: str = "", q: str = "", user: dict = Depends(get_current_user)):
+    roles = await _kit_access(user)
+    query: dict = {}
+    if not _can_see_cost_prices(user):
+        query["status"] = "Published"
+    elif status in skits.STATUSES:
+        query["status"] = status
+    term = re.escape(str(q or "").strip())[:60]
+    if term:
+        query["$or"] = [{f: {"$regex": term, "$options": "i"}} for f in ("name", "code", "flat_type", "range")]
+    rows = await db.studio_kits.find(tenancy.scope(query, "studio_kits", user), _KIT_LIST_FIELDS) \
+        .sort([("family", 1), ("version", -1)]).to_list(500)
+    money_ok = _kit_money_ok(user, roles)
+    out = []
+    for k in rows:
+        slots = k.pop("slots", None) or []
+        if not money_ok:
+            k.pop("discount_pct", None)
+            k.pop("kit_price", None)
+        k["slots"] = len(slots)
+        k["pieces"] = sum(int(s.get("qty") or 0) for s in slots)
+        out.append(k)
+    return {"kits": out, "can_manage": _can_see_cost_prices(user),
+            "can_set_rules": user.get("role") == "admin" and _can_see_cost_prices(user)}
+
+
+@api.post("/studio/kits")
+async def studio_kit_create(payload: dict, user: dict = Depends(get_current_user)):
+    roles = await _kit_access(user, manage=True)
+    payload = payload or {}
+    fields = _kit_or_400(skits.clean_fields, payload, partial=False)
+    slots = _kit_or_400(skits.clean_slots, payload.get("slots") or [], new_id)
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    lock = _QUOTE_NO_LOCKS.setdefault(f"kits:{tid}", asyncio.Lock())
+    async with lock:
+        codes = await db.studio_kits.distinct("code", tenancy.scope({}, "studio_kits", user))
+        code = skits.next_code(codes)
+        now = now_iso()
+        kit = {"id": new_id(), "code": code, "family": code, "version": 1, "status": "Draft", "revision": 1,
+               "discount_pct": 0.0, "kit_price": 0.0, "band_min": None, "band_max": None, "description": "",
+               "flat_type": "", **fields, "slots": slots, "created_at": now, "created_by": user.get("name", ""),
+               "updated_at": now, "updated_by": user.get("name", "")}
+        tenancy.stamp(kit, "studio_kits", user)
+        await db.studio_kits.insert_one(dict(kit))
+    kit.pop("_id", None)
+    await record_activity("studio_kit", kit["id"], "create", user, note=f"{code} {kit['name']}")
+    return await _kit_view(kit, user, roles)
+
+
+@api.get("/studio/kits/{kit_id}")
+async def studio_kit_get(kit_id: str, user: dict = Depends(get_current_user)):
+    roles = await _kit_access(user)
+    _, kit = await _kit_or_404(kit_id, user)
+    return await _kit_view(kit, user, roles)
+
+
+@api.put("/studio/kits/{kit_id}")
+async def studio_kit_update(kit_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    """Draft kits only: a Published kit is changed through a new version, so a quotation always matches the kit
+    version it came from. `expected_revision` guards against two people saving over each other."""
+    roles = await _kit_access(user, manage=True)
+    query, kit = await _kit_or_404(kit_id, user)
+    payload = payload or {}
+    if kit.get("status") != "Draft":
+        raise HTTPException(status_code=409, detail="Only a draft kit can be changed. Make a new version to change a published kit.")
+    try:
+        expected = int(payload.get("expected_revision"))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="expected_revision is needed")
+    changes = _kit_or_400(skits.clean_fields, payload, partial=True)
+    if "slots" in payload:
+        changes["slots"] = _kit_or_400(skits.clean_slots, payload.get("slots") or [], new_id)
+    changes.update(updated_at=now_iso(), updated_by=user.get("name", ""))
+    res = await db.studio_kits.update_one(tenancy.scope({"id": kit["id"], "status": "Draft", "revision": expected}, "studio_kits", user),
+                                          {"$set": changes, "$inc": {"revision": 1}})
+    if not res.matched_count:
+        raise HTTPException(status_code=409, detail="Someone else changed this kit. Reload it and try again.")
+    kit = await db.studio_kits.find_one(query, {"_id": 0})
+    return await _kit_view(kit, user, roles)
+
+
+@api.delete("/studio/kits/{kit_id}")
+async def studio_kit_delete(kit_id: str, user: dict = Depends(get_current_user)):
+    await _kit_access(user, manage=True)
+    query, kit = await _kit_or_404(kit_id, user)
+    if kit.get("status") != "Draft":
+        raise HTTPException(status_code=409, detail="Only a draft kit can be deleted. Retire a published kit instead.")
+    if await db.quotes.count_documents(tenancy.scope({"kit_id": kit["id"]}, "quotes", user)):
+        raise HTTPException(status_code=409, detail="A quotation was made from this kit, so it is kept")
+    await db.studio_kits.delete_one(tenancy.scope({"id": kit["id"], "status": "Draft"}, "studio_kits", user))
+    await record_activity("studio_kit", kit["id"], "delete", user, note=f"{kit.get('code')} v{kit.get('version')}")
+    return {"deleted": True}
+
+
+@api.post("/studio/kits/{kit_id}/publish")
+async def studio_kit_publish(kit_id: str, user: dict = Depends(get_current_user)):
+    """Publish a draft: every product must still be in the catalogue, be furniture and (for defaults) have a MADIO
+    price. The family's earlier Published version is retired, so one version of a kit is on offer at a time."""
+    roles = await _kit_access(user, manage=True)
+    query, kit = await _kit_or_404(kit_id, user)
+    if kit.get("status") != "Draft":
+        raise HTTPException(status_code=409, detail="Only a draft kit can be published")
+    prods = await _studio_products(skits.skus_of(kit.get("slots") or []), user)
+    problems = skits.publish_problems(kit, prods, lambda p: quotation_templates.division_key(p.get("division")))
+    if problems:
+        raise HTTPException(status_code=400, detail={"message": "This kit can't be published yet: " + "; ".join(problems[:6]),
+                                                     "problems": problems})
+    now = now_iso()
+    res = await db.studio_kits.update_one(tenancy.scope({"id": kit["id"], "status": "Draft"}, "studio_kits", user),
+                                          {"$set": {"status": "Published", "published_at": now, "published_by": user.get("name", ""),
+                                                    "updated_at": now, "updated_by": user.get("name", "")},
+                                           "$inc": {"revision": 1}})
+    if not res.matched_count:
+        raise HTTPException(status_code=409, detail="This kit changed while it was being published. Reload it and try again.")
+    await db.studio_kits.update_many(tenancy.scope({"family": kit.get("family"), "status": "Published", "id": {"$ne": kit["id"]}},
+                                                   "studio_kits", user),
+                                     {"$set": {"status": "Retired", "retired_at": now, "updated_at": now}, "$inc": {"revision": 1}})
+    await record_activity("studio_kit", kit["id"], "publish", user, note=f"{kit.get('code')} v{kit.get('version')}")
+    kit = await db.studio_kits.find_one(query, {"_id": 0})
+    return await _kit_view(kit, user, roles)
+
+
+@api.post("/studio/kits/{kit_id}/retire")
+async def studio_kit_retire(kit_id: str, user: dict = Depends(get_current_user)):
+    roles = await _kit_access(user, manage=True)
+    query, kit = await _kit_or_404(kit_id, user)
+    if kit.get("status") != "Published":
+        raise HTTPException(status_code=409, detail="Only a published kit can be retired")
+    now = now_iso()
+    await db.studio_kits.update_one(tenancy.scope({"id": kit["id"], "status": "Published"}, "studio_kits", user),
+                                    {"$set": {"status": "Retired", "retired_at": now, "updated_at": now,
+                                              "updated_by": user.get("name", "")}, "$inc": {"revision": 1}})
+    await record_activity("studio_kit", kit["id"], "retire", user, note=f"{kit.get('code')} v{kit.get('version')}")
+    kit = await db.studio_kits.find_one(query, {"_id": 0})
+    return await _kit_view(kit, user, roles)
+
+
+@api.post("/studio/kits/{kit_id}/new-version")
+async def studio_kit_new_version(kit_id: str, user: dict = Depends(get_current_user)):
+    """A Draft copy of a published or retired kit, numbered one up. One draft per kit at a time."""
+    roles = await _kit_access(user, manage=True)
+    _, kit = await _kit_or_404(kit_id, user)
+    if kit.get("status") == "Draft":
+        raise HTTPException(status_code=409, detail="This kit is already a draft: change it directly")
+    family = kit.get("family") or kit.get("code")
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    async with _QUOTE_NO_LOCKS.setdefault(f"kits:{tid}", asyncio.Lock()):
+        draft = await db.studio_kits.find_one(tenancy.scope({"family": family, "status": "Draft"}, "studio_kits", user),
+                                              {"_id": 0, "id": 1, "version": 1})
+        if draft:
+            raise HTTPException(status_code=409, detail={"message": f"Version {draft.get('version')} of this kit is already a draft",
+                                                         "draft_id": draft["id"]})
+        versions = await db.studio_kits.distinct("version", tenancy.scope({"family": family}, "studio_kits", user))
+        now = now_iso()
+        copy = {k: v for k, v in kit.items() if k not in ("_id", "tenant_id", "published_at", "published_by", "retired_at")}
+        copy.update(id=new_id(), family=family, version=max([int(v or 0) for v in versions] + [0]) + 1, status="Draft",
+                    revision=1, created_at=now, created_by=user.get("name", ""), updated_at=now,
+                    updated_by=user.get("name", ""), based_on=kit["id"])
+        tenancy.stamp(copy, "studio_kits", user)
+        await db.studio_kits.insert_one(dict(copy))
+    copy.pop("_id", None)
+    await record_activity("studio_kit", copy["id"], "create", user, note=f"{family} version {copy['version']}")
+    return await _kit_view(copy, user, roles)
+
+
+@api.post("/studio/kits/{kit_id}/price")
+async def studio_kit_price(kit_id: str, payload: Optional[dict] = None, user: dict = Depends(get_current_user)):
+    """The price (and, for landing-price holders, the margin) of one configuration: `selections` {slot id: sku}
+    swaps products, `exclude` leaves optional slots out. Nothing is saved."""
+    roles = await _kit_access(user)
+    _, kit = await _kit_or_404(kit_id, user)
+    if not _kit_money_ok(user, roles):
+        raise HTTPException(status_code=403, detail="Not permitted: view quotations")
+    payload = payload or {}
+    chosen = _kit_or_400(skits.choose, kit.get("slots") or [], payload.get("selections"), payload.get("exclude"))
+    prods = await _studio_products([sku for _, sku in chosen], user)
+    return await _kit_card(kit, chosen, prods, user, roles)
+
+
+@api.post("/studio/kits/{kit_id}/request-quotation")
+async def studio_kit_request_quotation(kit_id: str, payload: Optional[dict] = None, user: dict = Depends(get_current_user)):
+    """A Published kit (with any swaps and optional pieces left out) becomes a DRAFT Furniture quotation through the
+    usual quote engine: real quantities, one line per slot, grouped by room, each at its MADIO price less the kit
+    discount. The customer is a customer record or (like moodboards) a name only. Safe to repeat: the same
+    `client_request_id` always returns the same quotation."""
+    roles = await _kit_access(user)
+    await _require_permission("quotes", "create", user)
+    _, kit = await _kit_or_404(kit_id, user)
+    if kit.get("status") != "Published":
+        raise HTTPException(status_code=409, detail="Publish this kit before making a quotation from it")
+    payload = payload or {}
+    rid = str(payload.get("client_request_id") or "").strip()[:80]
+    raw = {k: payload[k] for k in ("customer_id", "project_id", "customer_name") if k in payload and payload[k] not in (None, "")}
+    if not raw.get("customer_id") and not raw.get("project_id") and not str(raw.get("customer_name") or "").strip():
+        raise HTTPException(status_code=400, detail="Choose a customer or type the customer's name: a quotation needs to know who it is for")
+    links = await _board_links(raw, user, roles)
+    if not links.get("customer_name"):
+        raise HTTPException(status_code=400, detail="Choose a customer or type the customer's name: a quotation needs to know who it is for")
+    chosen = _kit_or_400(skits.choose, kit.get("slots") or [], payload.get("selections"), payload.get("exclude"))
+    prods = await _studio_products(skits.skus_of(kit.get("slots") or []), user, images=True)
+    gone = [sku for _, sku in chosen if sku not in prods or prods[sku].get("status") == "Archived"]
+    if gone:
+        raise HTTPException(status_code=400, detail={"message": "Some products in this kit are no longer in the catalogue: "
+                                                                + ", ".join(gone[:8]) + ". Make a new version of the kit without them.",
+                                                     "unavailable": gone})
+    pct = skits.effective_discount(kit, prods)
+    plan = skits.quote_plan(kit, chosen, prods, pct)
+    card = skits.price_card(kit, chosen, prods, await _kit_settings(user))
+    cust = (await db.customers.find_one(tenancy.scope({"id": links["customer_id"]}, "customers", user), {"_id": 0, "phone": 1})
+            if links.get("customer_id") else None) or {}
+    now = now_iso()
+    swaps = [f"{s['label']}: {prods.get(sku, {}).get('name') or sku}" for s, sku in chosen if sku != s["default_sku"]]
+    left_out = [s["label"] for s in kit.get("slots") or [] if s["id"] not in {c[0]["id"] for c in chosen}]
+    note = (f"Drafted from kit {kit.get('code')} version {kit.get('version')} “{kit.get('name', '')}” "
+            f"({card['pieces']} pieces, kit price {card['price']:,.0f} before GST"
+            + (f", kit discount {round(pct, 2)}%" if pct > 0 else "") + ").")
+    if swaps:
+        note += " Swapped: " + "; ".join(swaps) + "."
+    if left_out:
+        note += " Left out: " + ", ".join(left_out) + "."
+    log = [{"at": now, "by": user.get("name", ""), "by_id": user.get("id", ""), "kind": "note", "text": (note + " " + " ".join(plan["reasons"]))[:2000]}]
+    if not links.get("customer_id"):
+        log.append({"at": now, "by": user.get("name", ""), "by_id": user.get("id", ""), "kind": "note",
+                    "text": "Customer's name only: no phone number was shared, so no customer record is linked yet."})
+    quote = {"id": new_id(), "created_at": now, "date": lc.today_iso(), "customer": links["customer_name"],
+             "phone": cust.get("phone", ""), "reference": f"Kit {kit.get('code')} v{kit.get('version')}: {kit.get('name', '')}"[:120],
+             "division": "Furniture", "by_user": user.get("name", ""), "stage": "Quoted", "status": "Draft", "value": 0,
+             "version": 1, "customer_id": links.get("customer_id", ""), "project_id": links.get("project_id", ""),
+             "kit_id": kit["id"], "kit_code": kit.get("code", ""), "kit_version": int(kit.get("version") or 1),
+             "kit_name": kit.get("name", ""),
+             "kit_selection": {"selections": {s["id"]: sku for s, sku in chosen if sku != s["default_sku"]},
+                               "exclude": [s["id"] for s in kit.get("slots") or [] if s["id"] not in {c[0]["id"] for c in chosen}]},
+             "studio_review": {"needs_estimator": False, "needs_pricing": plan["needs_pricing"], "reasons": plan["reasons"]},
+             "log": log}
+    if rid:
+        quote["kit_request_id"] = rid
+    # One quotation at a time per kit, start to finish, so a retry of the same request waits for the first one's
+    # lines and totals and then gets that finished quotation, never a half-built one.
+    async with _QUOTE_NO_LOCKS.setdefault(f"kitquote:{tenancy.tenant_of(user)}:{kit['id']}", asyncio.Lock()):
+        if rid:                                       # a repeat of a request already made: the same quotation
+            done = await db.quotes.find_one(tenancy.scope({"kit_id": kit["id"], "kit_request_id": rid}, "quotes", user), {"_id": 0})
+            if done:
+                return _kit_quote_reply(done, False)
+        quote = await _kit_build_quote(quote, plan, user)
+    await record_activity("quote", quote["id"], "create", user, note=f"Draft from kit {kit.get('code')} v{kit.get('version')}")
+    await record_activity("studio_kit", kit["id"], "request_quotation", user, note=f"Draft quotation {quote.get('quote_no', '')}")
+    try:
+        await run_stage_automation("quotes", None, quote, user, created=True)
+    except Exception:
+        logger.exception("stage automation failed for a kit draft quote")
+    return _kit_quote_reply(quote, True)
+
+
+async def _kit_build_quote(quote: dict, plan: dict, user: dict) -> dict:
+    """Number and insert the draft, then add its lines and totals; on any failure nothing is left behind."""
+    made = None
+    lock = _QUOTE_NO_LOCKS.setdefault(tenancy.tenant_of(user) or "__no_tenant__", asyncio.Lock())
+    try:
+        async with lock:
+            await normalize_quote_template(quote, None, user)
+            await _link("quotes", quote, user)
+            stamp_fy(quote, "quotes")
+            tenancy.stamp(quote, "quotes", user)
+            await db.quotes.insert_one(dict(quote))
+            made = quote["id"]
+        quote.pop("_id", None)
+        for ln in plan["lines"]:
+            line = {"id": new_id(), "created_at": now_iso(), "quote_id": quote["id"], "rate": 0, **ln}
+            await normalize_quote_line(line, None, user)
+            tenancy.stamp(line, "quote_lines", user)
+            await db.quote_lines.insert_one(dict(line))
+        await _refresh_quote_totals(quote["id"], user)
+        quote = await db.quotes.find_one(tenancy.scope({"id": quote["id"]}, "quotes", user), {"_id": 0}) or quote
+    except BaseException:
+        if made:                                      # never leave a half-made draft behind
+            await db.quote_lines.delete_many(tenancy.scope({"quote_id": made}, "quote_lines", user))
+            await db.quotes.delete_one(tenancy.scope({"id": made}, "quotes", user))
+        raise
+    return quote
+
+
+def _kit_quote_reply(quote: dict, created: bool) -> dict:
+    review = quote.get("studio_review") or {}
+    return {"created": created,
+            "quote": {"id": quote["id"], "quote_no": quote.get("quote_no", ""), "status": lc.quote_status(quote),
+                      "stage": quote.get("stage", ""), "needs_pricing": bool(review.get("needs_pricing")),
+                      "reasons": list(review.get("reasons") or [])}}
+
+
+@api.get("/studio/kits/{kit_id}/pdf")
+async def studio_kit_pdf(kit_id: str, prices: bool = False, selections: str = "", exclude: str = "",
+                         user: dict = Depends(get_current_user)):
+    """The MADIO-branded kit sheet, room by room. Prices print only when asked and the caller works on quotations;
+    landing cost, vendor and margin are never handed to the renderer. `selections` is JSON {slot id: sku};
+    `exclude` is a comma list of optional slot ids."""
+    roles = await _kit_access(user)
+    _, kit = await _kit_or_404(kit_id, user)
+    try:
+        sel = json.loads(selections) if selections else {}
+    except ValueError:
+        raise HTTPException(status_code=400, detail="selections must be JSON")
+    chosen = _kit_or_400(skits.choose, kit.get("slots") or [], sel, [x for x in exclude.split(",") if x])
+    prods = await _studio_products(skits.skus_of(kit.get("slots") or []), user, images=True)
+    include_prices = bool(prices) and _kit_money_ok(user, roles)
+    card = skits.strip_cost(skits.price_card(kit, chosen, prods, await _kit_settings(user)))
+    pictures, sizes = {}, {}
+    for sku, p in prods.items():
+        images = [x for x in p.get("images") or [] if str(x).startswith("data:image/")] or (
+            [p["image_url"]] if str(p.get("image_url") or "").startswith("data:image/") else [])
+        if images:
+            pictures[sku] = images[0]
+        if p.get("dimensions"):
+            sizes[sku] = p["dimensions"]
+    options = {s["id"]: [prods.get(o, {}).get("name") or o for o in [s["default_sku"], *s.get("options", [])] if o != sku]
+               for s, sku in chosen if s.get("options")}
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    preset = quotation_templates.division_preset(tid, "Furniture", await _quote_settings(user))
+    pdf = await asyncio.to_thread(skits.render_pdf, kit=kit, card=card, pictures=pictures, sizes=sizes, options=options,
+                                  preset=preset, tenant_id=tid, office=await _get_settings(user), include_prices=include_prices)
+    await record_activity("studio_kit", kit["id"], "export", user, note="Kit PDF" + (" with prices" if include_prices else ""))
+    name = re.sub(r"[^A-Za-z0-9_-]+", "-", f"{kit.get('code', 'kit')}-v{kit.get('version', 1)}-{kit.get('name', '')}").strip("-")[:70]
+    return Response(content=pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{name or "kit"}.pdf"', "Cache-Control": "no-store"})
 
 
 # ══════════════════════════════════════════════════════════════════

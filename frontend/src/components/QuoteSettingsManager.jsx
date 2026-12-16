@@ -116,6 +116,11 @@ export default function QuoteSettingsManager() {
         </div>
       </div>
 
+      {isAdmin && st.seller && (
+        <SellerDetails seller={st.seller} printed={st.seller_printed || {}} busy={saving === "Seller details"}
+                       onSave={(seller) => save({ seller }, "Seller details")} />
+      )}
+
       <TypologyLibrary rows={st.typologies || []} isAdmin={isAdmin} busy={saving === "Typology library"}
                        onSave={(typologies) => save({ typologies }, "Typology library")} />
     </section>
@@ -201,6 +206,47 @@ function TypologyLibrary({ rows, isAdmin, busy, onSave }) {
             {!list.length && <tr><td colSpan={6} className="px-2 py-3 text-xs text-[var(--ink-3)]">No typologies yet.</td></tr>}
           </tbody>
         </table>
+      </div>
+    </div>
+  );
+}
+
+/** Each division's GSTIN and bank details printed on its quotations. Blank uses the company's own, from
+ * Master Data → Company & GST (what its tax invoices print). */
+function SellerDetails({ seller, printed, busy, onSave }) {
+  const toForm = (src) => Object.fromEntries(Object.entries(src).map(([d, v]) => [d, {
+    gstin: v.gstin || "", legal_name: v.legal_name || "", bank: (v.bank || []).join("\n") }]));
+  const [form, setForm] = useState(() => toForm(seller));
+  useEffect(() => { setForm(toForm(seller)); }, [seller]);
+  const dirty = JSON.stringify(form) !== JSON.stringify(toForm(seller));
+  const set = (d, patch) => setForm((f) => ({ ...f, [d]: { ...f[d], ...patch } }));
+  const field = "w-full px-2 py-1 rounded border border-[var(--border)] text-sm bg-white";
+  return (
+    <div className="space-y-2" data-testid="quote-seller-details">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <div>
+          <div className="text-sm font-medium">Our GSTIN and bank details on quotations</div>
+          <p className="text-xs text-[var(--ink-3)]">Printed on every quotation of the division. Leave blank to use the company&apos;s, from Company &amp; GST.</p>
+        </div>
+        <button type="button" className="btn-primary text-sm disabled:opacity-50" disabled={!dirty || busy}
+                onClick={() => onSave(Object.fromEntries(Object.entries(form).map(([d, v]) => [d, { ...v, bank: v.bank.split("\n") }])))}
+                data-testid="quote-seller-save">{busy ? "Saving…" : "Save"}</button>
+      </div>
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        {Object.entries(form).map(([d, v]) => (
+          <div key={d} className="space-y-1.5 border border-[var(--border-light)] rounded-lg p-2.5" data-testid={`quote-seller-${d}`}>
+            <div className="text-sm font-medium">{d}</div>
+            <input className={`${field} uppercase`} value={v.gstin} placeholder={printed[d]?.gstin || "GSTIN"}
+                   onChange={(e) => set(d, { gstin: e.target.value })} aria-label={`${d} GSTIN`} />
+            <textarea className={field} rows={4} value={v.bank} placeholder={(printed[d]?.bank || []).join("\n") || "Name: …\nAc no: …\nBank: …\nIFSC: …"}
+                      onChange={(e) => set(d, { bank: e.target.value })} aria-label={`${d} bank details`} />
+            <p className="text-[11px] text-[var(--ink-3)]" data-testid={`quote-seller-printed-${d}`}>
+              {printed[d]?.gstin || (printed[d]?.bank || []).length
+                ? `Prints: ${[printed[d]?.gstin && `GSTIN ${printed[d].gstin}`, (printed[d]?.bank || []).join(", ")].filter(Boolean).join(" · ")}`
+                : "Nothing saved yet, so nothing prints."}
+            </p>
+          </div>
+        ))}
       </div>
     </div>
   );

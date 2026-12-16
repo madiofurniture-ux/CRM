@@ -1,5 +1,5 @@
 import { useEffect, useState, useMemo } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import usePersistedState from "@/hooks/usePersistedState";
 import Topbar from "@/components/Topbar";
 import StageBadge from "@/components/StageBadge";
@@ -8,7 +8,7 @@ import { downloadPdf, downloadFile } from "@/lib/pdf";
 import api from "@/lib/api";
 import { inrFull, fmtDate } from "@/lib/format";
 import { shrinkImage } from "@/lib/image";
-import { Package, Grid3x3, List, X, Tag, Camera, History, Images, FileUp, AlertTriangle, PackageX, Clock, ExternalLink } from "lucide-react";
+import { Package, Grid3x3, List, X, Tag, Camera, History, Images, FileUp, AlertTriangle, PackageX, Clock, ExternalLink, ScanLine } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/context/AuthContext";
 import { useTenantConfig } from "@/context/TenantConfigContext";
@@ -22,6 +22,8 @@ import PlacesEditor, { placesTotal, stockPlaces } from "@/components/stock/Place
 import PicklistSelect from "@/components/PicklistSelect";
 import CurrencyInput from "@/components/CurrencyInput";
 import SoldOutDialog from "@/components/stock/SoldOutDialog";
+import CodeScanner, { canScanCodes } from "@/components/stock/CodeScanner";
+import { codeFromScan } from "@/lib/scanTarget";
 
 // Dimensions line for cards/list: always shown from the canonical mm values,
 // in the unit the item was entered in.
@@ -268,7 +270,7 @@ export default function Inventory() {
 
   // Items at or below their reorder level (on hand − held by orders), from the server: GET /inventory/low-stock.
   const [low, setLow] = useState({ rows: [], count: 0, out: 0 });
-  const [lowOnly, setLowOnly] = useState(false);
+  const [lowOnly, setLowOnly] = useState(() => params.get("low") === "1");
   const [noVendorOnly, setNoVendorOnly] = useState(false);
   const lowById = useMemo(() => Object.fromEntries(low.rows.map((r) => [r.id, r])), [low]);
   const loadLow = () => api.get("/inventory/low-stock", { skipCache: true })
@@ -440,8 +442,24 @@ export default function Inventory() {
     } catch { toast.error("Delete failed"); }
   };
 
+  // Scan a price tag (Chrome on Android; an iPhone's own camera opens /scan/<code> instead): open that stock item.
+  const navigate = useNavigate();
+  const [scanning, setScanning] = useState(false);
+  const openScanned = async (raw) => {
+    setScanning(false);
+    const code = codeFromScan(raw);
+    if (!code) return;
+    try {
+      const { data } = await api.get(`/inventory/by-code?code=${encodeURIComponent(code)}`, { skipCache: true });
+      navigate(`/inventory/${data.id}`);
+    } catch {
+      toast.error(`No stock item has the code ${code}`);
+    }
+  };
+
   return (
     <>
+      {scanning && <CodeScanner onCode={openScanned} onClose={() => setScanning(false)} />}
       <Topbar
         title="Inventory"
         subtitle={`${filtered.length === rows.length ? rows.length : `${filtered.length} of ${rows.length}`} items · MRP ${inrFull(totalMrp)}${seesCost ? ` · Cost ${inrFull(totalCost)}` : ""}`}
@@ -449,6 +467,11 @@ export default function Inventory() {
         addLabel="Add Item"
         actions={
           <div className="flex items-center gap-2">
+          {canScanCodes() && (
+            <button type="button" onClick={() => setScanning(true)} className="btn-ghost text-sm" data-testid="inv-scan">
+              <ScanLine size={15} /> <span className="hidden sm:inline">Scan</span>
+            </button>
+          )}
           {canDo("inventory", "create") && (
             <button type="button" onClick={() => setStockDoc(true)} className="btn-ghost text-sm" data-testid="inv-stock-document">
               <FileUp size={15} /> <span className="hidden sm:inline">Add from vendor document</span>
