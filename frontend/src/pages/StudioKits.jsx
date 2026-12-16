@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
-import { Archive, CopyPlus, FileDown, PackageOpen, Plus, Send, Trash2, X } from "lucide-react";
+import { Archive, CopyPlus, FileDown, LayoutTemplate, PackageOpen, Plus, Send, Trash2, X } from "lucide-react";
 import api from "@/lib/api";
 import { downloadPdf } from "@/lib/pdf";
 import Topbar from "@/components/Topbar";
@@ -32,6 +32,98 @@ function StatusPill({ status }) {
   return <span className={`text-[11px] px-2 py-0.5 rounded-full ${STATUS_TONE[status] || ""}`}>{status}</span>;
 }
 
+const BAND_TONE = { within: "bg-emerald-100 text-emerald-900", below: "bg-sky-100 text-sky-900", above: "bg-amber-100 text-amber-900" };
+const BAND_SHORT = { within: "In the band", below: "Below the band", above: "Above the band" };
+function BandPill({ status }) {
+  return <span className={`text-[11px] px-2 py-0.5 rounded-full ${BAND_TONE[status] || ""}`}>{BAND_SHORT[status] || status}</span>;
+}
+
+/** Landing-price holders: make a ready 2BHK / 3BHK combo from one collection (a supplier's catalogue in the
+ * Virtual Catalogue, or all furniture), priced to land in the combo band. Makes Draft kits only. */
+function ComboMaker({ onMade }) {
+  const nav = useNavigate();
+  const [open, setOpen] = useState(false);
+  const [meta, setMeta] = useState(null);
+  const [f, setF] = useState({ template: "2BHK", sofa_style: "static", collection: "" });
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!open || meta) return;
+    api.get("/studio/kits/templates", { skipCache: true }).then(({ data }) => setMeta(data)).catch((e) => toast.error(errText(e)));
+  }, [open, meta]);
+  const tell = (k) => {
+    const left = [...(k.fill?.gaps || []), ...(k.fill?.notes || [])];
+    if (left.length) toast.message(`${k.name}: ${left.join("; ")}`);
+  };
+  const one = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const { data: k } = await api.post("/studio/kits/from-template", f);
+      tell(k);
+      nav(`/architect-studio/kits/${k.id}`, { state: { fill: k.fill } });
+    } catch (x) { toast.error(errText(x)); } finally { setBusy(false); }
+  };
+  const four = async () => {
+    if (busy) return;
+    setBusy(true);
+    let made = 0;
+    try {
+      for (const template of ["2BHK", "3BHK"]) {
+        for (const sofa_style of ["static", "recliner"]) {
+          // eslint-disable-next-line no-await-in-loop
+          const { data: k } = await api.post("/studio/kits/from-template", { ...f, template, sofa_style });
+          made += 1;
+          tell(k);
+        }
+      }
+      toast.success(`${made} draft combos made. Check each one, then publish it.`);
+    } catch (x) { toast.error(errText(x)); } finally { setBusy(false); if (made) onMade(); }
+  };
+  const band = meta?.band;
+  return (
+    <details className="max-w-3xl rounded border border-[var(--color-border)] bg-[var(--color-surface)] p-3"
+             onToggle={(e) => setOpen(e.currentTarget.open)} data-testid="kit-combos">
+      <summary className="cursor-pointer text-sm font-semibold inline-flex items-center gap-1"><LayoutTemplate size={14} /> Make a ready flat combo</summary>
+      {!meta ? <div className="h-16 mt-2 rounded bg-black/5 animate-pulse" aria-busy="true" /> : (
+        <div className="mt-3 space-y-3">
+          <p className="text-xs text-[var(--color-text-muted)]">
+            Picks a 3-seater and a 2-seater sofa, a dining set, a bed for each bedroom and accent chairs from one collection,
+            priced to land between {money(band.min)} and {money(band.max)} before GST. Every piece gets swap choices from the same
+            collection. The combo is a draft until you publish it.
+          </p>
+          <div className="grid sm:grid-cols-3 gap-2">
+            <label className="text-xs text-[var(--color-text-muted)]">Flat
+              <select value={f.template} onChange={(e) => setF({ ...f, template: e.target.value })} className={`${field} mt-1 w-full`}>
+                {meta.templates.map((t) => <option key={t.key} value={t.key}>{t.flat_type}: {t.label}</option>)}
+              </select>
+            </label>
+            <label className="text-xs text-[var(--color-text-muted)]">Sofas
+              <select value={f.sofa_style} onChange={(e) => setF({ ...f, sofa_style: e.target.value })} className={`${field} mt-1 w-full`}>
+                <option value="static">Static sofas</option><option value="recliner">Recliner sofas</option>
+              </select>
+            </label>
+            <label className="text-xs text-[var(--color-text-muted)]">Collection
+              <select value={f.collection} onChange={(e) => setF({ ...f, collection: e.target.value })} className={`${field} mt-1 w-full`}>
+                <option value="">All furniture</option>
+                {meta.collections.map((c) => <option key={c.id} value={c.id}>{c.label} ({c.products})</option>)}
+              </select>
+            </label>
+          </div>
+          <ul className="text-xs text-[var(--color-text-muted)] list-disc pl-5">
+            {(meta.templates.find((t) => t.key === f.template)?.pieces || []).map((p) => (
+              <li key={`${p.room}-${p.label}`}>{p.room}: {p.label}{p.qty > 1 ? ` × ${p.qty}` : ""}{p.optional ? " (optional)" : ""}</li>
+            ))}
+          </ul>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" disabled={busy} onClick={one} className={primary}><Plus size={14} /> {busy ? "Making…" : "Make this combo"}</button>
+            <button type="button" disabled={busy} onClick={four} className={btn}>Make all four (2BHK and 3BHK, static and recliner)</button>
+          </div>
+        </div>
+      )}
+    </details>
+  );
+}
+
 function KitList() {
   const nav = useNavigate();
   const [data, setData] = useState(null);
@@ -55,7 +147,10 @@ function KitList() {
     } catch (x) { toast.error(errText(x)); } finally { setBusy(false); }
   };
 
+  const [flat, setFlat] = useState("");
   const kits = data?.kits;
+  const flats = useMemo(() => [...new Set((kits || []).map((k) => k.flat_type).filter(Boolean))], [kits]);
+  const shown = (kits || []).filter((k) => !flat || k.flat_type === flat);
   return (
     <>
       <Topbar title="Furniture kits" subtitle="Ready furniture packages for a flat, priced and quoted in one go" />
@@ -74,6 +169,7 @@ function KitList() {
             <button type="submit" disabled={busy || !form.name.trim()} className={primary}><Plus size={14} /> {busy ? "Creating…" : "Create kit"}</button>
           </form>
         )}
+        {data?.can_manage && <ComboMaker onMade={load} />}
         {data?.can_set_rules && <KitRules />}
         {err && <ErrorState title="Couldn't load kits" hint={err} onRetry={load} />}
         {!err && !kits && <div className="h-32 rounded bg-black/5 animate-pulse" aria-busy="true" />}
@@ -81,9 +177,19 @@ function KitList() {
           <EmptyState icon={PackageOpen} title="No kits yet"
                       hint={data.can_manage ? "Name a kit above, then add its pieces room by room." : "Published kits will show here."} />
         )}
+        {flats.length > 1 && (
+          <div className="flex flex-wrap gap-1" role="group" aria-label="Flat type">
+            {["", ...flats].map((f) => (
+              <button key={f || "all"} type="button" onClick={() => setFlat(f)} aria-pressed={flat === f}
+                      className={`min-h-[36px] px-3 rounded-full border text-xs ${flat === f ? "bg-[var(--color-primary)] text-white border-transparent" : "border-[var(--color-border)]"}`}>
+                {f || "All flats"}
+              </button>
+            ))}
+          </div>
+        )}
         {kits && kits.length > 0 && (
           <ul className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-            {kits.map((k) => (
+            {shown.map((k) => (
               <li key={k.id}>
                 <Link to={`/architect-studio/kits/${k.id}`}
                       className="block rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-3 hover:border-[var(--color-primary)]">
@@ -95,6 +201,13 @@ function KitList() {
                   <div className="text-xs text-[var(--color-text-muted)]">
                     {[k.flat_type, k.range && `${k.range} range`, `${k.pieces} pieces in ${k.slots} slots`].filter(Boolean).join(" · ")}
                   </div>
+                  {k.price != null && (
+                    <div className="mt-1 flex items-center gap-2 text-sm">
+                      <span className="font-semibold">{money(k.price)}</span>
+                      <span className="text-[11px] text-[var(--color-text-muted)]">before GST</span>
+                      {k.band && <BandPill status={k.band.status} />}
+                    </div>
+                  )}
                 </Link>
               </li>
             ))}
@@ -107,6 +220,7 @@ function KitList() {
 
 function KitDetail({ id }) {
   const nav = useNavigate();
+  const navFill = useLocation().state?.fill;
   const [kit, setKit] = useState(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
@@ -193,6 +307,12 @@ function KitDetail({ id }) {
             <button type="button" disabled={busy} onClick={del} className={`${btn} text-[var(--color-danger)] ml-auto`}><Trash2 size={14} /> Delete</button>
           )}
         </div>
+        {(() => { const fill = kit.combo || navFill; return fill && kit.status === "Draft" && (fill.gaps?.length > 0 || fill.notes?.length > 0) && (
+          <section className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 space-y-1" data-testid="kit-fill-notes">
+            <div className="font-semibold text-sm">Check these before you publish</div>
+            {[...(fill.gaps || []), ...(fill.notes || [])].map((g) => <div key={g}>{g}</div>)}
+          </section>
+        ); })()}
         {kit.status === "Published" && kit.can_manage && (
           <p className="text-xs text-[var(--color-text-muted)]">A published kit is locked so quotations always match it. Make a new version to change it.</p>
         )}
@@ -420,6 +540,15 @@ function ProductPicker({ onPick, compact = false }) {
 /** The kit room by room, with each piece's swap choices and the optional pieces' tick boxes. */
 function Configurator({ kit, sel, setSel, exclude, setExclude, card }) {
   const rows = useMemo(() => Object.fromEntries((card?.rows || []).map((r) => [r.slot_id, r])), [card]);
+  // What each swap choice would do to the price, and whether the kit stays in its band (prices only).
+  const effects = useMemo(() => Object.fromEntries(Object.entries(card?.swaps || {}).map(([sid, list]) => [sid, Object.fromEntries(list.map((e) => [e.sku, e]))])), [card]);
+  const optionText = (sid, c) => {
+    const name = kit.products?.[c]?.name || c;
+    const e = effects[sid]?.[c];
+    if (!e) return name;
+    const sign = e.delta > 0 ? "+" : e.delta < 0 ? "−" : "";
+    return `${name} (${sign}${money(Math.abs(e.delta))}, kit ${money(e.price)}${e.band === "within" ? "" : e.band === "above" ? ", above the band" : ", below the band"})`;
+  };
   if (!kit.slots.length) return null;
   return (
     <section className="space-y-3">
@@ -440,7 +569,7 @@ function Configurator({ kit, sel, setSel, exclude, setExclude, card }) {
                     {choices.length > 1 ? (
                       <select aria-label={`Product for ${s.label}`} value={sku} disabled={out}
                               onChange={(e) => setSel({ ...sel, [s.id]: e.target.value })} className={`${field} w-full`}>
-                        {choices.map((c) => <option key={c} value={c}>{kit.products?.[c]?.name || c}</option>)}
+                        {choices.map((c) => <option key={c} value={c}>{optionText(s.id, c)}</option>)}
                       </select>
                     ) : <div>{p.name || sku}</div>}
                     {p.dimensions && <div className="text-[var(--color-text-muted)]">{p.dimensions}</div>}

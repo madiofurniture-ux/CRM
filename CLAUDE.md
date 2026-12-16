@@ -525,6 +525,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   the admin's lowest margin `settings.studio_kits`, blank = not set) and the 5-7 lakh band check. Kit discount % or a kit price
   (turned into a %). Published kit -> DRAFT Furniture quote: one line per slot, `group` = room, line `discount_pct` = kit discount
   (none: `price_auto`), `kit_id`/`kit_version`/`kit_selection` on the quote, repeat-safe by `client_request_id`. Kit PDF never has cost.
+  Flat combos (`backend/studio_combos.py`, `POST /studio/kits/from-template`): 2BHK / 3BHK templates filled from one supplier's
+  collection (vendor_id) into a Draft kit in a 5-6 lakh band (selling price, never cost); gaps named not invented; `card.swaps` = each
+  swap's price effect and band; the kit list carries price + band for people who see prices.
 - Product sets + Sample Library (`docs/PRODUCT_SETS_AND_SAMPLES.md`): a set (`product_sets`, `backend/product_sets.py`, `/product-sets[/:id]`)
   is a kit of stock pieces (sofa 3+1+1 = 3-seater ×1 + 1-seater ×2), never stock itself; sets free = fewest whole sets the free pieces make;
   orders hold / invoices issue / credit notes return the pieces (`_expand_sets`, `_reserve_for_sale`); picker + stock-check + `_products_by_sku`

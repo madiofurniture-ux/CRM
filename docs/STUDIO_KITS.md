@@ -75,6 +75,49 @@ the kit's name, flat type, range, piece count and (when asked, and only for quot
 by room: picture, piece, product, size, quantity, swap choices and line amounts. The renderer refuses a card that still
 carries cost.
 
+## Flat combos (ready-made 2BHK / 3BHK kits)
+
+Asked by Jags on 16 Dec 2026: combos MADIO can offer builders, architects and interior designers, about ₹5 to 6 lakh,
+thin margin, for volume, built from one supplier's collection (Living Concepts first). Rules: `backend/studio_combos.py`
+(pure); routes `GET /api/studio/kits/templates` and `POST /api/studio/kits/from-template` (landing-price holders only);
+the screen is **Make a ready flat combo** at the top of the kits page.
+
+| template | pieces |
+|---|---|
+| 2BHK | 3-seater sofa, 2-seater sofa, accent chair (optional), dining set (6 seater), king bed, queen bed |
+| 3BHK | 3-seater sofa, 2-seater sofa, accent chairs × 2 (optional), dining set (6 seater), king bed, two queen beds |
+
+- **Sofa style**: static or recliner. The default sofas follow it; every sofa's swap choices hold both styles, so a
+  partner can swap a static sofa for a recliner and see the price move.
+- **Collection**: one supplier's catalogue in the Virtual Catalogue (`virtual_items.vendor_id`, listed by vendor code,
+  the name only to people who may see supplier names) or *All furniture* (catalogue and stock). Swap choices come from
+  the same collection only.
+- **What a product is** comes from MADIO's own name, category and subtitle (`classify`): sofa (seats, recliner, 3+2
+  set), bed (king / queen / size unknown), dining set (not a dining chair, bench or sideboard), accent chair (wing,
+  lounge, arm chair, a 1-seater recliner). Anything else is not used.
+- **Price**: MADIO's selling price (`mrp`, before GST); landing cost is never read by the fill. The defaults are chosen
+  so the combo (optional pieces left out) lands as near the middle of its band as the collection allows; the band is
+  saved on the kit (`band_min` / `band_max`, default ₹5,00,000 to ₹6,00,000 before GST, `COMBO_BAND`). Accent chairs
+  come from the lower third of the collection's prices.
+- **Swap choices**: up to 8 per piece, the same kind of piece, nearest in price first (sofas: same seats first).
+- **Gaps are named, not invented**: a piece the collection has nothing for is left out and named in the reply's
+  `fill.gaps` (shown on the kit as "Check these before you publish"); near fits (no recliner, bed of unknown size, a 3+2
+  set taking the 2-seater's place) are named in `fill.notes`.
+- A combo is an ordinary Draft kit (`combo` {template, sofa_style, collection} kept on it, builders only): edit,
+  publish, version, quote and print it as any kit.
+
+Partners' side (prices, never cost): the kits list shows each kit's price before GST and whether it is in its band,
+with a flat-type filter; every swap choice in the configurator shows what it adds or takes off and the kit price after
+it, and says when the kit would go above or below its band (`card.swaps`, `studio_combos.swap_effects`).
+
+How the big CRMs do it: Salesforce CPQ guided selling (a few answers choose the bundle) and option filters (an option
+limited to a family of products) -> flat type + sofa style + collection, swaps limited to the same kind and collection;
+Dynamics 365 product families -> the collection.
+
+To fill combos from Living Concepts: add the vendor (Master Data → Vendors & Applicators, Supplier, Furniture), import
+its catalogue (Virtual Catalogue → Import vendor catalogue, division Furniture, markup), review and add the products,
+then Make a ready flat combo with that collection.
+
 ## Still to come (from the brainstorm)
 
 HD pictures (Atlas free tier can't hold them; needs picture storage), a public kit page, kits from product sets,
