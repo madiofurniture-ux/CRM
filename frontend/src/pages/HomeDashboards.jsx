@@ -14,7 +14,8 @@ import { useAuth } from "@/context/AuthContext";
  */
 export default function HomeDashboards() {
   const [view, setView] = usePersistedState("home.dashboard", "charts");
-  const { canAccess } = useAuth();
+  // Outside the signed-in app (tests, a bare render) there is no auth context, so nothing extra is offered.
+  const canAccess = useAuth()?.canAccess || (() => false);
   const tabs = (
     <>
       <DashboardTabs homeView={view} onPick={setView} />
