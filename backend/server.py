@@ -14473,7 +14473,7 @@ async def _eway_put(kind: str, doc_id: str, payload: EwayBillIn, user: dict) -> 
         changes.pop("doc_type", None)               # a challan's bill is always on the challan
     if ewb.get("status") == "Cancelled":
         raise HTTPException(status_code=409, detail="This e-way bill was cancelled, so it can't change.")
-    if ewb.get("status") == "Generated" and any(k in changes and changes[k] != ewb.get(k) for k in _EWAY_PART_A):
+    if ewb.get("status") == "Generated" and any(k in changes for k in _EWAY_PART_A):
         raise HTTPException(status_code=409, detail=(
             "This e-way bill has been generated, so only the transport (Part B) can change. Update the vehicle on "
             "the portal too."))
