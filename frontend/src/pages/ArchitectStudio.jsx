@@ -153,6 +153,9 @@ export default function ArchitectStudio() {
             <Link to="/architect-studio/boards" className="min-h-[46px] px-4 inline-flex items-center rounded-md border border-white/40 text-sm font-semibold">
               My moodboards
             </Link>
+            <Link to="/architect-studio/kits" className="min-h-[46px] px-4 inline-flex items-center rounded-md border border-white/40 text-sm font-semibold">
+              Furniture kits
+            </Link>
           </div>
         </form>
         {active && (
