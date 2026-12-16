@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   FileText, IndianRupee, Truck, FolderKanban, UserRound, ClipboardList, Receipt, Factory, Target, FileDown, PencilLine,
+  MessageCircle,
 } from "lucide-react";
 import { toast } from "sonner";
 import RecordPage, { RelatedCard, RelatedRecords, DetailSection } from "@/components/record/RecordPage";
@@ -11,6 +12,7 @@ import ActivityTimeline from "@/components/ActivityTimeline";
 import AttachmentPanel from "@/components/AttachmentPanel";
 import RecordPaymentModal from "@/components/RecordPaymentModal";
 import AmendOrderDialog from "@/components/AmendOrderDialog";
+import WhatsAppComposer from "@/components/WhatsAppComposer";
 import ContactRolesCard from "@/components/record/ContactRolesCard";
 import GstDetailsCard from "@/components/record/GstDetailsCard";
 import PaymentSplitCard from "@/components/record/PaymentSplitCard";
@@ -46,6 +48,7 @@ export default function SalesOrderPage() {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [paying, setPaying] = useState(false);
+  const [composing, setComposing] = useState(false);
   const [busy, setBusy] = useState(false);
   const amending = params.get("amend") === "1";
   const setAmending = (on) => {
@@ -118,6 +121,7 @@ export default function SalesOrderPage() {
       {canAmend && (s.line_items || []).length > 0 && String(s.stage || "").toLowerCase() !== "cancelled" && (
         <button type="button" className="lx-btn" onClick={() => setAmending(true)} data-testid="so-amend"><PencilLine size={14} /> Amend order</button>
       )}
+      <button type="button" className="lx-btn" onClick={() => setComposing(true)} data-testid="so-whatsapp"><MessageCircle size={14} /> WhatsApp</button>
       <Link to={`/delivery-challans?sale=${s.id}`} className="lx-btn" data-testid="so-challan"><Truck size={14} /> Delivery challan</Link>
       {s.quote_id && <Link to={`/quotes/${s.quote_id}`} className="lx-btn lx-btn-brand" data-testid="so-quote"><FileDown size={14} /> Quotation</Link>}
     </>
@@ -231,6 +235,7 @@ export default function SalesOrderPage() {
       {amending && s && canAmend && (
         <AmendOrderDialog saleId={s.id} onClose={() => setAmending(false)} onSaved={() => { setAmending(false); load(); }} />
       )}
+      {composing && s && <WhatsAppComposer recordType="sale" recordId={s.id} onClose={() => setComposing(false)} onSent={load} />}
       {paying && <RecordPaymentModal target={{ kind: "sale", record: s }} onClose={() => setPaying(false)} onSaved={() => { setPaying(false); load(); }} />}
     </>
   );

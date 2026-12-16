@@ -53,6 +53,7 @@ import brochure_rebrand
 import studio
 import studio_catalogue as sc
 import studio_kits as skits
+import studio_combos as scombos
 import stock_catalogue as stkcat
 import mockups
 import vendor_catalogue as vcat
@@ -32813,7 +32814,7 @@ async def _wa_customer_division(customer: dict, user: dict) -> str:
 
 async def _wa_record(record_type: str, record_id: str, user: dict) -> dict:
     """The lead / quotation / customer a message is about, opened with the caller's own rights and scope."""
-    if record_type in ("lead", "quote"):
+    if record_type in ("lead", "quote", "sale"):
         _, _, record = await _timeline_record(record_type, record_id, user)
         return record
     if record_type == "customer":
@@ -32865,8 +32866,24 @@ async def whatsapp_compose_templates_save(payload: dict, user: dict = Depends(re
     return {"templates": rows or wac.DEFAULT_TEMPLATES, "custom": bool(rows)}
 
 
+async def _wa_sale_phone(sale: dict, user: dict) -> dict:
+    """{phone, phone_country_code} for a sales order, which keeps no number of its own: its customer's, else the
+    quotation's it came from, else its lead's. Read with the company's scope only to find the number; the order
+    itself was already opened with the caller's rights."""
+    for coll, rid in (("customers", sale.get("customer_id")), ("quotes", sale.get("quote_id")),
+                      ("leads", sale.get("lead_id"))):
+        if not rid:
+            continue
+        row = await db[coll].find_one(tenancy.scope({"id": rid}, coll, user),
+                                      {"_id": 0, "phone": 1, "whatsapp": 1, "phone_country_code": 1})
+        parts = wac.phone_parts(row or {})
+        if parts["phone"]:
+            return parts
+    return {"phone": "", "phone_country_code": "+91"}
+
+
 class WhatsAppCompose(BaseModel):
-    record_type: str = Field(pattern="^(lead|quote|customer)$")
+    record_type: str = Field(pattern="^(lead|quote|customer|sale)$")
     record_id: str = Field(min_length=1, max_length=80)
     origin: str = Field("", max_length=200)
 
@@ -32887,17 +32904,28 @@ async def whatsapp_compose(payload: WhatsAppCompose, user: dict = Depends(get_cu
     share = None
     if payload.record_type == "quote":
         share = await _quote_share_for(record, user, payload.origin)
+        version = int(record.get("version") or 1)
+        lines = [ln for ln in await _quote_lines(record["id"], user) if int(ln.get("version") or 1) == version]
         values.update({"quote_no": _quote_display_no(record),
                        "amount": wac.money_text(record.get("grand_total") or record.get("value")),
-                       "valid_until": wac.valid_until(record), "link": share["url"]})
+                       "valid_until": wac.valid_until(record), "link": share["url"],
+                       "items": wac.items_text(lines)})
+    phone = wac.phone_parts(record)
+    if payload.record_type == "sale":
+        # Order number, the order's value and what it's for. Never the balance: what was paid may include a cash
+        # part that only the owner and promoters may see (view_cash), and the products never carry prices here.
+        values.update({"order_no": record.get("sale_no") or "", "quote_no": record.get("quote_ref") or "",
+                       "amount": wac.money_text(record.get("value")),
+                       "items": wac.items_text(record.get("line_items")), "delivery": wac.delivery_text(record)})
+        phone = await _wa_sale_phone(record, user)
     templates = [{**t, "filled": wac.fill(t["text"], values)}
                  for t in wac.templates_for(await _wa_saved_templates(user), payload.record_type)]
-    return {**wac.phone_parts(record), "name": name, "values": values, "templates": templates, "share": share,
+    return {**phone, "name": name, "values": values, "templates": templates, "share": share,
             "whatsapp_connected": notif.whatsapp_connected()}
 
 
 class WhatsAppSent(BaseModel):
-    record_type: str = Field(pattern="^(lead|quote|customer)$")
+    record_type: str = Field(pattern="^(lead|quote|customer|sale)$")
     record_id: str = Field(min_length=1, max_length=80)
     phone: str = Field(min_length=6, max_length=20)
     phone_country_code: str = Field("+91", max_length=6)
@@ -32916,7 +32944,7 @@ async def whatsapp_composer_sent(payload: WhatsAppSent, user: dict = Depends(get
         raise HTTPException(status_code=400, detail="That isn't a WhatsApp number we can open")
     shown = f"+{number}"
     text = wac.log_text(shown, payload.text, payload.template_name)
-    if payload.record_type in ("lead", "quote"):
+    if payload.record_type in ("lead", "quote", "sale"):
         collection = tenancy.ENTITY_COLLECTION[payload.record_type]
         entry = {"at": now_iso(), "by": user.get("name", ""), "by_id": user.get("id", ""), "kind": "whatsapp",
                  "text": text}
@@ -37175,7 +37203,7 @@ async def _quote_request_reply(board: dict, div: str, quote: dict, created: bool
 # ══════════════════════════════════════════════════════════════════
 _KIT_LIST_FIELDS = {"_id": 0, "id": 1, "code": 1, "version": 1, "family": 1, "name": 1, "flat_type": 1, "range": 1,
                     "status": 1, "revision": 1, "updated_at": 1, "updated_by": 1, "published_at": 1, "slots": 1,
-                    "discount_pct": 1, "kit_price": 1}
+                    "discount_pct": 1, "kit_price": 1, "band_min": 1, "band_max": 1}
 
 
 async def _kit_settings(user: dict) -> dict:
@@ -37231,7 +37259,10 @@ async def _kit_card(kit: dict, chosen: list, prods: dict, user: dict, roles: lis
     settings = await _kit_settings(user)
     costs = await _kit_costs([sku for _, sku in chosen], user)
     card = skits.price_card(kit, chosen, prods, settings, costs)
-    return card if costs is not None else skits.strip_cost(card)
+    card = card if costs is not None else skits.strip_cost(card)
+    # What each swap choice would do to the kit's price and its band (prices only, from MADIO's selling prices).
+    card["swaps"] = scombos.swap_effects(card, kit.get("slots") or [], prods)
+    return card
 
 
 def _kit_product_view(p: dict, tenant_id: str, money_ok: bool) -> dict:
@@ -37252,6 +37283,8 @@ async def _kit_view(kit: dict, user: dict, roles: list, selections: Optional[dic
     except skits.KitError as e:
         raise HTTPException(status_code=400, detail=str(e))
     out = {k: v for k, v in kit.items() if k not in ("tenant_id",)}
+    if not _can_see_cost_prices(user):
+        out.pop("combo", None)                    # which supplier's collection it came from: builders only
     if not money_ok:
         out.pop("discount_pct", None)
         out.pop("kit_price", None)
@@ -37320,6 +37353,86 @@ async def studio_kit_products(q: str = "", user: dict = Depends(get_current_user
     return {"items": out[:16]}
 
 
+# Ready-made flat combos (studio_combos.py): a 2BHK or 3BHK template filled from one collection (a supplier's
+# catalogue in the Virtual Catalogue, or all furniture) so its price lands in the combo band. Builders only.
+_COMBO_POOL_MAX = 3000
+
+
+async def _combo_collections(user: dict) -> list:
+    """The suppliers whose catalogues hold furniture, by their vendor code (the name only for people who may see
+    supplier names), with how many active furniture products each has."""
+    counts: dict = {}
+    async for v in db.virtual_items.find(tenancy.scope({"status": {"$ne": "Archived"}}, "virtual_items", user),
+                                         {"_id": 0, "vendor_id": 1, "division": 1}):
+        if v.get("vendor_id") and quotation_templates.division_key(v.get("division")) == "Furniture":
+            counts[v["vendor_id"]] = counts.get(v["vendor_id"], 0) + 1
+    if not counts:
+        return []
+    names = _can_see_vendor_names(user)
+    out = []
+    async for vd in db.vendors.find(tenancy.scope({"id": {"$in": list(counts)}}, "vendors", user),
+                                    {"_id": 0, "id": 1, "code": 1, "name": 1}):
+        label = (vd.get("name") if names else "") or vd.get("code") or "Supplier"
+        out.append({"id": vd["id"], "label": label, "code": vd.get("code", ""), "products": counts.pop(vd["id"], 0)})
+    for vid, n in counts.items():           # a vendor row since removed: still a collection, by its products
+        out.append({"id": vid, "label": "Supplier (removed)", "code": "", "products": n})
+    return sorted(out, key=lambda c: (-c["products"], c["label"]))
+
+
+async def _combo_pool(collection: str, user: dict) -> list:
+    """Furniture with a MADIO price from one supplier's catalogue (`collection` = vendor id) or, when blank, from
+    the whole Virtual Catalogue and stock. Selling price only: no cost or vendor is read."""
+    keep = {"_id": 0, "sku": 1, "name": 1, "category": 1, "subtitle": 1, "mrp": 1, "division": 1}
+    q: dict = {"status": {"$ne": "Archived"}, "mrp": {"$gt": 0}}
+    if collection:
+        q["vendor_id"] = collection
+    pool = [v for v in await db.virtual_items.find(tenancy.scope(q, "virtual_items", user), keep).to_list(_COMBO_POOL_MAX)
+            if quotation_templates.division_key(v.get("division")) == "Furniture"]
+    if not collection:
+        seen = {p["sku"] for p in pool}
+        for i in await db.inventory.find(tenancy.scope({"mrp": {"$gt": 0}}, "inventory", user), keep).to_list(_COMBO_POOL_MAX):
+            if i.get("sku") and i["sku"] not in seen and quotation_templates.division_key(i.get("division")) == "Furniture":
+                pool.append(i)
+    return pool
+
+
+@api.get("/studio/kits/templates")
+async def studio_kit_templates(user: dict = Depends(get_current_user)):
+    await _kit_access(user, manage=True)
+    return {"templates": scombos.template_list(), "sofa_styles": list(scombos.SOFA_STYLES),
+            "band": {"min": scombos.COMBO_BAND[0], "max": scombos.COMBO_BAND[1]},
+            "collections": await _combo_collections(user)}
+
+
+@api.post("/studio/kits/from-template")
+async def studio_kit_from_template(payload: dict, user: dict = Depends(get_current_user)):
+    """A Draft kit from a flat template: {template: 2BHK|3BHK, sofa_style: static|recliner, collection: vendor id or
+    blank for all furniture, name?, band_min?, band_max?}. Pieces the collection has nothing for are named in
+    `fill.gaps`, not invented."""
+    roles = await _kit_access(user, manage=True)
+    payload = payload or {}
+    collection = str(payload.get("collection") or "").strip()[:60]
+    if collection and collection not in {c["id"] for c in await _combo_collections(user)}:
+        raise HTTPException(status_code=400, detail="That collection has no furniture in the Virtual Catalogue")
+    band_raw = _kit_or_400(skits.clean_fields, {k: payload.get(k) for k in ("band_min", "band_max")}, partial=True)
+    band = (band_raw.get("band_min") or scombos.COMBO_BAND[0], band_raw.get("band_max") or scombos.COMBO_BAND[1])
+    pool = await _combo_pool(collection, user)
+    try:
+        filled = scombos.fill(payload.get("template"), pool, style=payload.get("sofa_style") or "static", band=band,
+                              make_id=new_id, name=skits.text(payload.get("name"), skits.NAME_MAX),
+                              range_=str(payload.get("range") or ""))
+    except scombos.ComboError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    fields = _kit_or_400(skits.clean_fields, filled["fields"], partial=False)
+    slots = _kit_or_400(skits.clean_slots, filled["slots"], new_id)
+    combo = {"template": str(payload.get("template")), "sofa_style": str(payload.get("sofa_style") or "static"),
+             "collection": collection, "gaps": filled["gaps"], "notes": filled["notes"]}   # shown on the draft
+    kit = await _kit_insert(fields, slots, user, {"combo": combo})
+    view = await _kit_view(kit, user, roles)
+    view["fill"] = {k: filled[k] for k in ("gaps", "notes", "total", "band")}
+    return view
+
+
 @api.get("/studio/kits")
 async def studio_kits_list(status: str = "", q: str = "", user: dict = Depends(get_current_user)):
     roles = await _kit_access(user)
@@ -37334,12 +37447,25 @@ async def studio_kits_list(status: str = "", q: str = "", user: dict = Depends(g
     rows = await db.studio_kits.find(tenancy.scope(query, "studio_kits", user), _KIT_LIST_FIELDS) \
         .sort([("family", 1), ("version", -1)]).to_list(500)
     money_ok = _kit_money_ok(user, roles)
+    prods: dict = {}
+    settings: dict = {}
+    if money_ok and rows:            # one look-up for every kit's products, to show each combo's price and band
+        prods = await _studio_products([sku for k in rows for sku in skits.skus_of(k.get("slots") or [])], user)
+        settings = await _kit_settings(user)
     out = []
     for k in rows:
-        slots = k.pop("slots", None) or []
-        if not money_ok:
-            k.pop("discount_pct", None)
-            k.pop("kit_price", None)
+        slots = k.get("slots") or []
+        if money_ok:
+            try:
+                card = skits.price_card(k, skits.choose(slots), prods, settings)
+                k["price"], k["band"] = card["price"], card["band"]
+            except skits.KitError:
+                pass
+        k.pop("discount_pct", None)
+        k.pop("kit_price", None)
+        k.pop("band_min", None)
+        k.pop("band_max", None)
+        k.pop("slots", None)
         k["slots"] = len(slots)
         k["pieces"] = sum(int(s.get("qty") or 0) for s in slots)
         out.append(k)
@@ -37353,6 +37479,12 @@ async def studio_kit_create(payload: dict, user: dict = Depends(get_current_user
     payload = payload or {}
     fields = _kit_or_400(skits.clean_fields, payload, partial=False)
     slots = _kit_or_400(skits.clean_slots, payload.get("slots") or [], new_id)
+    kit = await _kit_insert(fields, slots, user)
+    return await _kit_view(kit, user, roles)
+
+
+async def _kit_insert(fields: dict, slots: list, user: dict, extra: Optional[dict] = None) -> dict:
+    """A new Draft kit, version 1, with the next KIT- code."""
     tid = tenancy.tenant_of(user) or "__no_tenant__"
     lock = _QUOTE_NO_LOCKS.setdefault(f"kits:{tid}", asyncio.Lock())
     async with lock:
@@ -37361,13 +37493,13 @@ async def studio_kit_create(payload: dict, user: dict = Depends(get_current_user
         now = now_iso()
         kit = {"id": new_id(), "code": code, "family": code, "version": 1, "status": "Draft", "revision": 1,
                "discount_pct": 0.0, "kit_price": 0.0, "band_min": None, "band_max": None, "description": "",
-               "flat_type": "", **fields, "slots": slots, "created_at": now, "created_by": user.get("name", ""),
-               "updated_at": now, "updated_by": user.get("name", "")}
+               "flat_type": "", **fields, "slots": slots, **(extra or {}), "created_at": now,
+               "created_by": user.get("name", ""), "updated_at": now, "updated_by": user.get("name", "")}
         tenancy.stamp(kit, "studio_kits", user)
         await db.studio_kits.insert_one(dict(kit))
     kit.pop("_id", None)
     await record_activity("studio_kit", kit["id"], "create", user, note=f"{code} {kit['name']}")
-    return await _kit_view(kit, user, roles)
+    return kit
 
 
 @api.get("/studio/kits/{kit_id}")
@@ -37496,7 +37628,7 @@ async def studio_kit_price(kit_id: str, payload: Optional[dict] = None, user: di
         raise HTTPException(status_code=403, detail="Not permitted: view quotations")
     payload = payload or {}
     chosen = _kit_or_400(skits.choose, kit.get("slots") or [], payload.get("selections"), payload.get("exclude"))
-    prods = await _studio_products([sku for _, sku in chosen], user)
+    prods = await _studio_products(skits.skus_of(kit.get("slots") or []), user)
     return await _kit_card(kit, chosen, prods, user, roles)
 
 
