@@ -155,3 +155,45 @@ def test_the_deal_page_shows_each_quotations_status_from_its_stage(ctx):
     rows = {q["id"]: q for q in r.json()["quotes"]}
     assert rows[second["id"]]["status"] == "Lost" and rows[second["id"]]["open"] is False
     assert rows[first["id"]]["open"] is True
+
+
+# ── Time in stage (stage_timing.py, docs/DEALS_BOARD.md "Time in stage") ──────────────────────────────────────────
+import stage_timing  # noqa: E402
+from datetime import date  # noqa: E402
+
+
+def test_stage_timing_counts_from_when_the_quotation_entered_its_stage():
+    today = date(2026, 12, 16)
+    quotes = {"q1": {"id": "q1", "stage": "Quoted", "stage_entered_at": "2026-12-01T10:00:00"},
+              "q2": {"id": "q2", "stage": "Negotiation", "stage_history": [
+                  {"from": "Quoted", "to": "Negotiation", "at": "2026-12-14T09:00:00"}], "date": "2026-11-01"},
+              "q3": {"id": "q3", "stage": "Qualified", "date": "2026-12-10"}}
+    deals = [{"id": "d1", "status": "Open", "stage": "Quoted", "primary_quote_id": "q1"},
+             {"id": "d2", "status": "Open", "stage": "Negotiation", "primary_quote_id": "q2"},
+             {"id": "d3", "status": "Open", "stage": "Qualified", "primary_quote_id": "q3"},
+             {"id": "d4", "status": "Won", "stage": "Won", "primary_quote_id": "q1"}]
+    out = {d["id"]: d for d in stage_timing.annotate(deals, quotes, {"qualified": 3}, today)}
+    assert out["d1"]["days_in_stage"] == 15 and out["d1"]["expected_days"] == 7 and out["d1"]["over_by"] == 8
+    assert out["d2"]["days_in_stage"] == 2 and out["d2"]["over_by"] == 0
+    assert out["d3"]["expected_days"] == 3 and out["d3"]["over_by"] == 3      # the company's own number
+    assert "days_in_stage" not in out["d4"]
+    assert stage_timing.summary(out.values()) == {"Quoted": 1, "Qualified": 1}
+    assert stage_timing.clean_targets({"Quoted": "5", "New": 0, "": 4, "X": "abc", "Neg": 999}) == {"Quoted": 5}
+
+
+def test_the_board_shows_days_in_stage_and_only_an_admin_sets_the_targets(ctx):
+    c, db = ctx
+    lead = _lead(c, "9000000085")
+    q = _quote(c, lead, 90000)
+    run(db.quotes.update_one({"id": q["id"]}, {"$set": {"stage_entered_at": "2026-11-01T00:00:00"}}))
+    rows = c.get("/api/opportunities?status=Open", headers=ADMIN).json()
+    deal = next(d for d in rows if d["lead_id"] == lead["id"])
+    assert deal["stage_since"] == "2026-11-01" and deal["days_in_stage"] > 7 and deal["over_by"] > 0
+
+    r = c.get("/api/deals/stage-days", headers=ADMIN)
+    assert r.status_code == 200 and any(s["stage"] == "Quoted" for s in r.json()["stages"])
+    assert c.put("/api/deals/stage-days", headers=REP, json={"targets": {"Quoted": 400}}).status_code == 403
+    r = c.put("/api/deals/stage-days", headers=ADMIN, json={"targets": {"Quoted": 365}})
+    assert r.status_code == 200 and r.json()["targets"] == {"Quoted": 365}
+    deal = next(d for d in c.get("/api/opportunities?status=Open", headers=ADMIN).json() if d["lead_id"] == lead["id"])
+    assert deal["expected_days"] == 365 and deal["over_by"] == 0

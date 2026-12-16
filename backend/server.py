@@ -32457,6 +32457,8 @@ async def whatsapp_conversation_task(conv_id: str, payload: WhatsAppTaskCreate,
 # opens its PDF (unguessable token, stops after wa_compose.SHARE_DAYS, can be switched off); each open is counted
 # and written on the quotation's timeline.
 import wa_compose as wac
+import ai_followup  # noqa: E402
+import stage_timing  # noqa: E402
 
 
 async def _wa_saved_templates(user: dict) -> list:
@@ -32646,6 +32648,47 @@ async def whatsapp_compose(payload: WhatsAppCompose, user: dict = Depends(get_cu
                  for t in wac.templates_for(await _wa_saved_templates(user), payload.record_type)]
     return {**phone, "name": name, "values": values, "templates": templates, "share": share,
             "whatsapp_connected": notif.whatsapp_connected()}
+
+
+class WhatsAppAiDraft(BaseModel):
+    record_type: str = Field(pattern="^(lead|quote|customer)$")
+    record_id: str = Field(min_length=1, max_length=80)
+    purpose: str = Field("auto", max_length=20)
+    tone: str = Field("friendly", max_length=20)
+    language: str = Field("en", max_length=12)
+    origin: str = Field("", max_length=200)
+
+
+@api.post("/whatsapp/ai-draft")
+async def whatsapp_ai_draft(payload: WhatsAppAiDraft, user: dict = Depends(get_current_user)):
+    """An AI-written follow-up for one record (ai_followup.py, docs/AI_FOLLOW_UPS.md): a DRAFT the salesperson edits
+    and sends from their own WhatsApp through the composer; nothing is sent here. The AI sees only what a customer may
+    be told (never landing prices, cash, margins or private notes); without the AI key, or when its draft fails a
+    check, a ready-made message for the record's situation comes back instead (`method` says which)."""
+    record = await _wa_record(payload.record_type, payload.record_id, user)
+    name = record.get("name") or record.get("customer_name") or record.get("customer") or ""
+    division = record.get("division", "")
+    if payload.record_type == "customer":
+        division = await _wa_customer_division(record, user)
+    division = _wa_division(division)
+    group, brands = await _wa_brands(user)
+    values = {"name": name, "first_name": wac.first_name(name), "staff": user.get("name", ""),
+              "company": brands.get(division) or group, "division": wac.division_word(division)}
+    share = None
+    if payload.record_type == "quote":
+        share = await _quote_share_for(record, user, payload.origin)
+        values.update({"quote_no": _quote_display_no(record),
+                       "amount": wac.money_text(record.get("grand_total") or record.get("value")),
+                       "valid_until": wac.valid_until(record), "link": share["url"]})
+    ctx = ai_followup.context(payload.record_type, record, values, _ist_today(), share)
+    out = await ai_followup.draft(ctx, payload.purpose, payload.tone, payload.language)
+    return {**out, "share": share}
+
+
+@api.get("/whatsapp/ai-status")
+async def whatsapp_ai_status(user: dict = Depends(get_current_user)):
+    """Whether AI-written follow-ups are switched on for this server (the key is set; not whether it works)."""
+    return {"ai_on": po_reader.ai_available(), "model": ai_followup.AI_MODEL}
 
 
 class WhatsAppSent(BaseModel):
@@ -34207,8 +34250,50 @@ async def list_opportunities(status: str = "", division: str = "", lead_id: str 
     want_div = lc.deal_division({"division": division})
     rows = [o for o in rows if (not status or o.get("status") == status)
             and (not division or o.get("division_key") == want_div) and (not lead_id or o.get("lead_id") == lead_id)]
+    rows = await _with_stage_timing(rows, user)
     return sorted(rows, key=lambda o: (str(o.get("closed_at") or o.get("expected_close") or ""),
                                        str(o.get("updated_at") or "")), reverse=True)
+
+
+async def _stage_day_targets(user: dict) -> dict:
+    row = await db.settings.find_one(tenancy.scope({"key": stage_timing.SETTINGS_KEY}, "settings", user), {"_id": 0})
+    return stage_timing.clean_targets((row or {}).get("targets"))
+
+
+async def _with_stage_timing(rows: list, user: dict) -> list:
+    """Open deals with days in their stage against the company's expected days (stage_timing.py)."""
+    ids = list({o.get("primary_quote_id") for o in rows if o.get("status") == "Open" and o.get("primary_quote_id")})
+    if not ids:
+        return rows
+    quotes = {}
+    for i in range(0, len(ids), 500):
+        for q in await db.quotes.find(tenancy.scope({"id": {"$in": ids[i:i + 500]}}, "quotes", user),
+                                      stage_timing.QUOTE_FIELDS).to_list(500):
+            quotes[q["id"]] = q
+    return stage_timing.annotate(rows, quotes, await _stage_day_targets(user), _ist_today())
+
+
+@api.get("/deals/stage-days")
+async def deal_stage_days(user: dict = Depends(get_current_user)):
+    """Expected days per quotation stage on the deals board: the company's own numbers and the defaults."""
+    await _require_permission("quotes", "view", user)
+    stages, _enforced = await workflow_for("quote", user)
+    targets = await _stage_day_targets(user)
+    rows = [{"stage": s.get("label"), "days": stage_timing.expected_days(s.get("label"), targets),
+             "custom": any(k.strip().lower() == str(s.get("label") or "").strip().lower() for k in targets)}
+            for s in stages if s.get("label") and not s.get("terminal")]
+    return {"stages": rows, "targets": targets}
+
+
+@api.put("/deals/stage-days")
+async def deal_stage_days_save(payload: dict, user: dict = Depends(require_admin)):
+    """Admin: the expected days per stage ({"targets": {"Quoted": 7, ...}}); an empty map goes back to the defaults."""
+    targets = stage_timing.clean_targets((payload or {}).get("targets"))
+    await db.settings.update_one(tenancy.scope({"key": stage_timing.SETTINGS_KEY}, "settings", user),
+                                 {"$set": tenancy.stamp({"key": stage_timing.SETTINGS_KEY, "targets": targets,
+                                                         "updated_at": now_iso(), "updated_by": user.get("name", "")},
+                                                        "settings", user)}, upsert=True)
+    return await deal_stage_days(user)
 
 
 @api.get("/opportunities/{opp_id}")
