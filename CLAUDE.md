@@ -344,7 +344,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   desktop notifications).
 
 - E-way bills and company GST (`docs/EWAY_BILL.md`, `backend/eway_bill.py`, Invoices → truck, Master Data → Company & GST):
-  one per issued invoice in `eway_bills`; NIC bulk JSON from `POST /invoices/{id}/eway-bill/export`; office settings carry
+  one per issued invoice or delivery challan in `eway_bills` (`invoice_id` or `challan_id`); challans valued at the order's
+  selling rates, never landing price; NIC bulk JSON from `POST /invoices/{id}/eway-bill/export` and
+  `/delivery-challans/{id}/eway-bill/export`; expiry flag on `GET /eway-bills?kind=`; `eway_provider.py` is the GSP seam; office settings carry
   legal name, PIN, bank/UPI, signatory, `dispatch_places`, `eway_threshold`; `PUT /settings/office` merges and validates.
 - Payment split (`docs/PAYMENT_SPLIT.md`, `backend/payment_split.py`, sales order → Payment split): planned bank and cash
   parts of the full order value with GST (must add up to `value`), `sales.payment_split`, special access `split_payments`;

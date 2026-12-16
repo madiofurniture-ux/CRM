@@ -117,6 +117,7 @@ import lead_score
 import bulk_actions as bulk
 import credit_notes
 import eway_bill
+import eway_provider
 import payment_split as psplit
 import referral_share as rshare
 import customer_statement as cstmt
@@ -12501,7 +12502,8 @@ async def _dc_sale_or_404(sale_id: str, user: dict, roles: list) -> dict:
     return sale
 
 
-async def _dc_order_lines(sale: dict, user: dict) -> list:
+async def _dc_raw_order_lines(sale: dict, user: dict) -> list:
+    """The order's own lines, else its quotation's lines of the current version (as the tax invoice takes them)."""
     lines = sale.get("line_items") or []
     if not lines and sale.get("quote_id"):
         quote = await db.quotes.find_one(tenancy.scope({"id": sale["quote_id"]}, "quotes", user),
@@ -12510,7 +12512,11 @@ async def _dc_order_lines(sale: dict, user: dict) -> list:
             version = int(quote.get("version") or 1)
             lines = [lc.calc_line(dict(l)) for l in await _quote_lines(sale["quote_id"], user)
                      if int(l.get("version") or 1) == version]
-    return dcx.order_lines(lines)
+    return lines
+
+
+async def _dc_order_lines(sale: dict, user: dict) -> list:
+    return dcx.order_lines(await _dc_raw_order_lines(sale, user))
 
 
 async def _dc_of_sale(sale_id: str, user: dict) -> list:
@@ -12763,6 +12769,10 @@ async def cancel_delivery_challan(dc_id: str, body: dict, user: dict = Depends(g
 
 
 async def _dc_pdf_bytes(dc: dict, user: dict) -> bytes:
+    ewb = await db.eway_bills.find_one(tenancy.scope({"challan_id": dc.get("id") or "__none__", "status": "Generated"},
+                                                     "eway_bills", user), {"_id": 0, "ewb_no": 1, "valid_until": 1})
+    if ewb:
+        dc = {**dc, "ewb_no": ewb.get("ewb_no", ""), "ewb_valid_until": ewb.get("valid_until", "")}
     preset = await _quote_preset_for({"division": dc.get("division")}, user)
     office = await _get_settings(user)
     customer = await _quote_customer({"customer_id": dc.get("customer_id"), "phone": dc.get("phone")}, user)
@@ -14200,9 +14210,12 @@ from typing import Literal as _Literal
 import uuid as _ewb_uuid
 from datetime import datetime as _ewb_dt, timedelta as _ewb_td, timezone as _ewb_tz
 
-_EWAY_PART_A = ("dispatch_place_id", "ship_to", "doc_type", "supply_type", "sub_supply_type")
+_EWAY_PART_A = ("dispatch_place_id", "ship_to", "doc_type", "supply_type", "sub_supply_type", "sub_supply_desc")
 _EWAY_PART_B = ("trans_mode", "distance_km", "transporter_name", "transporter_id", "vehicle_no", "vehicle_type",
                 "trans_doc_no", "trans_doc_date")
+# A bill hangs off a tax invoice (invoice-gen grant) or a delivery challan (sales grant, like the challan itself).
+_EWAY_KINDS = {"invoice": ("invoice_id", "invoice-gen"), "challan": ("challan_id", "sales")}
+_PIN_IN_TEXT = re.compile(r"(?<!\d)([1-9]\d{5})(?!\d)")
 
 
 class EwayShipTo(BaseModel):
@@ -14221,8 +14234,9 @@ class EwayBillIn(BaseModel):
     ship_to: Optional[EwayShipTo] = None
     doc_type: Optional[_Literal["Tax Invoice", "Delivery Challan"]] = None
     supply_type: Optional[_Literal["Outward", "Inward"]] = None
-    sub_supply_type: Optional[_Literal["Supply", "Job Work", "For Own Use", "Sales Return", "Others",
-                                      "Exhibition or Fairs"]] = None
+    sub_supply_type: Optional[_Literal["Supply", "Job Work", "For Own Use", "Sales Return", "Others", "Line Sales",
+                                      "Recipient Not Known", "Exhibition or Fairs"]] = None
+    sub_supply_desc: Optional[str] = None
     trans_mode: Optional[_Literal["Road", "Rail", "Air", "Ship"]] = None
     distance_km: Optional[float] = None
     transporter_name: Optional[str] = None
@@ -14244,81 +14258,222 @@ class EwayCancelIn(BaseModel):
     reason: str = ""
 
 
-def _eway_draft(inv: dict, office: dict) -> dict:
-    """A new e-way bill: the first dispatch place, the invoice's buyer and state, by road."""
+def _eway_key(kind: str, doc_id: str) -> dict:
+    return {_EWAY_KINDS[kind][0]: doc_id}
+
+
+def _eway_draft(doc: dict, office: dict, kind: str) -> dict:
+    """A new e-way bill: the first dispatch place, the buyer's state, by road. A challan's bill starts from the
+    challan's delivery address, vehicle and transporter, as "Others: Delivery to buyer"."""
     places = office.get("dispatch_places") or []
-    return {"invoice_id": inv["id"], "status": "Draft", "dispatch_place_id": places[0]["id"] if places else "",
-            "ship_to": {"name": "", "address1": "", "address2": "", "place": "", "pincode": "",
-                        "state": eway_bill.state_name(inv.get("place_of_supply")) or ""},
-            "doc_type": "Tax Invoice", "supply_type": "Outward", "sub_supply_type": "Supply", "trans_mode": "Road",
-            "distance_km": 0, "transporter_name": "", "transporter_id": "", "vehicle_no": "", "vehicle_type": "Regular",
-            "trans_doc_no": "", "trans_doc_date": "", "ewb_no": "", "ewb_date": "", "valid_until": "", "log": []}
+    challan = kind == "challan"
+    addr = doc.get("billing_address") or ""
+    pin = _PIN_IN_TEXT.findall(addr)
+    a1 = a2 = town = ""
+    if challan:              # "12 MG Road, Indiranagar, Bengaluru 560038" -> line 1, line 2, town
+        parts = [p.strip() for p in addr.replace("\n", ",").split(",") if p.strip()]
+        if len(parts) >= 2:
+            town = _PIN_IN_TEXT.sub("", parts[-1]).strip(" -")
+            a1, a2 = parts[0], ", ".join(parts[1:-1])
+        else:
+            a1, a2 = eway_bill._split_address(addr)
+    return {_EWAY_KINDS[kind][0]: doc["id"], "doc_kind": kind, "doc_no": doc.get("invoice_no") or "",
+            "status": "Draft", "dispatch_place_id": places[0]["id"] if places else "",
+            "ship_to": {"name": "", "address1": a1, "address2": a2, "place": town, "pincode": pin[-1] if pin else "",
+                        "state": eway_bill.state_name(doc.get("place_of_supply")) or ""},
+            "doc_type": "Delivery Challan" if challan else "Tax Invoice", "supply_type": "Outward",
+            "sub_supply_type": "Others" if challan else "Supply",
+            "sub_supply_desc": "Delivery to buyer" if challan else "",
+            "trans_mode": "Road", "distance_km": 0,
+            "transporter_name": (doc.get("transporter") or "") if challan else "", "transporter_id": "",
+            "vehicle_no": eway_bill.clean_vehicle(doc.get("vehicle_no")) if challan else "",
+            "vehicle_type": "Regular", "trans_doc_no": "", "trans_doc_date": "", "ewb_no": "", "ewb_date": "",
+            "valid_until": "", "log": []}
 
 
-async def _eway_context(invoice_id: str, user: dict, action: str) -> tuple[dict, dict, dict, bool]:
-    inv = await _invoice_for_credit(invoice_id, user, action)
-    if inv.get("source") == "tally":
-        raise HTTPException(status_code=400, detail="This invoice comes from Tally; make its e-way bill in Tally.")
+async def _dc_priced_lines(sale: dict, user: dict) -> dict:
+    """An order's lines valued as its tax invoice values them (selling rate, the quotation discount spread as a %,
+    GST), keyed like the challan's lines (delivery_challans.order_lines). Never a landing price."""
+    raw = await _dc_raw_order_lines(sale, user)
+    if not raw:
+        return {}
+    quote = await db.quotes.find_one(tenancy.scope({"id": sale.get("quote_id", "")}, "quotes", user),
+                                     {"_id": 0, "tax_pct": 1, "discount": 1}) if sale.get("quote_id") else None
+    quote = quote or {}
+    tax_pct = quote.get("tax_pct") if quote.get("tax_pct") not in (None, "") else 18.0
+    terms = sale.get("amend_totals") if sale.get("amend_totals") and sale.get("line_items") else quote
+    kept = [(i, l) for i, l in enumerate(raw) if isinstance(l, dict)]
+    valued = lc.invoice_lines_from_sale([l for _, l in kept], terms.get("discount"), tax_pct, sale.get("value"), "",
+                                        transport=0)
+    out = {}
+    for (i, line), val in zip(kept, valued):
+        if dcx._num(line.get("qty")) > 0 and dcx._num(val.get("rate")) > 0:
+            out[str(line.get("id") or f"L{i}")] = {"line": val, "ordered": dcx._num(line.get("qty"))}
+    return out
+
+
+async def _eway_challan_doc(dc: dict, user: dict, office: dict) -> tuple[dict, list[str], list[str]]:
+    """The challan as an e-way bill document, the problems valuing it, and notes for the screen."""
+    sale = await db.sales.find_one(tenancy.scope({"id": dc.get("sale_id") or "__none__"}, "sales", user), {"_id": 0})
+    if not sale:
+        raise HTTPException(status_code=404, detail="This challan's sales order isn't there any more.")
+    quote = await db.quotes.find_one(tenancy.scope({"id": sale.get("quote_id", "")}, "quotes", user),
+                                     {"_id": 0, **{f: 1 for f in gstd.FIELDS}}) if sale.get("quote_id") else None
+    src = sale if any(sale.get(f) for f in gstd.FIELDS) else (quote or {})
+    customer = await _quote_customer({"customer_id": sale.get("customer_id"), "phone": sale.get("phone")}, user) or {}
+    gstin = gstd.clean_gstin(src.get("gstin") or customer.get("gstin"))
+    place = src.get("place_of_supply") or gstd.state_of_gstin(gstin) or office.get("home_state") or "Telangana"
+    home = eway_bill.state_code(office.get("home_state") or "Telangana")
+    gst = {"gstin": gstin, "place_of_supply": place, "is_igst": bool(eway_bill.state_code(place)) and
+           eway_bill.state_code(place) != home}
+    doc, problems = eway_bill.challan_document(dc, gst, await _dc_priced_lines(sale, user))
+    doc.update(vehicle_no=dc.get("vehicle_no") or "", transporter=dc.get("transporter") or "")
+    notes = []
+    inv = await db.invoices.find_one(tenancy.scope({"sale_id": sale["id"], "status": {"$in": ["Sent", "Paid"]}},
+                                                   "invoices", user), {"_id": 0, "invoice_no": 1})
+    if inv:
+        notes.append(f"Order {sale.get('sale_no') or ''} already has tax invoice {inv.get('invoice_no') or ''}. When "
+                     "these goods go to the buyer under that invoice, make the e-way bill on the invoice instead "
+                     "(Invoices → truck). Use the challan for goods moving before the invoice.")
+    return doc, problems, notes
+
+
+async def _eway_context(kind: str, doc_id: str, user: dict, action: str) -> tuple[dict, dict, dict, bool, list, list]:
     office = await _get_settings(user)
-    saved = await db.eway_bills.find_one(tenancy.scope({"invoice_id": invoice_id}, "eway_bills", user), {"_id": 0})
-    return inv, office, saved or _eway_draft(inv, office), saved is not None
+    problems, notes = [], []
+    if kind == "invoice":
+        doc = await _invoice_for_credit(doc_id, user, action)
+        if doc.get("source") == "tally":
+            raise HTTPException(status_code=400, detail="This invoice comes from Tally; make its e-way bill in Tally.")
+    else:
+        roles = await _require_permission("sales", action, user)
+        dc = await _dc_or_404(doc_id, user, roles)
+        doc, problems, notes = await _eway_challan_doc(dc, user, office)
+    saved = await db.eway_bills.find_one(tenancy.scope(_eway_key(kind, doc_id), "eway_bills", user), {"_id": 0})
+    return doc, office, saved or _eway_draft(doc, office, kind), saved is not None, problems, notes
 
 
-def _eway_view(inv: dict, office: dict, ewb: dict) -> dict:
-    payload, errors = eway_bill.build(inv, office, ewb)
-    req = eway_bill.requirement(inv, office.get("eway_threshold"))
-    return {"eway_bill": ewb, "requirement": req, "errors": errors, "json": payload,
-            "places": office.get("dispatch_places") or [],
-            "invoice": {k: inv.get(k) for k in ("id", "invoice_no", "date", "customer", "gstin", "billing_address",
-                                                "place_of_supply", "is_igst", "subtotal", "cgst", "sgst", "igst",
-                                                "round_off", "total", "status", "division", "line_items")},
+async def _eway_distance_hint(ewb: dict, office: dict, user: dict) -> Optional[int]:
+    """The distance used last time between the same two PIN codes, to save looking it up again."""
+    place = next((p for p in office.get("dispatch_places") or [] if p.get("id") == ewb.get("dispatch_place_id")), {})
+    frm, to = eway_bill.pin_pair(place, ewb.get("ship_to") or {})
+    if not (frm and to):
+        return None
+    rows = await db.eway_bills.find(tenancy.scope({"from_pin": frm, "to_pin": to, "distance_km": {"$gt": 0}},
+                                                  "eway_bills", user),
+                                    {"_id": 0, "distance_km": 1, "updated_at": 1}).to_list(200)
+    rows.sort(key=lambda r: r.get("updated_at") or "", reverse=True)
+    return int(rows[0]["distance_km"]) if rows else None
+
+
+def _ist_now():
+    return _ewb_dt.now(_ewb_tz(_ewb_td(hours=5, minutes=30)))
+
+
+async def _eway_view(doc: dict, office: dict, ewb: dict, kind: str, user: dict, problems: list = (),
+                     notes: list = ()) -> dict:
+    payload, errors = eway_bill.build(doc, office, ewb, kind)
+    req = eway_bill.requirement(doc, office.get("eway_threshold"))
+    shown = {k: doc.get(k) for k in ("id", "invoice_no", "date", "customer", "gstin", "billing_address",
+                                     "place_of_supply", "is_igst", "subtotal", "cgst", "sgst", "igst", "round_off",
+                                     "total", "status", "division", "sale_no")}
+    shown["line_items"] = eway_bill.safe_lines(doc.get("line_items"))      # selling values only, never a landing price
+    exp = eway_bill.expiry(ewb.get("valid_until"), _ist_now(), done=kind == "challan" and doc.get("status") ==
+                           "Delivered") if ewb.get("status") == "Generated" else None
+    return {"eway_bill": ewb, "kind": kind, "requirement": req, "errors": list(problems) + errors, "notes": list(notes),
+            "json": payload, "places": office.get("dispatch_places") or [], "document": shown, "invoice": shown,
+            "expiry": exp, "distance_hint": await _eway_distance_hint(ewb, office, user),
+            "provider": eway_provider.describe(office),
             "company": {k: office.get(k) for k in ("name", "legal_name", "gstin", "home_state")},
             "states": list(eway_bill.GST_STATES)}
 
 
-async def _eway_save(ewb: dict, user: dict, event: str, detail: str = "") -> dict:
+async def _eway_save(ewb: dict, user: dict, event: str, kind: str, office: dict, detail: str = "") -> dict:
     ewb["log"] = (ewb.get("log") or [])[-49:] + [{"at": now_iso(), "by": user.get("name") or user.get("username", ""),
                                                   "event": event, "detail": detail}]
     ewb["updated_at"] = now_iso()
+    ewb["doc_kind"] = kind
     ewb.setdefault("id", str(_ewb_uuid.uuid4()))
     ewb.setdefault("created_at", ewb["updated_at"])
-    await db.eway_bills.update_one(tenancy.scope({"invoice_id": ewb["invoice_id"]}, "eway_bills", user),
+    place = next((p for p in office.get("dispatch_places") or [] if p.get("id") == ewb.get("dispatch_place_id")), {})
+    ewb["from_pin"], ewb["to_pin"] = eway_bill.pin_pair(place, ewb.get("ship_to") or {})
+    key = _eway_key(kind, ewb[_EWAY_KINDS[kind][0]])
+    await db.eway_bills.update_one(tenancy.scope(key, "eway_bills", user),
                                    {"$set": tenancy.stamp(dict(ewb), "eway_bills", user)}, upsert=True)
     return ewb
 
 
-@api.get("/eway-bills")
-async def list_eway_bills(user: dict = Depends(get_current_user)):
-    """Every saved e-way bill with its invoice number, for the e-way bill column on Tax Invoices."""
-    roles = await _require_permission("invoice-gen", "view", user)
-    rows = await db.eway_bills.find(tenancy.scope({}, "eway_bills", user),
-                                    {"_id": 0, "invoice_id": 1, "status": 1, "ewb_no": 1, "valid_until": 1}).to_list(5000)
-    owners = await _scope_owners(user, roles, "invoice-gen")
-    if owners is None or not rows:
+async def _eway_rows(kind: str, user: dict) -> list:
+    """Saved bills of one kind this person may see (own / team scope follows the invoice or the order)."""
+    field, grant = _EWAY_KINDS[kind]
+    roles = await _require_permission(grant, "view", user)
+    q = {field: {"$exists": True}} if kind == "challan" else {"challan_id": {"$exists": False}}
+    rows = await db.eway_bills.find(tenancy.scope(q, "eway_bills", user),
+                                    {"_id": 0, field: 1, "doc_kind": 1, "doc_no": 1, "status": 1, "ewb_no": 1,
+                                     "valid_until": 1}).to_list(5000)
+    if not rows:
         return rows
-    # Own / team scope: only the e-way bills of invoices this person can see.
-    seen = await db.invoices.find(tenancy.scope({"id": {"$in": [r["invoice_id"] for r in rows]},
-                                                 "by_user": {"$in": owners}}, "invoices", user),
-                                  {"_id": 0, "id": 1}).to_list(5000)
-    ids = {i["id"] for i in seen}
-    return [r for r in rows if r["invoice_id"] in ids]
+    ids = [r[field] for r in rows if r.get(field)]
+    owners = await _scope_owners(user, roles, grant)
+    coll = db.invoices if kind == "invoice" else db.delivery_challans
+    name = "invoices" if kind == "invoice" else "delivery_challans"
+    q = {"id": {"$in": ids}}
+    if owners is not None:
+        q["by_user"] = {"$in": owners}
+    docs = {d["id"]: d for d in await coll.find(tenancy.scope(q, name, user),
+                                                 {"_id": 0, "id": 1, "status": 1, "sale_id": 1}).to_list(5000)}
+    delivered = set()
+    if kind == "invoice":
+        sale_ids = sorted({d.get("sale_id") for d in docs.values() if d.get("sale_id")})
+        if sale_ids:
+            delivered = {s["id"] for s in await db.sales.find(
+                tenancy.scope({"id": {"$in": sale_ids}, "delivery_status": "Delivered"}, "sales", user),
+                {"_id": 0, "id": 1}).to_list(5000)}
+    now = _ist_now()
+    out = []
+    for r in rows:
+        d = docs.get(r.get(field))
+        if d is None:
+            continue
+        r["doc_kind"] = kind
+        if r.get("status") == "Generated":
+            done = d.get("status") == "Delivered" if kind == "challan" else d.get("sale_id") in delivered
+            r["expiry"] = eway_bill.expiry(r.get("valid_until"), now, done=done)
+        out.append(r)
+    return out
 
 
-@api.get("/invoices/{invoice_id}/eway-bill")
-async def get_eway_bill(invoice_id: str, user: dict = Depends(get_current_user)):
-    inv, office, ewb, _ = await _eway_context(invoice_id, user, "view")
-    return _eway_view(inv, office, ewb)
+@api.get("/eway-bills")
+async def list_eway_bills(kind: str = "invoice", user: dict = Depends(get_current_user)):
+    """Saved e-way bills with their number, status and expiry flag: kind=invoice (default, for Tax Invoices),
+    challan (for Delivery Challans) or all (whichever of the two this person may see)."""
+    if kind in _EWAY_KINDS:
+        return await _eway_rows(kind, user)
+    out = []
+    for k in _EWAY_KINDS:
+        try:
+            out += await _eway_rows(k, user)
+        except HTTPException as e:
+            if e.status_code != 403:
+                raise
+    return out
 
 
-@api.put("/invoices/{invoice_id}/eway-bill")
-async def save_eway_bill(invoice_id: str, payload: EwayBillIn, user: dict = Depends(get_current_user)):
+async def _eway_get(kind: str, doc_id: str, user: dict) -> dict:
+    doc, office, ewb, _, problems, notes = await _eway_context(kind, doc_id, user, "view")
+    return await _eway_view(doc, office, ewb, kind, user, problems, notes)
+
+
+async def _eway_put(kind: str, doc_id: str, payload: EwayBillIn, user: dict) -> dict:
     """Saves Part A choices and Part B. After the bill is generated only Part B (a vehicle change) can be saved, as on
     the portal; a cancelled bill can't change."""
-    inv, office, ewb, _ = await _eway_context(invoice_id, user, "edit")
+    doc, office, ewb, _, problems, notes = await _eway_context(kind, doc_id, user, "edit")
     changes = payload.model_dump(exclude_unset=True, exclude_none=True)
+    if kind == "challan":
+        changes.pop("doc_type", None)               # a challan's bill is always on the challan
     if ewb.get("status") == "Cancelled":
         raise HTTPException(status_code=409, detail="This e-way bill was cancelled, so it can't change.")
-    if ewb.get("status") == "Generated" and any(k in changes for k in _EWAY_PART_A):
+    if ewb.get("status") == "Generated" and any(k in changes and changes[k] != ewb.get(k) for k in _EWAY_PART_A):
         raise HTTPException(status_code=409, detail=(
             "This e-way bill has been generated, so only the transport (Part B) can change. Update the vehicle on "
             "the portal too."))
@@ -14331,6 +14486,8 @@ async def save_eway_bill(invoice_id: str, payload: EwayBillIn, user: dict = Depe
         if ship.get("state") and not eway_bill.state_code(ship["state"]):
             raise HTTPException(status_code=422, detail=f"{ship['state']} isn't an Indian state or union territory.")
         ship["state"] = eway_bill.state_name(ship.get("state")) if ship.get("state") else ""
+    if "sub_supply_desc" in changes:
+        changes["sub_supply_desc"] = eway_bill._cut(changes["sub_supply_desc"], 20)
     if "vehicle_no" in changes:
         changes["vehicle_no"] = eway_bill.clean_vehicle(changes["vehicle_no"])
     if "transporter_id" in changes:
@@ -14339,30 +14496,32 @@ async def save_eway_bill(invoice_id: str, payload: EwayBillIn, user: dict = Depe
         changes["distance_km"] = max(0, min(eway_bill.MAX_DISTANCE_KM, int(round(changes["distance_km"]))))
     vehicle_before = ewb.get("vehicle_no", "")
     ewb.update(changes)
+    ewb["doc_no"] = doc.get("invoice_no") or ""
     if ewb.get("status") == "Generated" and ewb.get("ewb_date"):
         ewb["valid_until"] = _eway_valid_until(ewb)
     event = "vehicle_changed" if ewb.get("status") == "Generated" and ewb.get("vehicle_no") != vehicle_before else "saved"
-    await _eway_save(ewb, user, event, ewb.get("vehicle_no", "") if event == "vehicle_changed" else "")
-    return _eway_view(inv, office, ewb)
+    await _eway_save(ewb, user, event, kind, office, ewb.get("vehicle_no", "") if event == "vehicle_changed" else "")
+    return await _eway_view(doc, office, ewb, kind, user, problems, notes)
 
 
-@api.post("/invoices/{invoice_id}/eway-bill/export")
-async def export_eway_bill_json(invoice_id: str, user: dict = Depends(get_current_user)):
+async def _eway_export(kind: str, doc_id: str, user: dict):
     """The NIC bulk-upload file. Refused with the list of problems while any check fails, so a file that reaches the
     portal has what it asks for."""
-    inv, office, ewb, _ = await _eway_context(invoice_id, user, "edit")
+    doc, office, ewb, _, problems, _notes = await _eway_context(kind, doc_id, user, "edit")
     if ewb.get("status") == "Cancelled":
         raise HTTPException(status_code=409, detail="This e-way bill was cancelled.")
-    payload, errors = eway_bill.build(inv, office, ewb)
+    payload, errors = eway_bill.build(doc, office, ewb, kind)
+    errors = list(problems) + errors
     if errors:
         raise HTTPException(status_code=422, detail={"message": "Fix these before downloading the file.",
                                                      "errors": errors})
     if ewb.get("status") == "Draft":
         ewb["status"] = "JSON Exported"
     ewb["exported_at"] = now_iso()
-    await _eway_save(ewb, user, "json_exported")
-    await _audit("eway_json_exported", user, f"{inv.get('invoice_no', '')}")
-    name = re.sub(r"[^A-Za-z0-9-]+", "-", str(inv.get("invoice_no") or "invoice")).strip("-")
+    ewb["doc_no"] = doc.get("invoice_no") or ""
+    await _eway_save(ewb, user, "json_exported", kind, office)
+    await _audit("eway_json_exported", user, f"{doc.get('invoice_no', '')}")
+    name = re.sub(r"[^A-Za-z0-9-]+", "-", str(doc.get("invoice_no") or kind)).strip("-")
     return JSONResponse(payload, headers={"Content-Disposition": f'attachment; filename="EWB-{name}.json"'})
 
 
@@ -14378,34 +14537,35 @@ def _eway_valid_until(ewb: dict) -> str:
     return eway_bill.valid_until(at, ewb.get("distance_km"), vtype).isoformat()
 
 
-@api.post("/invoices/{invoice_id}/eway-bill/generated")
-async def mark_eway_bill_generated(invoice_id: str, payload: EwayGeneratedIn, user: dict = Depends(get_current_user)):
+async def _eway_generated(kind: str, doc_id: str, payload: EwayGeneratedIn, user: dict) -> dict:
     """The number the portal gave. Validity follows the distance and vehicle (1 day per 200 km, ODC per 20 km)."""
-    inv, office, ewb, _ = await _eway_context(invoice_id, user, "edit")
+    doc, office, ewb, _, problems, notes = await _eway_context(kind, doc_id, user, "edit")
     if ewb.get("status") == "Cancelled":
         raise HTTPException(status_code=409, detail="This e-way bill was cancelled. Cancel stays final on the portal too.")
     no = re.sub(r"\s+", "", payload.ewb_no)
     if not eway_bill.EWB_NO_RE.match(no):
         raise HTTPException(status_code=422, detail="An e-way bill number is 12 digits.")
-    clash = await db.eway_bills.find_one(tenancy.scope({"ewb_no": no, "invoice_id": {"$ne": invoice_id}},
-                                                       "eway_bills", user), {"_id": 0, "invoice_id": 1})
-    if clash:
-        raise HTTPException(status_code=409, detail=f"E-way bill {no} is already recorded on another invoice.")
+    field = _EWAY_KINDS[kind][0]
+    for other in await db.eway_bills.find(tenancy.scope({"ewb_no": no}, "eway_bills", user),
+                                          {"_id": 0, "invoice_id": 1, "challan_id": 1, "doc_no": 1}).to_list(10):
+        if other.get(field) != doc_id:
+            where = other.get("doc_no") or ("another challan" if other.get("challan_id") else "another invoice")
+            raise HTTPException(status_code=409, detail=f"E-way bill {no} is already recorded on {where}.")
     ewb["ewb_no"] = no
     ewb["ewb_date"] = payload.ewb_date or now_iso()
     if not _eway_valid_until(ewb):
         raise HTTPException(status_code=422, detail="Give the generated date and time as shown on the portal.")
     ewb["valid_until"] = _eway_valid_until(ewb)
     ewb["status"] = "Generated"
-    await _eway_save(ewb, user, "generated", no)
-    await _audit("eway_generated", user, f"{inv.get('invoice_no', '')} → {no}")
-    return _eway_view(inv, office, ewb)
+    ewb["doc_no"] = doc.get("invoice_no") or ""
+    await _eway_save(ewb, user, "generated", kind, office, no)
+    await _audit("eway_generated", user, f"{doc.get('invoice_no', '')} → {no}")
+    return await _eway_view(doc, office, ewb, kind, user, problems, notes)
 
 
-@api.post("/invoices/{invoice_id}/eway-bill/cancel")
-async def cancel_eway_bill(invoice_id: str, payload: EwayCancelIn, user: dict = Depends(get_current_user)):
+async def _eway_cancel(kind: str, doc_id: str, payload: EwayCancelIn, user: dict) -> dict:
     """Records a cancellation done on the portal (allowed there within 24 hours of generation)."""
-    inv, office, ewb, existed = await _eway_context(invoice_id, user, "edit")
+    doc, office, ewb, existed, problems, notes = await _eway_context(kind, doc_id, user, "edit")
     if not existed or ewb.get("status") == "Cancelled":
         raise HTTPException(status_code=409, detail="There is no live e-way bill to cancel.")
     reason = (payload.reason or "").strip()
@@ -14413,9 +14573,59 @@ async def cancel_eway_bill(invoice_id: str, payload: EwayCancelIn, user: dict = 
         raise HTTPException(status_code=422, detail="Say why it was cancelled.")
     ewb["status"] = "Cancelled"
     ewb["cancel_reason"] = reason[:200]
-    await _eway_save(ewb, user, "cancelled", reason[:200])
-    await _audit("eway_cancelled", user, f"{inv.get('invoice_no', '')}: {reason[:200]}")
-    return _eway_view(inv, office, ewb)
+    await _eway_save(ewb, user, "cancelled", kind, office, reason[:200])
+    await _audit("eway_cancelled", user, f"{doc.get('invoice_no', '')}: {reason[:200]}")
+    return await _eway_view(doc, office, ewb, kind, user, problems, notes)
+
+
+@api.get("/invoices/{invoice_id}/eway-bill")
+async def get_eway_bill(invoice_id: str, user: dict = Depends(get_current_user)):
+    return await _eway_get("invoice", invoice_id, user)
+
+
+@api.put("/invoices/{invoice_id}/eway-bill")
+async def save_eway_bill(invoice_id: str, payload: EwayBillIn, user: dict = Depends(get_current_user)):
+    return await _eway_put("invoice", invoice_id, payload, user)
+
+
+@api.post("/invoices/{invoice_id}/eway-bill/export")
+async def export_eway_bill_json(invoice_id: str, user: dict = Depends(get_current_user)):
+    return await _eway_export("invoice", invoice_id, user)
+
+
+@api.post("/invoices/{invoice_id}/eway-bill/generated")
+async def mark_eway_bill_generated(invoice_id: str, payload: EwayGeneratedIn, user: dict = Depends(get_current_user)):
+    return await _eway_generated("invoice", invoice_id, payload, user)
+
+
+@api.post("/invoices/{invoice_id}/eway-bill/cancel")
+async def cancel_eway_bill(invoice_id: str, payload: EwayCancelIn, user: dict = Depends(get_current_user)):
+    return await _eway_cancel("invoice", invoice_id, payload, user)
+
+
+@api.get("/delivery-challans/{dc_id}/eway-bill")
+async def get_challan_eway_bill(dc_id: str, user: dict = Depends(get_current_user)):
+    return await _eway_get("challan", dc_id, user)
+
+
+@api.put("/delivery-challans/{dc_id}/eway-bill")
+async def save_challan_eway_bill(dc_id: str, payload: EwayBillIn, user: dict = Depends(get_current_user)):
+    return await _eway_put("challan", dc_id, payload, user)
+
+
+@api.post("/delivery-challans/{dc_id}/eway-bill/export")
+async def export_challan_eway_bill_json(dc_id: str, user: dict = Depends(get_current_user)):
+    return await _eway_export("challan", dc_id, user)
+
+
+@api.post("/delivery-challans/{dc_id}/eway-bill/generated")
+async def mark_challan_eway_bill_generated(dc_id: str, payload: EwayGeneratedIn, user: dict = Depends(get_current_user)):
+    return await _eway_generated("challan", dc_id, payload, user)
+
+
+@api.post("/delivery-challans/{dc_id}/eway-bill/cancel")
+async def cancel_challan_eway_bill(dc_id: str, payload: EwayCancelIn, user: dict = Depends(get_current_user)):
+    return await _eway_cancel("challan", dc_id, payload, user)
 
 
 # ══════════════════════════════════════════════════════════════════

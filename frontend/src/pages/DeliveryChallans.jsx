@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { DivisionLogo } from "@/components/BrandLogo";
 import { Link, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
-import { Ban, Camera, CheckCircle2, Download, FileText, MessageCircle, Pencil, Plus, Search, Truck, X } from "lucide-react";
+import { Ban, Camera, CheckCircle2, Download, FileText, MessageCircle, Pencil, Plus, ReceiptText, Search, Truck, X } from "lucide-react";
+import EWayBillDialog, { EwayChip } from "@/components/EWayBillDialog";
 import Topbar from "@/components/Topbar";
 import StageBadge from "@/components/StageBadge";
 import api, { API } from "@/lib/api";
@@ -47,9 +48,14 @@ export default function DeliveryChallans() {
   const [dispatching, setDispatching] = useState(null);
   const [delivering, setDelivering] = useState(null);
   const [justSent, setJustSent] = useState(null);       // a challan just dispatched: offer WhatsApp
+  const [ewayFor, setEwayFor] = useState(null);         // challan whose e-way bill is open
+  const [eways, setEways] = useState({});               // challan id -> saved e-way bill (status, number, expiry)
 
-  const load = useCallback(() => api.get("/delivery-challans", { skipCache: true }).then(({ data }) => setRows(data))
-    .catch(() => setRows([])), []);
+  const load = useCallback(() => {
+    api.get("/eway-bills", { params: { kind: "challan" }, skipCache: true })
+      .then(({ data }) => setEways(Object.fromEntries((data || []).filter((e) => e.challan_id).map((e) => [e.challan_id, e])))).catch(() => {});
+    return api.get("/delivery-challans", { skipCache: true }).then(({ data }) => setRows(data)).catch(() => setRows([]));
+  }, []);
   useEffect(() => { load(); }, [load]);
   useEffect(() => {                                     // /delivery-challans?sale=<id> (Sales Register button)
     const sale = params.get("sale");
@@ -114,6 +120,7 @@ export default function DeliveryChallans() {
                     <div className="text-xs text-[var(--moss)] mt-0.5">Received by {dc.received_by} on {fmtDate(dc.delivered_date)}{dc.receipt_remarks ? ` · ${dc.receipt_remarks}` : ""}</div>
                   )}
                   {dc.status === "Cancelled" && dc.cancel_reason && <div className="text-xs text-[var(--ink-3)] mt-0.5">Cancelled: {dc.cancel_reason}</div>}
+                  {eways[dc.id] && <div className="mt-1"><EwayChip row={eways[dc.id]} /></div>}
                 </div>
                 <StageBadge stage={dc.status} />
               </div>
@@ -129,6 +136,9 @@ export default function DeliveryChallans() {
                 )}
                 {["Dispatched", "Delivered"].includes(dc.status) && dc.share_token && dc.phone && (
                   <a className="dc-btn" href={waHref(dc.phone, waText(dc))} target="_blank" rel="noreferrer" data-testid={`dc-wa-${dc.id}`}><MessageCircle size={14} /> WhatsApp</a>
+                )}
+                {(eways[dc.id] || (canWrite && ["Draft", "Dispatched"].includes(dc.status))) && (
+                  <button type="button" className="dc-btn" onClick={() => setEwayFor(dc)} data-testid={`dc-eway-${dc.id}`}><ReceiptText size={14} /> E-way bill</button>
                 )}
                 {dc.has_proof && (
                   <button type="button" className="dc-btn" onClick={() => downloadFile(`/delivery-challans/${dc.id}/proof`, `${dc.dc_no} signed`).catch(() => toast.error("Couldn't get the proof"))}>
@@ -147,6 +157,7 @@ export default function DeliveryChallans() {
       {creating !== null && <ChallanForm saleId={creating} onClose={() => setCreating(null)} onSaved={(dc) => { setCreating(null); after(dc, `${dc.dc_no} ${dc.status === "Dispatched" ? "dispatched" : "saved as draft"}`); }} />}
       {editing && <ChallanForm challan={editing} saleId={editing.sale_id} onClose={() => setEditing(null)} onSaved={(dc) => { setEditing(null); after(dc, `${dc.dc_no} saved`); }} />}
       {dispatching && <DispatchDialog dc={dispatching} onClose={() => setDispatching(null)} onSaved={(dc) => { setDispatching(null); after(dc, `${dc.dc_no} dispatched`); }} />}
+      {ewayFor && <EWayBillDialog challan={ewayFor} onClose={() => setEwayFor(null)} onChanged={load} />}
       {delivering && <DeliverDialog dc={delivering} onClose={() => setDelivering(null)} onSaved={(dc) => { setDelivering(null); after(dc, `${dc.dc_no} delivered`); }} />}
       {justSent && <SentDialog dc={justSent} onClose={() => setJustSent(null)} />}
       <style>{`.dc-btn{display:inline-flex;align-items:center;gap:.35rem;padding:.4rem .7rem;border-radius:.6rem;border:1px solid var(--border);font-size:.8rem;font-weight:500;background:#fff}

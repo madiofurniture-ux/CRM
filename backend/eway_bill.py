@@ -41,9 +41,22 @@ TRANS_MODES = {"Road": 1, "Rail": 2, "Air": 3, "Ship": 4}
 VEHICLE_TYPES = {"Regular": "R", "ODC": "O"}
 SUPPLY_TYPES = {"Outward": "O", "Inward": "I"}
 SUB_SUPPLY_TYPES = {"Supply": 1, "Job Work": 4, "For Own Use": 5, "Sales Return": 7, "Others": 8,
-                    "Exhibition or Fairs": 12}
+                    "Line Sales": 10, "Recipient Not Known": 11, "Exhibition or Fairs": 12}
 DOC_TYPES = {"Tax Invoice": "INV", "Delivery Challan": "CHL"}
 STATUSES = ("Draft", "JSON Exported", "Generated", "Cancelled")
+# Which document each supply sub-type takes on the portal (it refuses any other pair). A tax invoice is "Supply" (or
+# "Others"); a delivery challan goes with job work, own use (branch or godown transfer), exhibitions, line sales,
+# recipient not known, or "Others" with a short description.
+ALLOWED_DOCS = {
+    ("O", "Supply"): {"INV"}, ("O", "Job Work"): {"CHL"}, ("O", "For Own Use"): {"CHL"},
+    ("O", "Exhibition or Fairs"): {"CHL"}, ("O", "Line Sales"): {"CHL"}, ("O", "Recipient Not Known"): {"CHL"},
+    ("O", "Others"): {"INV", "CHL"},
+    ("I", "Supply"): {"INV"}, ("I", "Sales Return"): {"CHL"}, ("I", "For Own Use"): {"CHL"},
+    ("I", "Exhibition or Fairs"): {"CHL"}, ("I", "Others"): {"INV", "CHL"},
+}
+SAME_PIN_MAX_KM = 100          # the portal caps the distance at 100 km when both PIN codes are the same
+EXTEND_WINDOW_HOURS = 8        # a bill can be extended on the portal from 8 hours before to 8 hours after it expires
+CHALLAN_DOC_STATUSES = ("Draft", "Dispatched")   # a challan whose goods are still to move
 
 # Units of quantity code (UQC) the portal takes, from the CRM's line units.
 _UQC = {"pcs": "PCS", "piece": "PCS", "pieces": "PCS", "nos": "NOS", "no": "NOS", "sqft": "SQF", "sq ft": "SQF",
@@ -184,6 +197,99 @@ def valid_until(generated_at: datetime, distance_km: Any, vehicle_type: str = "R
     return datetime.combine(last_day, time(23, 59, 59), tzinfo=generated_at.tzinfo)
 
 
+def combo_problem(supply_type: str, sub_supply_type: str, doc_type: str) -> str:
+    """Why the portal would refuse this supply type, sub-type and document together, or "" when it takes them."""
+    st = SUPPLY_TYPES.get(supply_type or "Outward", "O")
+    dt = DOC_TYPES.get(doc_type or "Tax Invoice", "INV")
+    allowed = ALLOWED_DOCS.get((st, sub_supply_type or "Supply"))
+    if allowed is None:
+        return f"{'Inward' if st == 'I' else 'Outward'} \"{sub_supply_type}\" isn't a sub-type the portal takes."
+    if dt not in allowed:
+        wants = " or ".join("a tax invoice" if d == "INV" else "a delivery challan" for d in sorted(allowed, reverse=True))
+        return (f"Sub-type \"{sub_supply_type}\" goes with {wants} on the portal, not "
+                f"{'a tax invoice' if dt == 'INV' else 'a delivery challan'}.")
+    return ""
+
+
+def expiry(valid_until: Any, now: datetime, done: bool = False) -> dict:
+    """Where a generated bill stands against its validity. `done` = the goods have been delivered, so nothing to flag.
+    Extension on the portal opens 8 hours before expiry and closes 8 hours after it."""
+    try:
+        until = datetime.fromisoformat(str(valid_until).replace("Z", "+00:00"))
+    except ValueError:
+        return {"state": "", "hours_left": None, "can_extend": False}
+    if until.tzinfo is None and now.tzinfo is not None:
+        until = until.replace(tzinfo=now.tzinfo)
+    hours = round((until - now).total_seconds() / 3600, 1)
+    if done:
+        state = "Delivered"
+    elif hours < 0:
+        state = "Expired"
+    elif hours <= EXTEND_WINDOW_HOURS:
+        state = "Expiring soon"
+    else:
+        state = "Valid"
+    can_extend = not done and -EXTEND_WINDOW_HOURS <= hours <= EXTEND_WINDOW_HOURS
+    return {"state": state, "hours_left": hours, "can_extend": can_extend}
+
+
+def pin_pair(place: dict, ship: dict) -> tuple[str, str]:
+    """(from PIN, to PIN) of a bill, for remembering the distance between them."""
+    return clean_pin((place or {}).get("pincode")), clean_pin((ship or {}).get("pincode"))
+
+
+def challan_document(dc: dict, sale: dict, priced: dict) -> tuple[dict, list[str]]:
+    """A delivery challan as the e-way bill needs it: the challan's quantities valued at the order's own selling
+    rates, discount and GST (never a landing price). `priced` maps an order line's key to {"line": the invoice-shaped
+    order line (lifecycle.invoice_lines_from_sale), "ordered": the order quantity in the challan's unit}. Lines with
+    no price on the order (typed lines on orders loaded from sheets) can't be valued and are listed as problems."""
+    problems: list[str] = []
+    lines: list[dict] = []
+    for l in dc.get("lines") or []:
+        if not isinstance(l, dict):
+            continue
+        qty = _f(l.get("qty"))
+        if qty <= 0:
+            continue
+        p = priced.get(str(l.get("key") or ""))
+        if not p:
+            problems.append(f"\"{_cut(l.get('description'), 40)}\" has no price on the order, so its value isn't known. "
+                            "Make this e-way bill from the tax invoice instead.")
+            continue
+        src = p.get("line") or {}
+        ordered = _f(p.get("ordered")) or 1.0
+        gross = _f(src.get("qty")) * _f(src.get("rate"))           # the whole order line, before discount
+        lines.append({"description": _cut(l.get("description") or src.get("description"), 100),
+                      "sku": _cut(l.get("sku") or src.get("sku"), 60), "hsn": str(src.get("hsn") or "").strip(),
+                      "qty": qty, "unit": l.get("unit") or src.get("unit") or "pcs",
+                      "rate": gross / ordered, "discount_pct": _f(src.get("discount_pct")),
+                      "tax_pct": _f(src.get("tax_pct"))})
+    igst = bool(sale.get("is_igst"))
+    sub = tax = 0.0
+    for l in lines:
+        amt = _line_taxable(l)
+        sub += amt
+        tax += round(amt * _f(l.get("tax_pct")) / 100, 2)
+    sub, tax = round(sub, 2), round(tax, 2)
+    doc = {"id": dc.get("id"), "invoice_no": dc.get("dc_no"), "date": dc.get("date"), "customer": dc.get("customer"),
+           "gstin": clean_gstin(sale.get("gstin")), "billing_address": dc.get("delivery_address") or "",
+           "place_of_supply": sale.get("place_of_supply") or "", "is_igst": igst, "status": dc.get("status") or "Draft",
+           "division": dc.get("division"), "line_items": lines, "subtotal": sub,
+           "cgst": 0.0 if igst else round(tax / 2, 2), "sgst": 0.0 if igst else round(tax - round(tax / 2, 2), 2),
+           "igst": tax if igst else 0.0, "round_off": 0.0, "total": round(sub + tax, 2),
+           "sale_no": dc.get("sale_no") or ""}
+    return doc, problems
+
+
+# The fields of a document line the e-way bill screen may show: selling values only. A line can carry a landing price
+# (cost, cost_rate, unit_cost, margin) and the screen and its file never need it.
+SAFE_LINE_FIELDS = ("description", "sku", "hsn", "qty", "unit", "rate", "discount_pct", "tax_pct")
+
+
+def safe_lines(lines: Iterable[Any]) -> list[dict]:
+    return [{k: l.get(k) for k in SAFE_LINE_FIELDS} for l in lines or [] if isinstance(l, dict)]
+
+
 def _line_taxable(line: dict) -> float:
     gross = _f(line.get("qty")) * _f(line.get("rate"))
     return round(gross * (1 - _f(line.get("discount_pct")) / 100), 2)
@@ -211,13 +317,24 @@ def _split_address(text: Any) -> tuple[str, str]:
     return s[:cut].strip(" ,"), s[cut:].strip(" ,")[:120]
 
 
-def build(invoice: dict, office: dict, eway: dict) -> tuple[dict, list[str]]:
-    """The portal's bulk-upload JSON for one invoice, and every problem the portal would refuse it for.
+def build(invoice: dict, office: dict, eway: dict, kind: str = "invoice") -> tuple[dict, list[str]]:
+    """The portal's bulk-upload JSON for one tax invoice or delivery challan (kind "challan": `invoice` is then
+    challan_document()'s output), and every problem the portal would refuse it for.
 
     `office` is the company's settings (legal name, GSTIN, home state, dispatch places); `eway` the saved e-way bill
     (dispatch place, ship-to, Part B). The JSON is returned even with problems so the screen can show it; only a
     file with no problems is handed out."""
     errors: list[str] = []
+    challan = kind == "challan"
+    noun = "challan" if challan else "invoice"
+    doc_type = "Delivery Challan" if challan else (eway.get("doc_type") or "Tax Invoice")
+    supply = eway.get("supply_type") or "Outward"
+    sub_type = eway.get("sub_supply_type") or ("Others" if challan else "Supply")
+    if (p := combo_problem(supply, sub_type, doc_type)):
+        errors.append(p)
+    sub_desc = _cut(eway.get("sub_supply_desc"), 20)
+    if sub_type == "Others" and not sub_desc:
+        errors.append("Sub-type \"Others\" needs a short description (up to 20 characters), e.g. Delivery to buyer.")
     places = {p.get("id"): p for p in office.get("dispatch_places") or [] if isinstance(p, dict)}
     place = places.get(eway.get("dispatch_place_id")) or {}
     if not place:
@@ -239,7 +356,8 @@ def build(invoice: dict, office: dict, eway: dict) -> tuple[dict, list[str]]:
         errors.append(p + " Correct it on the invoice, or leave it blank for an unregistered customer.")
     bill_state = state_code(invoice.get("place_of_supply"))
     if not bill_state:
-        errors.append(f"Place of supply \"{invoice.get('place_of_supply') or ''}\" isn't a state the portal knows.")
+        errors.append(f"Place of supply \"{invoice.get('place_of_supply') or ''}\" isn't a state the portal knows."
+                      + (" Set the GST details on the sales order." if challan else ""))
     ship_state = state_code(ship.get("state")) or bill_state
     if (p := pin_problem(ship.get("pincode"), "Ship-to PIN code")):
         errors.append(p)
@@ -254,13 +372,18 @@ def build(invoice: dict, office: dict, eway: dict) -> tuple[dict, list[str]]:
 
     doc_no = str(invoice.get("invoice_no") or "").strip()
     if not doc_no:
-        errors.append("The invoice has no number yet: issue it first.")
+        errors.append(f"The {noun} has no number yet" + ("." if challan else ": issue it first."))
     elif not DOC_NO_RE.match(doc_no):
-        errors.append(f"Invoice number {doc_no} is longer than 16 characters or has characters the portal refuses.")
+        errors.append(f"{noun.capitalize()} number {doc_no} is longer than 16 characters or has characters the portal "
+                      "refuses.")
     doc_date = _ddmmyyyy(invoice.get("date"))
     if not doc_date:
-        errors.append("The invoice date is missing.")
-    if invoice.get("status") not in ("Sent", "Paid"):
+        errors.append(f"The {noun} date is missing.")
+    if challan:
+        if invoice.get("status") not in CHALLAN_DOC_STATUSES:
+            errors.append(f"This challan is {str(invoice.get('status') or '').lower()}, so no goods are left to move "
+                          "on it.")
+    elif invoice.get("status") not in ("Sent", "Paid"):
         errors.append("Issue the invoice (Sent) before making its e-way bill.")
 
     igst = bool(invoice.get("is_igst"))
@@ -299,7 +422,7 @@ def build(invoice: dict, office: dict, eway: dict) -> tuple[dict, list[str]]:
             "cessNonAdvol": 0,
         })
     if not items:
-        errors.append("The invoice has no goods lines (only services), so it needs no e-way bill.")
+        errors.append(f"The {noun} has no goods lines" + ("." if challan else " (only services), so it needs no e-way bill."))
     tot_inv = round(_f(invoice.get("total")), 2)
     other = round(other + _f(invoice.get("round_off")), 2)
 
@@ -307,6 +430,10 @@ def build(invoice: dict, office: dict, eway: dict) -> tuple[dict, list[str]]:
     distance = int(round(_f(eway.get("distance_km"))))
     if not 1 <= distance <= MAX_DISTANCE_KM:
         errors.append(f"Approximate distance must be between 1 and {MAX_DISTANCE_KM} km.")
+    elif clean_pin(place.get("pincode")) and clean_pin(place.get("pincode")) == clean_pin(ship.get("pincode")) \
+            and distance > SAME_PIN_MAX_KM:
+        errors.append(f"Both ends have PIN {clean_pin(ship.get('pincode'))}: the portal allows at most "
+                      f"{SAME_PIN_MAX_KM} km then.")
     vtype = VEHICLE_TYPES.get(eway.get("vehicle_type") or "Regular", "R")
     transporter_id = clean_gstin(eway.get("transporter_id"))
     if transporter_id and (p := gstin_problem(transporter_id, "Transporter ID")):
@@ -332,10 +459,10 @@ def build(invoice: dict, office: dict, eway: dict) -> tuple[dict, list[str]]:
     differs = bool(ship_name) and ship_name.lower() != _cut(invoice.get("customer"), 100).lower()
     bill = {
         "userGstin": from_gstin,
-        "supplyType": SUPPLY_TYPES.get(eway.get("supply_type") or "Outward", "O"),
-        "subSupplyType": SUB_SUPPLY_TYPES.get(eway.get("sub_supply_type") or "Supply", 1),
-        "subSupplyDesc": "",
-        "docType": DOC_TYPES.get(eway.get("doc_type") or "Tax Invoice", "INV"),
+        "supplyType": SUPPLY_TYPES.get(supply, "O"),
+        "subSupplyType": SUB_SUPPLY_TYPES.get(sub_type, 1),
+        "subSupplyDesc": sub_desc if sub_type == "Others" else "",
+        "docType": DOC_TYPES.get(doc_type, "INV"),
         "docNo": doc_no,
         "docDate": doc_date,
         "transType": 2 if differs else 1,
