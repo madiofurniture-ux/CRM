@@ -179,13 +179,18 @@ def _pick_defaults(lists: list, target: float, qty: list) -> list:
 
 
 def fill(template_key: str, pool: Iterable[dict], *, style: str = "static", band: tuple = COMBO_BAND,
-         make_id=None, name: str = "", range_: str = "") -> dict:
+         make_id=None, name: str = "", range_: str = "", prefer: Optional[set] = None, prefer_label: str = "") -> dict:
     """A draft kit's fields and slots from a template and a collection of products.
 
     `pool` is the collection's furniture: dicts with sku, name, category, subtitle and mrp (MADIO's price before
     GST). Returns {fields, slots, gaps, notes, total}: `gaps` names the template pieces no product in the collection
     fits (left out of the kit, to be added by hand), `notes` names pieces filled with a near fit (a bed of unknown
-    size, a static sofa where a recliner was asked for)."""
+    size, a static sofa where a recliner was asked for).
+
+    `prefer` (skus, e.g. one supplier's collection) is taken first: a piece is filled from it whenever it has a
+    product that fits the piece as well as any other does, and from the rest of `pool` otherwise (said in `notes`,
+    by `prefer_label`).
+    Swap choices list the preferred products first."""
     tpl = TEMPLATES.get(str(template_key or ""))
     if not tpl:
         raise ComboError("Choose a 2BHK or 3BHK combo")
@@ -204,9 +209,19 @@ def fill(template_key: str, pool: Iterable[dict], *, style: str = "static", band
         if c:
             prods.append({**p, "_c": c})
 
+    prefer = set(prefer or ())
+    mine = [p for p in prods if p["sku"] in prefer] if prefer else []
+    from_rest: list = []
     picked, gaps, notes = [], [], []
     for slot in tpl["slots"]:
         best, every = candidates(slot, prods, style)
+        own_best, own_every = candidates(slot, mine, style) if mine else ([], [])
+        # the preferred collection fills the piece when it fits as well as anything else does (its 3-seater never
+        # stands in for a 2-seater the rest of the furniture has)
+        if own_best and _fits(slot, own_best[0]["_c"], style) >= _fits(slot, best[0]["_c"], style):
+            best, every = own_best, own_every + [p for p in every if p["sku"] not in prefer]
+        elif best and prefer:
+            from_rest.append(slot["label"])
         if not best:
             gaps.append(f"{slot['label']}: no {KIND_NAMES[slot['kind']]} in this collection")
             continue
@@ -252,7 +267,7 @@ def fill(template_key: str, pool: Iterable[dict], *, style: str = "static", band
             rank = lambda p: 0 if p["_c"]["seats"] in (s.get("seats"), None) or p["_c"]["set"] else 1  # noqa: E731
         else:
             rank = lambda p: -_fits(s, p["_c"], style)  # noqa: E731
-        others.sort(key=lambda p: (rank(p), abs(_money(p["mrp"]) - price), p["sku"]))
+        others.sort(key=lambda p: (p["sku"] not in prefer if prefer else False, rank(p), abs(_money(p["mrp"]) - price), p["sku"]))
         options = []
         for p in others:
             if p["sku"] not in options:
@@ -263,6 +278,9 @@ def fill(template_key: str, pool: Iterable[dict], *, style: str = "static", band
                       "optional": bool(s.get("optional")), "default_sku": d["sku"], "options": options, "note": ""})
         if not s.get("optional"):
             total += price * s["qty"]
+    if from_rest:
+        who = prefer_label or "the chosen collection"
+        notes.append(f"{', '.join(from_rest)}: no close fit in {who}, so taken from the rest of the furniture")
     total = round(total, 2)
     status = "within" if lo <= total <= hi else ("below" if total < lo else "above")
     if not slots:
@@ -276,6 +294,39 @@ def fill(template_key: str, pool: Iterable[dict], *, style: str = "static", band
               "band_min": lo, "band_max": hi, "discount_pct": 0.0, "kit_price": 0.0}
     return {"fields": fields, "slots": slots, "gaps": gaps, "notes": notes, "total": total,
             "band": {"min": lo, "max": hi, "status": status}}
+
+
+# ── combos that build themselves ────────────────────────────────────────────────
+# The four combos the CRM keeps ready on its own (docs/STUDIO_KITS.md "Combos that build themselves").
+AUTO_PLANS = (("2BHK-static", "2BHK", "static"), ("2BHK-recliner", "2BHK", "recliner"),
+              ("3BHK-static", "3BHK", "static"), ("3BHK-recliner", "3BHK", "recliner"))
+# Jags, 16 Dec 2026: "It should also consider the LC collection I shared . Vendor registration name for LC is
+# Kraft international VE36". The supplier the combos prefer when no collection has been chosen.
+AUTO_VENDOR_WORDS = ("ve36", "kraft")
+
+
+def match_collection(vendors: Iterable[dict], words: Iterable[str] = AUTO_VENDOR_WORDS) -> Optional[dict]:
+    """The vendor whose code or name holds one of `words` (an exact code first), or None."""
+    words = [w.lower() for w in words if w]
+    rows = [v for v in vendors or [] if isinstance(v, dict) and v.get("id")]
+    for v in rows:
+        if str(v.get("code") or "").strip().lower() in words:
+            return v
+    for w in words:
+        for v in rows:
+            if w in f"{v.get('code') or ''} {v.get('name') or ''}".lower():
+                return v
+    return None
+
+
+def fingerprint(pool: Iterable[dict], prefer: Iterable[str] = ()) -> str:
+    """A short digest of the products and prices a build reads, so an unchanged catalogue is not rebuilt."""
+    import hashlib
+    rows = sorted(f"{p.get('sku')}|{_money(p.get('mrp'))}|{p.get('name') or ''}|{p.get('category') or ''}"
+                  for p in pool or [] if isinstance(p, dict))
+    h = hashlib.sha1("\n".join(rows).encode())
+    h.update(("|".join(sorted(str(s) for s in prefer or ()))).encode())
+    return h.hexdigest()[:16]
 
 
 def template_list() -> list:
