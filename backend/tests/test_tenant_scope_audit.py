@@ -94,6 +94,10 @@ REVIEWED = {
     ("server.py", "_shared_catalogue", "catalogue_shares", "find_one"): "unguessable share token names its company",
     ("server.py", "public_delivery_challan", "delivery_challans", "find_one"): "unguessable share token names its company",
     ("server.py", "_shared_quote", "quote_shares", "find_one"): "unguessable share token names its company",
+    # Architect portal (docs/STUDIO_PORTAL.md): the public link is the sign-in, so the token row names its company;
+    # every later read and write goes through tenancy.scope with that row's tenant_id.
+    ("server.py", "_portal_link", "studio_partner_links", "find_one"): "unguessable portal token names its company",
+    ("server.py", "_portal_client", "studio_client_links", "find_one"): "unguessable portal token names its company",
     ("server.py", "_maybe_run_wa_broadcasts", "whatsapp_broadcasts", "find"): "scheduler: every row found is then sent as its own tenant_id",
     ("server.py", "_feedback_by_token", "feedback_requests", "find_one"): "unguessable feedback token names its company",
     ("server.py", "run_payment_reminders", "settings", "find"): "scheduler: which companies switched automatic reminders on; each then runs inside its own tenant",
