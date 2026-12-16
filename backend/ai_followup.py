@@ -36,6 +36,16 @@ PRIVATE_WORDS = re.compile(
     r"account\s*no|ifsc|upi)", re.I)
 _MONEY = re.compile(r"(?:₹|rs\.?|inr|rupees?)\s*[\d,]+(?:\.\d+)?|[\d,]+(?:\.\d+)?\s*(?:/-|rupees?|lakhs?|lacs?|"
                     r"crores?|k\b)|\b\d{1,3}(?:,\d{2,3})+(?:\.\d+)?\b|\b\d{4,}\b", re.I)
+# The same in Hindi, Telugu and Hinglish (romanised): private terms, and amounts written as words. A note with any of
+# these never reaches the AI, and an AI draft that has one is refused (the ready-made message is used instead).
+PRIVATE_WORDS_IN = re.compile(
+    r"नकद|नक़द|कैश|लैंडिंग|लागत|मार्जिन|मुनाफ़ा|मुनाफा|कमीशन|छूट|डिस्काउंट|बैंक|"
+    r"నగదు|క్యాష్|ల్యాండింగ్|ఖర్చు|మార్జిన్|లాభం|కమీషన్|కమిషన్|తగ్గింపు|డిస్కౌంట్|బ్యాంక్|"
+    r"\b(?:nakad|naqad|nagadu|lagat|laagat|munafa|kamishan|chhoot|chhut)\b", re.I)
+MONEY_WORDS = re.compile(      # thousand, lakh, crore: an amount spelt out
+    r"हज़ार|हजार|लाख|करोड़|करोड|వేలు|వెయ్యి|వేల|లక్ష|కోటి|కోట్ల|"
+    r"\b(?:thousand|hazaar|hazar|hajar|lakhs?|lacs?|crores?|karod|veyyi|velu)\b", re.I)
+CURRENCY_WORDS = re.compile(r"रुपये|रुपए|रुपया|రూపాయలు|రూపాయి|\b(?:rupaye|rupaiye|rupees?)\b", re.I)
 NOTE_KINDS = {"", "note", "call", "whatsapp", "remark", "visit", "meeting", "site-visit"}
 
 
@@ -62,7 +72,8 @@ def _day(v: Any) -> Optional[date]:
 def safe_note(text: Any) -> str:
     """A note as the AI may see it: "" when it touches anything private; amounts taken out of the rest."""
     t = re.sub(r"\s+", " ", _s(text))[:240]
-    if not t or PRIVATE_WORDS.search(t):
+    if not t or PRIVATE_WORDS.search(t) or PRIVATE_WORDS_IN.search(t) or MONEY_WORDS.search(t) \
+            or CURRENCY_WORDS.search(t):
         return ""
     return _MONEY.sub("[amount]", t)
 
@@ -242,7 +253,9 @@ def check_ai_text(text: str, ctx: dict) -> str:
     """The AI's draft if it is safe to show, else "" (then the ready-made message is used). Refused: empty, too long,
     a private word, or any amount other than the quotation's own."""
     t = re.sub(r"\n{3,}", "\n\n", _s(text)).strip()
-    if not t or len(t) > MAX_CHARS + 200 or PRIVATE_WORDS.search(t):
+    if not t or len(t) > MAX_CHARS + 200 or PRIVATE_WORDS.search(t) or PRIVATE_WORDS_IN.search(t):
+        return ""
+    if MONEY_WORDS.search(t):                     # an amount in words can't be checked against the quotation's
         return ""
     allowed = re.sub(r"\D", "", _s(ctx.get("amount")))
     link = _s(ctx.get("link"))
