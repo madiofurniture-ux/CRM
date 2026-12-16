@@ -80,7 +80,7 @@ async function pictureFromLink() {
  * like stock (never reserved or issued), and made into MADIO-branded
  * catalogues, mockups and render kits for architects. */
 export default function VirtualCatalogue() {
-  const { user, canSeeCost } = useAuth();
+  const { user, canSeeCost, canDoCatalogue } = useAuth();
   const { divisions } = useTenantConfig();
   const meta = useCatalogueMeta();
   const navigate = useNavigate();
@@ -245,7 +245,7 @@ export default function VirtualCatalogue() {
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-3">
             {shown.map((r) => (
-              <ProductCard key={r.id} r={r} brand={brandOf(r)} picked={sel.has(r.id)} onToggle={() => toggle(r.id)} canSeeCost={canSeeCost}
+              <ProductCard key={r.id} r={r} brand={brandOf(r)} picked={sel.has(r.id)} onToggle={() => toggle(r.id)} canSeeCost={canSeeCost} canDoCatalogue={canDoCatalogue}
                            isAdmin={user?.role === "admin"} client={client} onZoom={() => setZoomed(r)} onShare={() => setSharing(r)}
                            onAdd={() => add([r.sku])} onMockup={() => setMockup(r)} onEdit={() => setEditing(r)}
                            onArchive={() => act(() => api.put(`/virtual-items/${r.id}`, { status: r.status === "Archived" ? "Active" : "Archived" }),
@@ -330,7 +330,7 @@ function Chip({ Icon, children, title, testid }) {
   );
 }
 
-function ProductCard({ r, brand, picked, onToggle, canSeeCost, isAdmin, client, onZoom, onShare, onAdd, onMockup, onEdit, onArchive, onDelete }) {
+function ProductCard({ r, brand, picked, onToggle, canSeeCost, canDoCatalogue, isAdmin, client, onZoom, onShare, onAdd, onMockup, onEdit, onArchive, onDelete }) {
   const [menu, setMenu] = useState(false);
   const dims = dimsOf(r);
   const specs = withoutSizeLines(r.features).slice(0, 2);
@@ -366,8 +366,8 @@ function ProductCard({ r, brand, picked, onToggle, canSeeCost, isAdmin, client, 
               <div className="absolute right-0 mt-1 w-44 z-20 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-lg shadow-lg py-1 text-sm"
                    onMouseLeave={() => setMenu(false)}>
                 <MenuItem Icon={Wand2} onClick={() => { setMenu(false); onMockup(); }}>Mockup</MenuItem>
-                {canSeeCost && <MenuItem Icon={Pencil} onClick={() => { setMenu(false); onEdit(); }}>Edit</MenuItem>}
-                {canSeeCost && <MenuItem Icon={r.status === "Archived" ? ArchiveRestore : Archive} onClick={() => { setMenu(false); onArchive(); }}>
+                {canDoCatalogue && <MenuItem Icon={Pencil} onClick={() => { setMenu(false); onEdit(); }}>Edit</MenuItem>}
+                {canDoCatalogue && <MenuItem Icon={r.status === "Archived" ? ArchiveRestore : Archive} onClick={() => { setMenu(false); onArchive(); }}>
                   {r.status === "Archived" ? "Restore" : "Archive"}</MenuItem>}
                 {isAdmin && <MenuItem Icon={Trash2} danger onClick={() => { setMenu(false); onDelete(); }}>Delete</MenuItem>}
               </div>
@@ -863,6 +863,7 @@ function ReviewRow({ r, typed, known, onChange, onSplit, markup }) {
 // ── one product ────────────────────────────────────────────────────────────
 function EditDialog({ item, onClose, onSaved }) {
   const { divisions } = useTenantConfig();
+  const { canSeeCost } = useAuth();
   const [full, setFull] = useState(null);
   const [form, setForm] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -896,6 +897,7 @@ function EditDialog({ item, onClose, onSaved }) {
     const { featuresText, ...rest } = form;
     const payload = { ...rest, features: featuresText.split("\n").map((x) => x.trim()).filter(Boolean),
                       mrp: Number(form.mrp) || 0, cost: Number(form.cost) || 0 };
+    if (!canSeeCost) { delete payload.cost; delete payload.vendor_item_code; }      // landing prices stay with their holders
     if (JSON.stringify(form.images) === JSON.stringify(full.images || [])) delete payload.images;
     setSaving(true);
     try { await api.put(`/virtual-items/${item.id}`, payload); toast.success("Saved"); onSaved(); }
@@ -963,10 +965,12 @@ function EditDialog({ item, onClose, onSaved }) {
             <input className={field} value={form.sale_terms} onChange={(e) => set({ sale_terms: e.target.value })} placeholder="GST and transport extra" /></label>
           <label className="block text-sm space-y-1"><span className="font-medium">MADIO price (before GST)</span>
             <CurrencyInput className={field} value={form.mrp} onChange={(n) => set({ mrp: n })} testId="vc-edit-mrp" /></label>
+          {canSeeCost && (<>
           <label className="block text-sm space-y-1"><span className="font-medium">Landing price (vendor's)</span>
             <CurrencyInput className={field} value={form.cost} onChange={(n) => set({ cost: n })} /></label>
           <label className="block text-sm space-y-1"><span className="font-medium">Vendor's code</span>
             <input className={field} value={form.vendor_item_code} onChange={(e) => set({ vendor_item_code: e.target.value })} /></label>
+          </>)}
           <label className="block text-sm space-y-1 sm:col-span-2"><span className="font-medium">Specification (one per line)</span>
             <textarea className={field} rows={4} value={form.featuresText} onChange={(e) => set({ featuresText: e.target.value })} /></label>
           <label className="block text-sm space-y-1 sm:col-span-2"><span className="font-medium">Description</span>

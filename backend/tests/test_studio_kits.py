@@ -23,7 +23,7 @@ LEAKS = (SECRET_VENDOR, "VEN-9", "SUP-77", "12345", "1500.0", "match_key")
 
 
 def _cost_rep(client, method, path, body=None):
-    """A sales person who may see landing prices (ticked on the account), but is not an administrator."""
+    """A sales person who may see landing prices (the "Landing prices and cash" set), but is not an administrator."""
     headers = {"Authorization": "Bearer " + auth.create_token("cr", "costrep", "user")}
     return client.request(method, path, headers=headers, **({"json": body} if body is not None else {}))
 
@@ -31,8 +31,11 @@ def _cost_rep(client, method, path, body=None):
 @pytest.fixture()
 def kits(world):
     client, db = world
+    asyncio.run(db.roles.insert_one({"id": "set-cash", "tenant_id": TENANT, "name": "Landing prices and cash",
+                                     "kind": "permission_set", "permissions": [],
+                                     "special": ["split_payments", "view_cash", "view_cost"]}))
     asyncio.run(db.users.insert_one({"id": "cr", "tenant_id": TENANT, "username": "costrep", "name": "Cost Rep", "role": "user",
-                                     "role_id": "r-own", "can_view_cost": True, "pin_hash": "x", "icon": "CR",
+                                     "role_id": "r-own", "permission_set_ids": ["set-cash"], "pin_hash": "x", "icon": "CR",
                                      "color": "#333333", "pages": [], "created_at": NOW}))
     return client, db
 

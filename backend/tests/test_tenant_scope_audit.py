@@ -35,6 +35,7 @@ REVIEWED = {
     ("server.py", "grant_sales_manager_convert_quotes", "roles", "find"): "start-up job: tenant ids only, then per company",
     ("server.py", "grant_sales_walkin_edit", "roles", "find"): "start-up job: tenant ids only, then per company",
     ("server.py", "seed_partner_analytics_set", "roles", "find"): "start-up job: tenant ids only, then per company",
+    ("server.py", "seed_landing_cash_set", "roles", "find"): "start-up job: tenant ids only, then per company",
     ("server.py", "contact_lookups_startup", "roles", "find"): "start-up job: tenant ids only, then per company",
     # Start-up retry of the "raise vendor POs" outbox (docs/HYBRID_FULFILMENT.md): one worker for every company; each
     # event is then processed as its own company's user (tenant_id from the event), every read and write scoped by it.

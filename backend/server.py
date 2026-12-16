@@ -1338,6 +1338,13 @@ async def _clean_permission_set_ids(ids: list, tid: str) -> list:
     return out
 
 
+def cash_masked(mask_other: bool, user: dict) -> bool:
+    """The privacy flag a route goes by. Showing the masked cash figures (mask_other=false) is for administrators and
+    whoever holds view_cash through a permission set; for anyone else the figures stay masked whatever the request
+    says, so the browser's privacy PIN is no longer the only lock (owner, Dec 16 2026: audits)."""
+    return bool(mask_other) or not perm.has_special(user, "view_cash")
+
+
 async def _attach_special_access(user: dict) -> None:
     """Every signed-in request: the person's special access from their account type, Role and permission sets,
     so the field rules (landing price, supplier names, project money, payroll, attendance) can read it."""
@@ -1799,6 +1806,7 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
     @router.get(f"/{base}")
     async def _list(request: Request = None, mask_other: bool = True,
                     user: dict = Depends(get_current_user), response: Response = None):
+        mask_other = cash_masked(mask_other, user)   # view_cash, else always masked (owner, Dec 16 2026)
         if module:
             # The company's hide rules and the caller's Role at the same time: two round trips in one.
             q, roles = await asyncio.gather(fy_query(collection, user=user), _require_permission(module, "view", user))
@@ -1887,6 +1895,7 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
     @router.put(f"/{base}/{{item_id}}")
     async def _update(item_id: str, payload: dict, mask_other: bool = True,
                       user: dict = Depends(get_current_user)):
+        mask_other = cash_masked(mask_other, user)   # view_cash, else always masked (owner, Dec 16 2026)
         await _check_writer(user, "edit")
         payload.pop("_id", None)
         payload.pop("id", None)
@@ -10307,6 +10316,7 @@ async def record_manufacturer_payment(order_id: str, payload: ManufacturerPaymen
     choose, and the same "never trust a posted total" rule that governs
     po_totals and invoice_totals governs it.
     """
+    mask_other = cash_masked(mask_other, user)   # view_cash, else always masked (owner, Dec 16 2026)
     await _require_permission("vendor-orders", "edit", user)
     owned = tenancy.scope({"id": order_id}, "manufacturer_orders", user)
     order = await db.manufacturer_orders.find_one(owned, {"_id": 0})
@@ -10420,6 +10430,7 @@ async def record_vendor_payment(payload: VendorPaymentIn, mask_other: bool = Tru
                                 user: dict = Depends(get_current_user)):
     """One payment to a vendor spread over their open orders, oldest first (docs/VENDOR_ORDERS.md "Pay vendor"). The
     whole amount must fit what is due on that leg; nothing is saved when it does not, or with `preview`."""
+    mask_other = cash_masked(mask_other, user)   # view_cash, else always masked (owner, Dec 16 2026)
     roles = await _require_permission("vendor-orders", "edit", user)
     amount = round(lc.money(payload.amount), 2)
     if amount <= 0:
@@ -10531,6 +10542,7 @@ async def manufacturer_order_context(order_id: str, mask_other: bool = True,
     """The vendor order record page (docs/VENDOR_ORDERS.md): the order as the list reads it (same scope, mask and
     supplier-name rule), its vendor, the project / customer / quotation / sales order / PO it is linked to (each only
     when the person's Role opens that module), the vendor's other open orders and the change history."""
+    mask_other = cash_masked(mask_other, user)   # view_cash, else always masked (owner, Dec 16 2026)
     roles = await _require_permission("vendor-orders", "view", user)
     owned = tenancy.scope({"id": order_id}, "manufacturer_orders", user)
     order = await db.manufacturer_orders.find_one(owned, {"_id": 0})
@@ -13692,6 +13704,7 @@ async def list_cashbook_entries(cashbook_id: str, mask_other: bool = True,
     masked approved_petty_cash. See csv_engine.mask_cashbook_entry for what
     goes and why the remainder does not invert. Defaults to masked so a
     client that sends no flag fails closed."""
+    mask_other = cash_masked(mask_other, user)   # view_cash, else always masked (owner, Dec 16 2026)
     await _require_permission("cashbook", "view", user)
     q = tenancy.scope({"cashbook_id": cashbook_id}, "cashbook_entries", user)
     rows = await db.cashbook_entries.find(q, {"_id": 0}).sort(lc.list_order("cashbook_entries")).to_list(2000)
@@ -13729,6 +13742,7 @@ async def cashbook_statement(start: str = "", end: str = "", mask_other: bool = 
                              user: dict = Depends(get_current_user)):
     """Petty cash statement for a period, every wallet: opening, in, out, closing, pending approval, spend by category,
     top-up needed to the imprest limit and entries not yet in Tally (petty_cash.statement)."""
+    mask_other = cash_masked(mask_other, user)   # view_cash, else always masked (owner, Dec 16 2026)
     await _require_permission("cashbook", "view", user)
     start, end = _canon_date(start, "start"), _canon_date(end, "end")
     if start and end and start > end:
@@ -14042,6 +14056,7 @@ async def cashbook_day_book(cashbook_id: str, start: str = "", end: str = "", ma
                             user: dict = Depends(get_current_user)):
     """One wallet as a cash book: opening balance, every entry in date order with the running balance, closing
     balance (petty_cash.day_book). Pictures stay out: a receipt opens on its own."""
+    mask_other = cash_masked(mask_other, user)   # view_cash, else always masked (owner, Dec 16 2026)
     await _require_permission("cashbook", "view", user)
     start, end = _canon_date(start, "start"), _canon_date(end, "end")
     if start and end and start > end:
@@ -14074,6 +14089,7 @@ async def cashbook_entry_receipt(entry_id: str, user: dict = Depends(get_current
 @api.get("/cashbooks-pending")
 async def cashbooks_pending(mask_other: bool = True, user: dict = Depends(get_current_user)):
     """Spends waiting for approval, per wallet and in all: one read instead of opening every wallet."""
+    mask_other = cash_masked(mask_other, user)   # view_cash, else always masked (owner, Dec 16 2026)
     await _require_permission("cashbook", "view", user)
     rows = await db.cashbook_entries.find(
         tenancy.scope({"type": "CASH_OUT", "status": "Pending"}, "cashbook_entries", user),
@@ -14133,6 +14149,7 @@ async def record_expenses(entity: str, record_id: str, mask_other: bool = True, 
     """The Expenses related list on a Project, Quotation, Sales order or Lead page: wallet spends and open money
     requests tagged to the deal (any record of its quote → sale → project chain), with totals. Same grant as the
     wallets and the P&L (Cashbook view); amounts hidden in privacy mode."""
+    mask_other = cash_masked(mask_other, user)   # view_cash, else always masked (owner, Dec 16 2026)
     if entity not in _SPEND_RECORDS:
         raise HTTPException(status_code=404, detail="Not found")
     await _require_permission("cashbook", "view", user)
@@ -14877,6 +14894,7 @@ def _on_deal(rec: dict, project_id: str, sale_ids: set) -> bool:
 @api.get("/finance/deal-pnl")
 async def deal_pnl(project_id: str = "", sale_id: str = "", quote_id: str = "", lead_id: str = "",
                    mask_other: bool = True, user: dict = Depends(get_current_user)):
+    mask_other = cash_masked(mask_other, user)   # view_cash, else always masked (owner, Dec 16 2026)
     await _require_permission("cashbook", "view", user)
     data = await _lineage_data(user)
     ctx = _narrow_deal(data, project_id=project_id, sale_id=sale_id, quote_id=quote_id, lead_id=lead_id)
@@ -14894,6 +14912,7 @@ async def deal_pnl(project_id: str = "", sale_id: str = "", quote_id: str = "", 
 async def deal_list(mask_other: bool = True, user: dict = Depends(get_current_user)):
     """Every sales order (and every project not yet tied to one) with its
     margin, for the P&L deal picker and ranking."""
+    mask_other = cash_masked(mask_other, user)   # view_cash, else always masked (owner, Dec 16 2026)
     await _require_permission("cashbook", "view", user)
     data = await _lineage_data(user)
     rows, seen_projects = [], set()
@@ -14930,6 +14949,7 @@ async def deal_list(mask_other: bool = True, user: dict = Depends(get_current_us
 @api.get("/finance/pnl")
 async def company_pnl(start: str = "", end: str = "", division: str = "", mask_other: bool = True,
                       user: dict = Depends(get_current_user)):
+    mask_other = cash_masked(mask_other, user)   # view_cash, else always masked (owner, Dec 16 2026)
     await _require_permission("cashbook", "view", user)
     try:
         s_, e_ = an.parse_range(start, end, today=_ist_today())
@@ -14963,6 +14983,7 @@ async def annual_report_view(fy: int = 0, division: str = "", mask_other: bool =
     """One financial year's P&L beside the year before (docs/ANNUAL_REPORT.md). The same rules as
     the Company P&L (/finance/pnl): both years are built by finance_lineage.company_pnl. A whole-company report, so
     it needs Cashbook view on all records, like the creditors report."""
+    mask_other = cash_masked(mask_other, user)   # view_cash, else always masked (owner, Dec 16 2026)
     await _require_any_permission(("cashbook",), "view", user, company_wide=True)
     today = _ist_today()
     if division and division not in lc.DIVISIONS + ["Other"]:
@@ -16102,6 +16123,7 @@ async def tally_export_xml(user: dict = Depends(get_current_user)):
 
 @api.get("/cashbook-entries/export.csv")
 async def cashbook_entries_export(mask_other: bool = True, user: dict = Depends(get_current_user)):
+    mask_other = cash_masked(mask_other, user)   # view_cash, else always masked (owner, Dec 16 2026)
     await _require_permission("cashbook", "export", user)
     return StreamingResponse(
         csv_engine.stream_cashbook_entries_csv(db, user, mask_other),
@@ -16119,6 +16141,7 @@ async def project_pnl_report(mask_other: bool = True, user: dict = Depends(get_c
     spend was recoverable as contract_value - gross_profit. mask_pnl takes
     the whole derived family so there is nothing left to invert. Defaults
     to masked so an older client that sends no flag fails closed."""
+    mask_other = cash_masked(mask_other, user)   # view_cash, else always masked (owner, Dec 16 2026)
     await _require_permission("cashbook", "view", user)
     pnl = await csv_engine.compute_project_pnl(db, user)
     return csv_engine.mask_pnl(pnl) if mask_other else pnl
@@ -16126,6 +16149,7 @@ async def project_pnl_report(mask_other: bool = True, user: dict = Depends(get_c
 
 @api.get("/reports/project-pnl/export.csv")
 async def project_pnl_export(mask_other: bool = True, user: dict = Depends(get_current_user)):
+    mask_other = cash_masked(mask_other, user)   # view_cash, else always masked (owner, Dec 16 2026)
     await _require_permission("cashbook", "export", user)
     return StreamingResponse(
         csv_engine.stream_project_pnl_csv(db, user, mask_other),
@@ -17023,6 +17047,7 @@ async def customer_statement(customer_id: str, start: str = "", end: str = "", u
 async def _creditor_rows(user: dict, mask_other: bool, vendor_id: str = "") -> dict:
     """Purchases MADIO owes on, with their payments (payables.purchases). Vendor names follow the supplier-name rule:
     without it a vendor is shown by its code."""
+    mask_other = cash_masked(mask_other, user)   # view_cash, else always masked (owner, Dec 16 2026)
     q = {"vendor_id": vendor_id} if vendor_id else {}
     pos = await db.purchase_orders.find(tenancy.scope({**q, "status": {"$in": list(payables.PO_COMMITTED)}},
                                                       "purchase_orders", user),
@@ -17067,6 +17092,7 @@ async def creditors_ageing(as_of: str = "", mask_other: bool = True, user: dict 
     has been paid on them, aged from the bill. Purchases not billed yet are shown as on order; money paid ahead of a
     bill is an advance. Gated like a PO's vendor payments (Cashbook view), company-wide. Privacy mode leaves out vendor
     orders (their direct-settlement leg) and counts them as hidden."""
+    mask_other = cash_masked(mask_other, user)   # view_cash, else always masked (owner, Dec 16 2026)
     from datetime import date
     await _require_any_permission(("cashbook",), "view", user, company_wide=True)
     day = lc.parse_date(_canon_date(as_of, "as_of")) if as_of else date.today()
@@ -17089,6 +17115,7 @@ async def vendor_statement(vendor_id: str, start: str = "", end: str = "", mask_
     """One vendor's account for a period, as Tally prints a creditor's ledger (docs/PAYABLES.md): opening balance,
     each billed purchase (a debit: MADIO owes it) and each payment (a credit) with a running balance, then the closing
     balance. A positive balance is owed to the vendor; a negative one is an advance paid to them."""
+    mask_other = cash_masked(mask_other, user)   # view_cash, else always masked (owner, Dec 16 2026)
     await _require_any_permission(("cashbook",), "view", user, company_wide=True)
     vendor = await db.vendors.find_one(tenancy.scope({"id": vendor_id}, "vendors", user),
                                        {"_id": 0, "id": 1, "name": 1, "code": 1, "gstin": 1, "phone": 1,
@@ -17163,6 +17190,7 @@ async def accounts_desk(mask_other: bool = True, user: dict = Depends(get_curren
     balances, in one call. Each section is filled only when the person may see it on its own screen (company-wide
     receivables need an all-records grant, as on Outstanding; project payments need project financials; wallets
     need the cashbook grant and follow privacy mode). A hidden section is null, never an error."""
+    mask_other = cash_masked(mask_other, user)   # view_cash, else always masked (owner, Dec 16 2026)
     import accounts_desk as desk
     from datetime import date, timedelta
     today = date.today()
@@ -24486,6 +24514,14 @@ async def access_backups_restore(backup_id: str, user: dict = Depends(require_ad
 
 
 # ---------- Screen ticks: move each person's own "Other pages" ticks into a permission set (screens.py) ----------
+@api.get("/admin/access/guarded")
+async def access_guarded(user: dict = Depends(require_admin)):
+    """Who can see landing prices and cash today, and what no longer gives them (permissions.guarded_report). Writes
+    nothing."""
+    users, roles, _ = await _access_parts(user)
+    return perm.guarded_report(users, roles)
+
+
 @api.get("/admin/access/screens/move")
 async def access_screens_move_preview(user: dict = Depends(require_admin)):
     """Who still has their own "Other pages" ticks, and the permission set each would get. Writes nothing."""
@@ -27250,8 +27286,8 @@ async def delete_payment(item_id: str, user: dict = Depends(get_current_user)):
 
 # ------- PAYMENT SPLIT: how a sales order's full value (GST included) is to be paid, by bank and in cash
 # (payment_split.py, docs/PAYMENT_SPLIT.md). The split is two figures on the order that add up to its value exactly;
-# it never changes the value, the taxable value or the GST. Setting it is the owner's and the accountant's (special
-# access split_payments); anyone who can open the order sees it. -------
+# it never changes the value, the taxable value or the GST. Setting it needs special access split_payments and seeing it
+# view_cash, both only from a permission set (owner, Dec 16 2026); anyone else gets no split at all. -------
 class PaymentSplitIn(BaseModel):
     bank: float
     cash: float
@@ -27261,6 +27297,8 @@ async def _split_view(sale: dict, user: dict) -> dict:
     pays = await db.payments.find(tenancy.scope({"against_sale_id": sale["id"]}, "payments", user),
                                   {"_id": 0, "amount": 1, "mode": 1, "direction": 1}).to_list(5000)
     out = psplit.summary(sale, pays)
+    if not perm.has_special(user, "view_cash"):
+        return psplit.without_cash(out)       # owner, Dec 16 2026: the cash part is for administrators and promoters
     out["can_edit"] = perm.has_special(user, "split_payments")
     return out
 
@@ -27478,6 +27516,7 @@ async def list_split_payments(mask_other: bool = True, user: dict = Depends(get_
     figure (see mask_settlement): leaving the true grand total in place
     would let any masked viewer recover the hidden Other amount by
     subtracting the still-visible bank-transfer leg from it."""
+    mask_other = cash_masked(mask_other, user)   # view_cash, else always masked (owner, Dec 16 2026)
     await _require_any_permission(FINANCE_MODULES, "view", user, company_wide=True)
     rows = await db.finance_payments.find(
         tenancy.scope({}, "finance_payments", user), {"_id": 0}).sort(lc.list_order("finance_payments")).to_list(5000)
@@ -27583,6 +27622,9 @@ async def set_privacy_pin(payload: PrivacyPinSet, user: dict = Depends(get_curre
 
 @api.post("/finance/verify-privacy-pin")
 async def verify_privacy_pin(payload: PrivacyPinVerify, user: dict = Depends(get_current_user)):
+    if not perm.has_special(user, "view_cash"):
+        # The server keeps cash masked for them anyway (cash_masked); say so rather than pretend to unlock.
+        raise HTTPException(status_code=403, detail="Cash amounts are for administrators and promoters only")
     tid = tenancy.tenant_of(user) or DEFAULT_TENANT
     me = await db.users.find_one({"id": user["id"], "tenant_id": tid}, {"_id": 0, "finance_privacy_pin_hash": 1})
     stored = (me or {}).get("finance_privacy_pin_hash")
@@ -29475,6 +29517,17 @@ def _require_cost_holder(user: dict, what: str = "do this") -> None:
         raise HTTPException(status_code=403, detail=f"Only people who can see landing prices can {what}")
 
 
+def _can_do_catalogue_work(user: dict) -> bool:
+    """Catalogue work (product pictures, documents, product details and the virtual catalogue's own fields): landing-price
+    holders, and anyone given "Catalogue work" (manage_catalogue), who does it without seeing landing prices."""
+    return _can_see_cost_prices(user) or perm.has_special(user, "manage_catalogue")
+
+
+def _require_catalogue_worker(user: dict, what: str = "do this") -> None:
+    if not _can_do_catalogue_work(user):
+        raise HTTPException(status_code=403, detail=f"Only people with catalogue work access can {what}")
+
+
 async def _require_product_view(user: dict) -> None:
     """Virtual items are quoted and shown to visitors, so anyone who works on
     quotations, invoices, stock, leads or walk-ins can see them (landing
@@ -29825,7 +29878,7 @@ async def picture_from_url(payload: dict, user: dict = Depends(get_current_user)
     fetched by the server from public addresses only, then re-encoded like an
     uploaded picture (its metadata dropped). Returns it as a data: URL for the
     review or the edit dialog to keep."""
-    _require_cost_holder(user, "add pictures to the virtual catalogue")
+    _require_catalogue_worker(user, "add pictures to the virtual catalogue")
     url = str((payload or {}).get("url") or "").strip()[:2000]
     try:
         data, _ = await asyncio.to_thread(safe_fetch.fetch, url, vcat.MAX_PICTURE_BYTES)
@@ -30215,9 +30268,14 @@ async def update_virtual_item(item_id: str, payload: dict, user: dict = Depends(
     """Edit a virtual item: MADIO's name, specification, description, price
     and pictures (`images`: the pictures to keep, in order; a new one as a
     data: URL)."""
-    _require_cost_holder(user, "edit the virtual catalogue")
+    _require_catalogue_worker(user, "edit the virtual catalogue")
     existing = await _virtual_or_404(item_id, user)
     payload = dict(payload or {})
+    if not _can_see_cost_prices(user):
+        # Catalogue work without landing prices: the vendor's price, code and markup stay as they are (the edit form
+        # never had them, and a blank must not wipe what the landing-price holder set).
+        for f in VIRTUAL_PRIVATE:
+            payload.pop(f, None)
     try:
         fields = vcat.clean_item(payload, partial=True)
         if "images" in payload:
@@ -35616,6 +35674,34 @@ async def seed_partner_analytics_set() -> dict:
     return out
 
 
+GUARDED_SET_RUN = "landing-cash-set-1"
+GUARDED_SET_NAME = "Landing prices and cash"
+
+
+async def seed_landing_cash_set() -> dict:
+    """Once per company: a permission set "Landing prices and cash" carrying view_cost, view_cash and split_payments,
+    for the promoters (owner, Dec 16 2026). Nobody is given it: an administrator adds it to each promoter on Users &
+    access. Remembered per company, so a deleted set stays deleted."""
+    out = {}
+    tids = sorted({r.get("tenant_id") async for r in db.roles.find({}, {"_id": 0, "tenant_id": 1}) if r.get("tenant_id")})  # tenant-safe: ids only
+    for tid in tids:
+        if await db.go_live_picture_runs.find_one({"tenant_id": tid, "run_key": GUARDED_SET_RUN}):
+            continue
+        made = False
+        if not await db.roles.find_one({"tenant_id": tid, "name": GUARDED_SET_NAME}, {"_id": 1}):
+            await db.roles.insert_one({"id": new_id(), "tenant_id": tid, "name": GUARDED_SET_NAME,
+                                       "kind": perm.SET_KIND, "permissions": [], "active": True, "divisions": [],
+                                       "special": sorted(perm.GUARDED_SPECIAL),
+                                       "description": "Promoters: landing prices and margins, and cash amounts "
+                                                      "(cash parts of payments, cashbook).", "created_at": now_iso()})
+            made = True
+        await db.go_live_picture_runs.insert_one({"id": new_id(), "tenant_id": tid, "run_key": GUARDED_SET_RUN,
+                                                  "at": now_iso(), "result": {"made": made}})
+        tenant_cache.drop(tid, "roles")
+        out[tid] = made
+    return out
+
+
 async def go_live_auto_starter_flows():
     """Once per company at startup: a company with no flows at all gets
     MADIO's starter follow-up flows switched on. Records loaded from the
@@ -35701,8 +35787,8 @@ async def studio_config(user: dict = Depends(get_current_user)):
             "can_save": perm.can(user, roles, "quotes", "create"), "can_edit": perm.can(user, roles, "quotes", "edit"),
             "max_items": studio.MAX_ITEMS, "variant_fields": list(studio.VARIANT_FIELDS),
             "estimate_note": studio.ESTIMATE_NOTE,
-            "can_manage": _can_see_cost_prices(user),
-            "can_manage_documents": _can_see_cost_prices(user) and perm.can(user, roles, "documents", "create"),
+            "can_manage": _can_do_catalogue_work(user),
+            "can_manage_documents": _can_do_catalogue_work(user) and perm.can(user, roles, "documents", "create"),
             "attribute_schema": sc.schema_view(await _picklists(user)),
             "datasheet_types": list(sc.DOC_TYPES), "audiences": list(sc.AUDIENCES),
             "limits": {"images": sc.MAX_PRODUCT_IMAGES, "image_mb": vcat.MAX_PICTURE_BYTES // 1048576,
@@ -35832,7 +35918,7 @@ async def _studio_detail(sku: str, user: dict) -> dict:
     out["image_rev"] = int(p.get("image_rev") or 0)
     out["datasheets"] = []
     if p.get("virtual") and p.get("id"):
-        manage = _can_see_cost_prices(user)
+        manage = _can_do_catalogue_work(user)
         rows = await db.documents.find(tenancy.scope({"entity_type": "virtual_item", "entity_id": p["id"]}, "documents", user),
                                        {"_id": 0}).sort("uploaded_at", -1).to_list(sc.MAX_DOCS_PER_PRODUCT + 5)
         out["datasheets"] = [sc.doc_view(d, sku, manage) for d in rows if manage or d.get("audience") == "architect"]
@@ -35864,7 +35950,7 @@ async def _virtual_by_sku(sku: str, user: dict, projection: dict | None = None) 
 async def studio_set_attributes(sku: str, payload: dict, user: dict = Depends(get_current_user)):
     """Set or clear attributes (a partial update: "" / null / [] clears one). Validated against the product's division and
     the company's controlled lists. Never touches price, size text, specification lines or any quotation."""
-    _require_cost_holder(user, "edit product attributes")
+    _require_catalogue_worker(user, "edit product attributes")
     item = await _virtual_by_sku(sku, user, {"_id": 0, "id": 1, "division": 1, "attributes": 1})
     raw = (payload or {}).get("attributes")
     try:
@@ -35924,7 +36010,7 @@ def _picture_data_url(raw: bytes, kind: str) -> str:
 @api.post("/studio/products/{sku}/images")
 async def studio_add_image(sku: str, file: UploadFile = File(...), alt: str = Form(""), caption: str = Form(""),
                            user: dict = Depends(get_current_user)):
-    _require_cost_holder(user, "manage product pictures")
+    _require_catalogue_worker(user, "manage product pictures")
     await _virtual_by_sku(sku, user, {"_id": 1})
     try:
         ext = sc.check_upload_name(file.filename, sc.IMAGE_EXTENSIONS)
@@ -35964,7 +36050,7 @@ async def studio_add_image(sku: str, file: UploadFile = File(...), alt: str = Fo
 async def studio_update_images(sku: str, payload: dict, user: dict = Depends(get_current_user)):
     """Reorder (`order`: every picture id), choose the primary (`primary`: an id) and edit alt text / captions
     (`meta`: {id: {alt, caption}}). `expected_rev` (the image_rev you loaded) turns a stale save into a 409."""
-    _require_cost_holder(user, "manage product pictures")
+    _require_catalogue_worker(user, "manage product pictures")
     payload = payload or {}
     exp = payload.get("expected_rev")
     try:
@@ -35991,7 +36077,7 @@ async def studio_update_images(sku: str, payload: dict, user: dict = Depends(get
 async def studio_delete_image(sku: str, image_id: str, user: dict = Depends(get_current_user)):
     """Remove one picture (by id). Retry-safe: a picture already gone is not an error. Its caption goes with it; the
     product's list thumbnail follows the new primary. Quotations already made keep the picture they were made with."""
-    _require_cost_holder(user, "manage product pictures")
+    _require_catalogue_worker(user, "manage product pictures")
 
     def drop(imgs, cur):
         keep = [x for x in imgs if sc.image_id(x) != image_id]
@@ -36038,7 +36124,7 @@ async def _store_datasheet(user: dict, raw: bytes, original: str) -> str:
 @api.post("/studio/products/{sku}/datasheets")
 async def studio_add_datasheet(sku: str, file: UploadFile = File(...), title: str = Form(""), doc_type: str = Form("Datasheet"),
                                revision: str = Form(""), audience: str = Form("internal"), user: dict = Depends(get_current_user)):
-    _require_cost_holder(user, "attach product documents")
+    _require_catalogue_worker(user, "attach product documents")
     await _require_permission("documents", "create", user)
     item = await _virtual_by_sku(sku, user, {"_id": 0, "id": 1, "sku": 1, "division": 1})
     try:
@@ -36066,7 +36152,7 @@ async def studio_update_datasheet(sku: str, doc_id: str, file: Optional[UploadFi
                                   audience: Optional[str] = Form(None), user: dict = Depends(get_current_user)):
     """Edit the details and/or replace the file. A replacement is stored first, the row switched over, and only then the old
     file removed, so a failure leaves the old document in place."""
-    _require_cost_holder(user, "change product documents")
+    _require_catalogue_worker(user, "change product documents")
     await _require_permission("documents", "edit", user)
     item, d = await _datasheet_or_404(sku, doc_id, user)
     try:
@@ -36093,7 +36179,7 @@ async def studio_update_datasheet(sku: str, doc_id: str, file: Optional[UploadFi
 
 @api.delete("/studio/products/{sku}/datasheets/{doc_id}")
 async def studio_delete_datasheet(sku: str, doc_id: str, user: dict = Depends(get_current_user)):
-    _require_cost_holder(user, "remove product documents")
+    _require_catalogue_worker(user, "remove product documents")
     await _require_permission("documents", "delete", user)
     item, d = await _datasheet_or_404(sku, doc_id, user)
     await db.documents.delete_one(tenancy.scope({"id": doc_id}, "documents", user))
@@ -36108,7 +36194,7 @@ async def studio_datasheet_file(sku: str, doc_id: str, download: bool = False, u
     catalogue itself), and the document either marked for architects or the caller a catalogue manager. Internal documents are a 404 to everyone else."""
     await _require_product_view(user)
     item, d = await _datasheet_or_404(sku, doc_id, user)
-    if d.get("audience") != "architect" and not _can_see_cost_prices(user):
+    if d.get("audience") != "architect" and not _can_do_catalogue_work(user):
         raise HTTPException(status_code=404, detail="Not found")
     return await _stored_file_response(str(d.get("file_url") or ""), d.get("file_name") or "", d.get("content_type") or "", download=download)
 
@@ -39704,6 +39790,10 @@ async def _startup_upkeep_steps():
         await seed_partner_analytics_set()
     except Exception as e:  # never take the server down over this
         logger.warning(f"Partner analytics permission set not made: {e}")
+    try:
+        await seed_landing_cash_set()
+    except Exception as e:  # never take the server down over this
+        logger.warning(f"Landing prices and cash permission set not made: {e}")
     if "pytest" not in sys.modules:
         asyncio.create_task(_fill_owner_ids_later())
 

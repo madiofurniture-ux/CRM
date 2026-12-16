@@ -69,7 +69,8 @@ def api(monkeypatch):
             {"id": "r2", "tenant_id": T, "name": "ZZ Tech team", "active": True, "permissions": [{"module": "inventory", **VIEW_ALL, "scope": "all"}]},
             {"id": "x1", "tenant_id": "othercorp", "name": "OC Role", "active": True, "permissions": []}])
         # these tests count Roles: the start-up "Partner analytics" permission set is not theirs to count
-        await db.go_live_picture_runs.insert_many([{"tenant_id": t, "run_key": server.PARTNER_SET_RUN} for t in (T, "othercorp")])
+        await db.go_live_picture_runs.insert_many([{"tenant_id": t, "run_key": k} for t in (T, "othercorp")
+                                                  for k in (server.PARTNER_SET_RUN, server.GUARDED_SET_RUN)])
     asyncio.run(seed())
     with TestClient(server.app) as client:
         yield client, db

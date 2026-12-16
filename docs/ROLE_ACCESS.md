@@ -171,3 +171,30 @@ Reception: the walk-in form's "Attended by" list no longer depends on the Archit
 **Finding it:** the header of Roles & Permissions has **Back up now** (one click, keeps a copy straight away) and **People &
 access** (jumps to the panel). The panel itself, with the access check and the list of backups to download or put back,
 is at the bottom of that page, under the permissions table.
+
+## Landing prices and cash
+
+The owner, Dec 16 2026: "Except the admin and promoters no one should be able to see landing prices or cash components.
+Have to be cautious with exposure to Audits."
+
+- Three special access keys are **guarded** (`permissions.GUARDED_SPECIAL`): `view_cost` (landing prices and margins),
+  `view_cash` (cash amounts) and `split_payments` (set a sales order's bank / cash split).
+- They come only from an administrator account or a **permission set** given to the person by name. A Role's tick, the
+  Accountant account type and the person's old "Can see landing price" tick no longer grant them.
+- A permission set "Landing prices and cash" with all three is made once per company at start-up; nobody is given it.
+  An administrator adds it to each promoter on Users & access.
+- `view_cash`: every route with the `mask_other` privacy flag keeps cash figures masked for anyone without it, whatever
+  the request asks (`server.cash_masked`); the privacy PIN is refused for them. The payment split card shows nothing
+  without it (`payment_split.without_cash`).
+- Roles & Permissions → People & access → **Landing prices and cash** lists who sees them and what still says so but no
+  longer counts (`GET /admin/access/guarded`).
+- **Catalogue work** (`manage_catalogue`, the owner's choice Dec 16 2026): product pictures, product documents (datasheets),
+  product details (attributes) and editing a virtual item's own fields, without landing prices. The vendor's price,
+  code and markup stay hidden and cannot be changed through it. Anyone whose landing-price access stopped counting
+  (a Role's tick, the old personal tick, the Accountant account type) keeps catalogue work. Importing vendor
+  catalogues, vendor brochures, re-pricing, D&W vendor rates, price lists and project costing stay with landing prices.
+- Not covered yet: single cash receipts on a sales order's payment list (mode Cash / Other) still show to whoever can open
+  the order.
+
+Salesforce: field-level security on cost fields, granted by permission set only. Dynamics 365: column (field) security
+profiles given to named users or teams. Both keep the list of who sees a sensitive field short and named.

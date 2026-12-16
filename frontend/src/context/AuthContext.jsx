@@ -171,6 +171,8 @@ export function AuthProvider({ children }) {
   };
 
   const canSeeCost = !!user && hasSpecial("view_cost");
+  // Catalogue work (pictures, documents, product details): landing-price holders, or "Catalogue work" without prices.
+  const canDoCatalogue = canSeeCost || (!!user && hasSpecial("manage_catalogue"));
 
   // The divisions this person's Role works in, or null for every division (also when the person works in every
   // division, `all_divisions`): the same rule as the server's
@@ -184,7 +186,7 @@ export function AuthProvider({ children }) {
 
   return (
     <AuthContext.Provider value={{ user, loading, tenant, roles, refreshTenant: loadTenant, refreshRoles: loadRoles, login, loginWithGoogle, setPassword, hasPendingSecret, signOutOtherDevices, session, logout, canAccess, canOpen, screenHidden, canDo,
-      canCompanyWide, canSeeCost, hasSpecial, rolesReady, allowedDivisions }}>
+      canCompanyWide, canSeeCost, canDoCatalogue, hasSpecial, rolesReady, allowedDivisions }}>
       {children}
     </AuthContext.Provider>
   );

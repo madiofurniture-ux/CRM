@@ -57,7 +57,7 @@ def _user(uid, username, role="user", tenant=TENANT, **extra):
 
 WHO = {"boss": ("adm", "admin"), "legacy": ("leg", "user"), "viewer": ("vw", "user"), "supervisor": ("sup", "user"),
        "seller": ("sel", "user"), "quoter": ("quo", "user"), "leadonly": ("lo", "user"), "outsider": ("out", "admin"),
-       "finance": ("fin", "user"), "fm": ("fm", "user"), "acct": ("acc", "accountant"),
+       "finance": ("fin", "user"), "fm": ("fm", "user"), "acct": ("acc", "accountant"), "oldtick": ("otk", "user"),
        "rep1": ("rep1", "user"), "rep2": ("rep2", "user"), "rep3": ("rep3", "user"), "mgr": ("mgr", "user")}
 
 
@@ -72,7 +72,8 @@ async def _seed(db):
         _user("lo", "leadonly", role_id="r-lead"),
         _user("out", "outsider", "admin", tenant=OTHER, pages=None),
         _user("fin", "finance", role_id="r-fin"),                                 # the Cashbook: sees project money
-        _user("fm", "fm", role_id="r-fm", can_view_cost=True),                    # "Can see landing price"
+        _user("fm", "fm", role_id="r-fm", permission_set_ids=["p-guard"]),        # the "Landing prices and cash" set
+        _user("otk", "oldtick", role_id="r-fm", can_view_cost=True),            # the old personal tick: no money now
         _user("acc", "acct", "accountant", role_id="r-view"),
         _user("rep1", "rep1", role_id="r-own", team_id="t1", name="Rep One"),
         _user("rep2", "rep2", role_id="r-own", team_id="t1", name="Rep Two"),
@@ -84,6 +85,8 @@ async def _seed(db):
         {"id": "r-sup", "tenant_id": TENANT, "name": "Supervisor", "permissions": [grant("projects", "view", "create", "edit")]},
         {"id": "r-fin", "tenant_id": TENANT, "name": "Finance", "permissions": [grant("projects", "view"), grant("cashbook", "view")]},
         {"id": "r-fm", "tenant_id": TENANT, "name": "Cost-authorised", "permissions": [grant("projects", "view", "create", "edit")]},
+        {"id": "p-guard", "tenant_id": TENANT, "name": "Landing prices and cash", "kind": "permission_set", "permissions": [],
+         "special": ["split_payments", "view_cash", "view_cost"]},
         {"id": "r-own", "tenant_id": TENANT, "name": "Own projects", "permissions": [grant("projects", "view", "edit", scope="own")]},
         {"id": "r-team", "tenant_id": TENANT, "name": "Team projects", "permissions": [grant("projects", "view", "edit", scope="team")]},
         {"id": "r-sel", "tenant_id": TENANT, "name": "Seller", "permissions": [grant("projects", "view"), grant("sales", "view")]},
@@ -134,7 +137,7 @@ def _stored_costing(db, pid="p1"):
 # --- costing ----------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("who,can_read,can_edit", [
-    ("boss", True, True), ("fm", True, True), ("legacy", False, False),
+    ("boss", True, True), ("fm", True, True), ("oldtick", True, False), ("legacy", False, False),
     ("supervisor", True, False),        # may edit projects, but costing is for cost-authorised staff
     ("finance", True, False), ("viewer", True, False), ("seller", True, False), ("quoter", True, False),
     ("leadonly", False, False),
@@ -210,8 +213,8 @@ def test_the_summary_needs_the_projects_grant_at_all(world):
 
 # --- F22: project money is for people authorised to see it -------------------------------------------
 
-AUTHORISED = ("boss", "finance", "fm", "acct")                  # admin, Cashbook Role, "Can see landing price", accountant
-RESTRICTED = ("viewer", "supervisor", "seller", "quoter")
+AUTHORISED = ("boss", "finance", "fm", "acct")                  # admin, Cashbook Role, landing-price set, accountant
+RESTRICTED = ("viewer", "supervisor", "seller", "quoter", "oldtick")
 FINANCIAL = ("costing", "incentive_total", "budgeted_petty_cash")
 
 

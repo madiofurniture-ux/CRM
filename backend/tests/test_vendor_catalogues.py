@@ -27,7 +27,7 @@ from vendor_pdf_fixture import PRODUCTS, VENDOR, build_pdf  # noqa: E402
 
 ADMIN = {"id": "u1", "tenant_id": "acme", "name": "Admin", "role": "admin", "username": "admin"}
 STAFF = {"id": "u2", "tenant_id": "acme", "name": "Floor Staff", "role": "user", "role_id": ""}
-MANAGER = {**STAFF, "id": "u3", "name": "Furniture Manager", "can_view_cost": True}
+MANAGER = {**STAFF, "id": "u3", "name": "Furniture Manager", "can_view_cost": True, "special_access": ["view_cost"]}  # holds the "Landing prices and cash" set (the old tick alone no longer shows them)
 OTHER = {"id": "u9", "tenant_id": "globex", "name": "Globex", "role": "admin", "username": "g"}
 TRACES = ("acme", "98480", "gstin", "banjara", "artisans", "acmeliving")
 

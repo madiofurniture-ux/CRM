@@ -68,14 +68,33 @@ SPECIAL_ACCESS = {
     # How a sales order's full value is to be paid, by bank and in cash (PUT /sales/{id}/payment-split,
     # docs/PAYMENT_SPLIT.md). The owner asked for this to be his and the accountant's alone.
     "split_payments": "Set a sales order's bank / cash payment split",
+    # Cash amounts: the cash part of a payment split, and every figure the privacy toggle masks (cashbook, Finance ->
+    # Payments' Other part, vendor and manufacturer cash payments, P&L settlement spend). Without it the server always
+    # masks them, whatever the request asks (owner, Dec 16 2026: audits).
+    "view_cash": "See cash amounts (cash parts of payments, cashbook, privacy-masked figures)",
+    "manage_catalogue": "Catalogue work: product pictures, documents and details (landing prices stay hidden)",
 }
+
+# Landing prices and cash (owner, Dec 16 2026): "Except the admin and promoters no one should be able to see landing
+# prices or cash components. Have to be cautious with exposure to Audits." These come only from an administrator
+# account or a PERMISSION SET given to the person by name, never from an account type, the person's old "Can see
+# landing price" tick, or a Role (a Role is shared by everyone in it). So the people who hold them are a short list an
+# administrator can read off Users & access. Salesforce: field-level security granted by permission set only;
+# Dynamics: a field security profile given to named users.
+GUARDED_SPECIAL = frozenset({"view_cost", "view_cash", "split_payments"})
+# Catalogue work (pictures, documents, product details, the virtual catalogue's own fields) used to sit behind landing
+# prices. It has its own key so staff keep doing it without seeing them (owner's choice, Dec 16 2026). Anyone whose
+# landing-price access stopped counting (a Role tick, the old personal tick, the accountant) keeps catalogue work.
+CATALOGUE_FROM_COST = "manage_catalogue"
 # The account types that carry special access of their own, unchanged from before (never configurable away, so the
 # accounts login keeps exactly what it had). Everything else comes from a Role or a permission set.
 ACCOUNT_TYPE_SPECIAL = {
     # What the accounts login had before convert_quotes existed; new special access is never added here by itself.
     # split_payments added Dec 2026 at the owner's request: the payment split is the owner's and the accountant's.
-    "accountant": frozenset({"view_cost", "view_supplier_names", "view_project_money", "run_payroll", "manage_attendance",
-                             "split_payments"}),
+    # Dec 16 2026: view_cost and split_payments came off (GUARDED_SPECIAL); an administrator can give them back to the
+    # accountant through a permission set.
+    "accountant": frozenset({"view_supplier_names", "view_project_money", "run_payroll", "manage_attendance",
+                             "manage_catalogue"}),
 }
 
 
@@ -181,17 +200,24 @@ def scope_for(user: dict, roles: list[dict], module: str) -> str:
 
 def special_access(user: dict, roles: Optional[list[dict]] = None) -> frozenset:
     """The special access this person holds: everything for an administrator; what their account type carries
-    ("accountant"); "Can see landing price" ticked on the person; and what their Role and permission sets tick.
+    ("accountant"); and what their Role and permission sets tick. Landing prices and cash (GUARDED_SPECIAL) only
+    from a permission set.
     `roles` None = only what the account itself says (no Role lookup)."""
     if user.get("active") is False:
         return frozenset()
     if user.get("role") == "admin":
         return frozenset(SPECIAL_ACCESS)
-    out = set(ACCOUNT_TYPE_SPECIAL.get(user.get("role") or "", ()))
+    out = set(ACCOUNT_TYPE_SPECIAL.get(user.get("role") or "", ())) - GUARDED_SPECIAL
+    # The person's own "Can see landing price" tick no longer shows landing prices (GUARDED_SPECIAL); it keeps the
+    # catalogue work it used to open.
     if user.get("can_view_cost"):
-        out.add("view_cost")
+        out.add(CATALOGUE_FROM_COST)
     for grant in grants_for(user, roles or []):
-        out.update(k for k in (grant.get("special") or []) if k in SPECIAL_ACCESS)
+        guarded_ok = kind_of(grant) == SET_KIND
+        ticks = grant.get("special") or []
+        out.update(k for k in ticks if k in SPECIAL_ACCESS and (guarded_ok or k not in GUARDED_SPECIAL))
+        if "view_cost" in ticks and not guarded_ok:      # a Role's landing-price tick: catalogue work stays
+            out.add(CATALOGUE_FROM_COST)
     return frozenset(out)
 
 
@@ -256,3 +282,36 @@ def is_last_active_admin(user_id: str, users: list[dict]) -> bool:
     demoting/deactivating/deleting them would leave the entity unmanageable."""
     admins = [u for u in users if u.get("role") == "admin" and u.get("active", True)]
     return len(admins) == 1 and admins[0].get("id") == user_id
+
+
+def guarded_report(users: list[dict], roles: list[dict]) -> dict:
+    """Who sees landing prices and cash (GUARDED_SPECIAL), and what no longer gives them, for People & access.
+    `holders`: every active person who holds at least one, with the keys and where each comes from ("Administrator
+    account" or the permission set's name). `stale`: Roles that still tick one (a Role no longer grants them), people
+    whose old "Can see landing price" tick is on, and accountant accounts (the account type no longer carries them)."""
+    holders, ticks, accountants = [], [], []
+    for u in users:
+        if u.get("active") is False:
+            continue
+        name = u.get("name") or u.get("username") or ""
+        if u.get("can_view_cost") and u.get("role") != "admin":
+            ticks.append(name)
+        if u.get("role") == "accountant":
+            accountants.append(name)
+        if u.get("role") == "admin":
+            holders.append({"id": u.get("id"), "name": name, "keys": sorted(GUARDED_SPECIAL),
+                            "via": ["Administrator account"]})
+            continue
+        keys, via = set(), []
+        for s in permission_sets_for(u, roles):
+            got = GUARDED_SPECIAL.intersection(s.get("special") or [])
+            if got:
+                keys |= got
+                via.append(s.get("name") or "")
+        if keys:
+            holders.append({"id": u.get("id"), "name": name, "keys": sorted(keys), "via": via})
+    stale_roles = sorted(r.get("name") or "" for r in roles
+                         if kind_of(r) == ROLE_KIND and GUARDED_SPECIAL.intersection(r.get("special") or []))
+    return {"keys": {k: SPECIAL_ACCESS[k] for k in sorted(GUARDED_SPECIAL)},
+            "holders": sorted(holders, key=lambda h: (h["via"] != ["Administrator account"], h["name"].lower())),
+            "stale": {"roles": stale_roles, "ticks": sorted(ticks), "accountants": sorted(accountants)}}

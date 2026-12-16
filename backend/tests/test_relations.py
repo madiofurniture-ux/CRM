@@ -434,8 +434,8 @@ def test_quantity_price_breaks_and_landing_price_permission():
         assert line["rate"] == 8500                        # typed by hand: stays
         rep = {"id": "u7", "tenant_id": "acme", "name": "Rep", "role": "admin", "username": "rep7"}
         manager = {"id": "u8", "tenant_id": "acme", "name": "Furniture Manager", "role": "user", "role_id": "",
-                   "username": "fm", "can_view_cost": True}
-        floor = {**manager, "id": "u9", "username": "fl", "can_view_cost": False}
+                   "username": "fm", "special_access": ["view_cost"]}      # holds the "Landing prices and cash" set
+        floor = {**manager, "id": "u9", "username": "fl", "special_access": [], "can_view_cost": True}   # the old tick alone
         assert (await lookup(q="Sofa", user=manager))[0]["cost"] == 6000
         assert "cost" not in (await lookup(q="Sofa", user=floor))[0]
         assert (await lookup(q="Sofa", user=floor))[0]["price_tiers"] == [{"min_qty": 10.0, "price": 10620.0}]
@@ -463,7 +463,9 @@ def test_new_user_keeps_team_role_and_access_flags():
                                                 team_id="t1", role_id="r1", can_view_cost=True), user=ADMIN)
         stored = await server.db.users.find_one({"id": u["id"]})
         assert (stored["team_id"], stored["role_id"], stored["can_view_cost"], stored["shared_login"]) == ("t1", "r1", True, False)
-        assert server._can_see_cost_prices(stored)
+        # The old personal tick is kept on the account but no longer shows landing prices (Dec 16 2026, audits);
+        # it keeps the catalogue work it used to open.
+        assert not server._can_see_cost_prices(stored) and server._can_do_catalogue_work(stored)
     run(go())
 
 

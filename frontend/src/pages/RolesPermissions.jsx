@@ -9,7 +9,7 @@ import SalesAccessDialog from "@/components/SalesAccessDialog";
 import AccessPanel from "@/components/AccessPanel";
 import AccessTabs from "@/components/AccessTabs";
 import ScreenTicks from "@/components/ScreenTicks";
-import { MODULES, MODULE_GROUPS, MODULE_LABELS, ACTIONS, SCOPES, SCOPE_LABELS, SPECIAL_ACCESS, isPermissionSet } from "@/lib/access";
+import { MODULES, MODULE_GROUPS, MODULE_LABELS, ACTIONS, SCOPES, SCOPE_LABELS, SPECIAL_ACCESS, GUARDED_SPECIAL, isPermissionSet } from "@/lib/access";
 
 function emptyPerm(module) {
   return { module, view: false, create: false, edit: false, delete: false, approve: false, export: false, scope: "own" };
@@ -215,17 +215,23 @@ export default function RolesPermissions() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {SPECIAL_ACCESS.map((sa) => {
                   const on = special.includes(sa.id);
+                  // Landing prices and cash count only on a permission set (permissions.py GUARDED_SPECIAL). A Role
+                  // can only take one off, never put one on.
+                  const setOnly = !isSet && GUARDED_SPECIAL.includes(sa.id);
+                  const locked = setOnly && !on;
                   return (
-                    <label key={sa.id} className={`flex items-start gap-2 px-3 py-2 rounded-lg border text-sm cursor-pointer ${on ? "border-[var(--brand)] bg-[var(--brand-soft)]" : "border-[var(--border)] bg-white"}`}>
-                      <input type="checkbox" checked={on} className="accent-[var(--brand)] mt-0.5" data-testid={`special-${sa.id}`}
+                    <label key={sa.id} className={`flex items-start gap-2 px-3 py-2 rounded-lg border text-sm ${locked ? "opacity-60 cursor-not-allowed" : "cursor-pointer"} ${on ? "border-[var(--brand)] bg-[var(--brand-soft)]" : "border-[var(--border)] bg-white"}`}>
+                      <input type="checkbox" checked={on} disabled={locked} className="accent-[var(--brand)] mt-0.5" data-testid={`special-${sa.id}`}
                              onChange={() => setSpecial((p) => (on ? p.filter((x) => x !== sa.id) : [...p, sa.id]))} />
-                      <span>{sa.label}<span className="block text-xs text-[var(--ink-3)]">{sa.hint}</span></span>
+                      <span>{sa.label}<span className="block text-xs text-[var(--ink-3)]">
+                        {setOnly ? (on ? "Ticked on this Role, but it no longer counts here. Untick it, and give a permission set instead." : "Only on a permission set given to the person by name.") : sa.hint}
+                      </span></span>
                     </label>
                   );
                 })}
               </div>
               <p className="text-xs text-[var(--ink-3)] mt-1.5">
-                Fields and jobs a module tick can't express. Administrators and the Accountant account type always have all of these.
+                Fields and jobs a module tick can't express. Administrators always have all of these. Landing prices, cash amounts and the payment split come only from a permission set, so the people who see them are a short named list.
               </p>
             </div>
             <div className="overflow-x-auto">
