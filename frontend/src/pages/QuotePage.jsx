@@ -22,6 +22,8 @@ import { canOpenOrder } from "@/lib/openOrder";
 import { useTenantConfig } from "@/context/TenantConfigContext";
 import ContactRolesCard from "@/components/record/ContactRolesCard";
 import GstDetailsCard from "@/components/record/GstDetailsCard";
+import ReferralShareCard from "@/components/record/ReferralShareCard";
+import FinishSelectionsCard from "@/components/finishes/FinishSelectionsCard";
 import { quoteGstLabel } from "@/lib/gst";
 import ChangeOwnerDialog from "@/components/quotes/ChangeOwnerDialog";
 import api, { formatApiError } from "@/lib/api";
@@ -374,6 +376,10 @@ export default function QuotePage() {
       )}
       <GstDetailsCard entity="quote" record={q} taxTotal={totals.tax_total} canEdit={canEdit} lockedTo={sale} onSaved={load} testid="quote-side-gst" />
       <ContactRolesCard entity="quote" id={q.id} testid="quote-side-contacts" />
+      {/map|plaster/i.test(q.division || "") && !sale && (
+        <FinishSelectionsCard quoteId={q.id} canApply={canEdit} onApplied={load} testid="quote-side-finishes" />
+      )}
+      <ReferralShareCard entity="quote" id={q.id} refreshKey={`${totals.grand_total}-${q.architect_id || ""}`} testid="quote-side-referral" />
       {data?.reference_link && (
         <RelatedCard title={data.reference_link.type === "architect" ? "Architect" : "Referred by"} icon={DraftingCompass} testid="quote-side-reference">
           <div className="px-1 py-1.5">

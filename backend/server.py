@@ -118,6 +118,7 @@ import bulk_actions as bulk
 import credit_notes
 import eway_bill
 import payment_split as psplit
+import referral_share as rshare
 import customer_statement as cstmt
 import payables
 import annual_report
@@ -20429,17 +20430,38 @@ async def _check_finishes_for_order(quote: dict, user: dict) -> None:
             "finish: " + "; ".join(problems[:10])))
 
 
-async def _finish_or_404(sel_id: str, user: dict) -> dict:
+async def _finish_or_404(sel_id: str, user: dict, action: str = "") -> dict:
+    """A finish chosen on a project rides the projects grant. One chosen while quoting, before there is a project
+    (a walk-in's Madio Architectural Plasters quotation), rides the quotation's grant instead."""
     sel = await db.finish_selections.find_one(tenancy.scope({"id": sel_id}, "finish_selections", user), {"_id": 0})
     if not sel:
         raise HTTPException(status_code=404, detail="Finish selection not found")
-    await _project_or_404(sel.get("project_id", ""), user)
+    if sel.get("project_id"):
+        if action:
+            await _require_permission("projects", action, user)
+        await _project_or_404(sel.get("project_id", ""), user)
+    else:
+        if action:
+            await _require_permission("quotes", "edit" if action in ("edit", "create") else action, user)
+        await _quote_or_404(sel.get("quote_id", ""), user)
     return sel
 
 
 @api.get("/finish-selections")
 async def list_finish_selections(project_id: str = "", quote_id: str = "", status: str = "",
                                  user: dict = Depends(get_current_user)):
+    if quote_id and not project_id:
+        # A quotation's finishes: its own, and its project's if it has one. Rides the quotation's grant.
+        await _require_permission("quotes", "view", user)
+        quote = await _quote_or_404(quote_id, user)
+        ors: list = [{"quote_id": quote_id}]
+        if quote.get("project_id"):
+            ors.append({"project_id": quote["project_id"]})
+        q2: dict = {"$or": ors}
+        if status:
+            q2["status"] = status
+        return await db.finish_selections.find(tenancy.scope(q2, "finish_selections", user), {"_id": 0}) \
+            .sort("created_at", 1).to_list(2000)
     await _require_permission("projects", "view", user)
     q: dict = {k: v for k, v in (("project_id", project_id), ("quote_id", quote_id), ("status", status)) if v}
     visible = await _visible_project_ids(user)
@@ -20451,8 +20473,10 @@ async def list_finish_selections(project_id: str = "", quote_id: str = "", statu
 
 @api.post("/finish-selections")
 async def create_finish_selection(body: dict, user: dict = Depends(get_current_user)):
-    await _require_permission("projects", "create", user)
     body = body or {}
+    if not body.get("project_id") and body.get("quote_id"):
+        return await _create_quote_finish(body, user)
+    await _require_permission("projects", "create", user)
     project = await _project_or_404(str(body.get("project_id") or ""), user)
     if not fin.is_map(project.get("division")):
         raise HTTPException(status_code=400, detail="Finish selections are for Madio Architectural Plasters projects")
@@ -20482,10 +20506,59 @@ async def create_finish_selection(body: dict, user: dict = Depends(get_current_u
     return doc
 
 
+async def _create_quote_finish(body: dict, user: dict) -> dict:
+    """A finish proposed while quoting a Madio Architectural Plasters job that has no project yet (a walk-in). Convert
+    to Sale moves it onto the order's project."""
+    await _require_permission("quotes", "edit", user)
+    quote = await _quote_or_404(str(body.get("quote_id") or ""), user)
+    if not fin.is_map(quote.get("division")):
+        raise HTTPException(status_code=400, detail="Finish selections are for Madio Architectural Plasters quotations")
+    sample_id = str(body.get("sample_id") or "")
+    if sample_id and not await db.samples.find_one(tenancy.scope({"id": sample_id}, "samples", user), {"_id": 1}):
+        raise HTTPException(status_code=400, detail="That sample isn't in the Sample Library")
+    try:
+        fields = fin.clean(body)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    now = now_iso()
+    doc = {"id": new_id(), "created_at": now, "updated_at": now, "created_by_id": user.get("id", ""),
+           "project_id": quote.get("project_id", "") or "", "quote_id": quote["id"], "sample_id": sample_id,
+           "customer_id": quote.get("customer_id", ""), "division": ops.normalize_division(quote.get("division")),
+           "shade": "", "code": "", "texture": "", "sheen": "", "area_name": "", "area_sqft": 0.0, "notes": "",
+           **fields, "status": fin.PROPOSED, "approved_by_customer": "", "approved_at": "", "approved_by_id": "",
+           "approval_photo": "", "rejected_reason": ""}
+    tenancy.stamp(doc, "finish_selections", user)
+    await db.finish_selections.insert_one(dict(doc))
+    doc.pop("_id", None)
+    return doc
+
+
+@api.post("/quotes/{quote_id}/finishes/apply")
+async def apply_finish_to_quote_lines(quote_id: str, body: dict, user: dict = Depends(get_current_user)):
+    """{finish_selection_id, all?}: put this finish on the quotation's current lines that have none (all: every line),
+    so the customer's approved finish covers the order. Only a finish of this quotation or its project."""
+    await _require_permission("quotes", "edit", user)
+    quote = await _quote_or_404(quote_id, user)
+    if await db.sales.find_one(tenancy.scope({"quote_id": quote_id}, "sales", user), {"_id": 1}):
+        raise HTTPException(status_code=409, detail="This quotation is already an order")
+    fid = str((body or {}).get("finish_selection_id") or "")
+    ors: list = [{"quote_id": quote_id}] + ([{"project_id": quote["project_id"]}] if quote.get("project_id") else [])
+    sel = await db.finish_selections.find_one(tenancy.scope({"id": fid, "$or": ors}, "finish_selections", user),
+                                              {"_id": 0})
+    if not sel:
+        raise HTTPException(status_code=404, detail="That finish isn't on this quotation or its project")
+    version = int(quote.get("version") or 1)
+    lines = [l for l in await _quote_lines(quote_id, user) if int(l.get("version") or 1) == version]
+    ids = [l["id"] for l in lines if (body or {}).get("all") or not l.get("finish_selection_id")]
+    if ids:
+        await db.quote_lines.update_many(tenancy.scope({"id": {"$in": ids}}, "quote_lines", user),
+                                         {"$set": {"finish_selection_id": fid, "updated_at": now_iso()}})
+    return {"updated": len(ids), "lines": len(lines)}
+
+
 @api.put("/finish-selections/{sel_id}")
 async def update_finish_selection(sel_id: str, body: dict, user: dict = Depends(get_current_user)):
-    await _require_permission("projects", "edit", user)
-    sel = await _finish_or_404(sel_id, user)
+    sel = await _finish_or_404(sel_id, user, "edit")
     try:
         patch = fin.clean(body or {}, sel)
     except ValueError as e:
@@ -20500,8 +20573,7 @@ async def update_finish_selection(sel_id: str, body: dict, user: dict = Depends(
 @api.post("/finish-selections/{sel_id}/approve")
 async def approve_finish_selection(sel_id: str, body: dict, user: dict = Depends(get_current_user)):
     """The customer approved this finish: their name, and a photo of the signed board (a document id) if there is one."""
-    await _require_permission("projects", "edit", user)
-    sel = await _finish_or_404(sel_id, user)
+    sel = await _finish_or_404(sel_id, user, "edit")
     who = str((body or {}).get("approved_by_customer") or "").strip()[:120]
     if not who:
         raise HTTPException(status_code=400, detail="Who approved it? Give the customer's name")
@@ -20509,15 +20581,14 @@ async def approve_finish_selection(sel_id: str, body: dict, user: dict = Depends
              "approved_by_id": user.get("id", ""), "rejected_reason": "",
              "approval_photo": str((body or {}).get("approval_photo") or "")[:300], "updated_at": now_iso()}
     await db.finish_selections.update_one(tenancy.scope({"id": sel_id}, "finish_selections", user), {"$set": patch})
-    await record_activity("project", sel.get("project_id", ""), "update", user,
-                          note=f"Finish {sel.get('shade') or sel.get('code')} approved by {who}")
+    await record_activity("project" if sel.get("project_id") else "quote", sel.get("project_id") or sel.get("quote_id", ""),
+                          "update", user, note=f"Finish {sel.get('shade') or sel.get('code')} approved by {who}")
     return {**sel, **patch}
 
 
 @api.post("/finish-selections/{sel_id}/reject")
 async def reject_finish_selection(sel_id: str, body: Optional[dict] = None, user: dict = Depends(get_current_user)):
-    await _require_permission("projects", "edit", user)
-    sel = await _finish_or_404(sel_id, user)
+    sel = await _finish_or_404(sel_id, user, "edit")
     patch = {"status": fin.REJECTED, "approved_by_customer": "", "approved_at": "", "approved_by_id": "",
              "rejected_reason": str((body or {}).get("reason") or "").strip()[:300], "updated_at": now_iso()}
     await db.finish_selections.update_one(tenancy.scope({"id": sel_id}, "finish_selections", user), {"$set": patch})
@@ -20530,8 +20601,7 @@ FINISH_CHILDREN = (("quote_lines", "finish_selection_id", "quotation lines"),
 
 @api.delete("/finish-selections/{sel_id}")
 async def delete_finish_selection(sel_id: str, user: dict = Depends(get_current_user)):
-    await _require_permission("projects", "delete", user)
-    sel = await _finish_or_404(sel_id, user)
+    sel = await _finish_or_404(sel_id, user, "delete")
     found = await _child_blockers(sel_id, FINISH_CHILDREN, user)
     if found:
         raise HTTPException(status_code=409, detail=f"This finish is on {', '.join(found)}, so it can't be deleted.")
@@ -26213,6 +26283,24 @@ async def _provision_project_wallet_and_incentives(project: dict, quote: dict, u
 
     incentive_total = sum(p.get("commission_amount", 0) for p in existing_payouts)
     new_payouts = []
+    # A referral share agreed on the quotation (PUT /quotes/{id}/referral, docs/REFERRAL_SHARE.md) is the architect's
+    # payout, at that rate on the order's value before GST; 0% means none. Without one, the rule / default rate as before.
+    share = await _referral_share_doc(user, quote_id=quote.get("id", "")) if quote.get("id") else None
+    if share and share.get("pct") is not None and "architect" not in have_types:
+        have_types.add("architect")
+        sale = await db.sales.find_one(tenancy.scope({"quote_id": quote["id"]}, "sales", user), {"_id": 0})
+        share_architect = await _architect_card(share.get("architect_id") or architect_id, user)
+        if sale and share.get("pct") and share_architect:
+            if not sale.get("project_id"):
+                sale["project_id"] = project["id"]
+            payout = await _apply_referral_payout(sale, share["pct"], share_architect, user)
+            if payout:
+                incentive_total += payout.get("commission_amount", 0)
+                await db.projects.update_one(owned, {"$set": {"incentive_total": round(incentive_total, 2)}})
+                project["incentive_total"] = round(incentive_total, 2)
+        if sale:
+            await db.referral_shares.update_one(tenancy.scope({"id": share["id"]}, "referral_shares", user),
+                                                {"$set": {"sale_id": sale["id"]}})
     if architect_id and "architect" not in have_types:
         architect = await db.architects.find_one(tenancy.scope({"id": architect_id}, "architects", user), {"_id": 0})
         architect_name = architect.get("name", "") if architect else ""
@@ -26222,9 +26310,10 @@ async def _provision_project_wallet_and_incentives(project: dict, quote: dict, u
             flat = rule.get("flat_amount", 0) if rule else 0
             new_payouts.append({
                 "id": new_id(), "created_at": now_iso(), "period": period, "payee": architect_name,
-                "payee_type": "architect", "division": division, "base_amount": value,
+                "payee_type": "architect", "payee_id": architect_id, "division": division, "base_amount": value,
                 "rate_pct": pct, "flat_amount": flat, "commission_amount": round(value * pct / 100 + flat, 2),
                 "status": "Earned", "project_id": project["id"], "quote_id": quote.get("id", ""),
+                "sale_id": project.get("sale_id", ""),
             })
 
     for p in new_payouts:
@@ -26423,6 +26512,10 @@ async def _create_sales_order_and_project(quote: dict, user: dict) -> tuple[dict
     tenancy.stamp(project, "projects", user)
     await db.projects.insert_one(dict(project))
     project.pop("_id", None)
+    # Finishes the customer approved while quoting (no project yet) now belong to the order's project.
+    await db.finish_selections.update_many(
+        tenancy.scope({"quote_id": quote_id, "project_id": {"$in": [None, ""]}}, "finish_selections", user),
+        {"$set": {"project_id": project["id"], "updated_at": now_iso()}})
     await _link_sale_project(sale, quote_id, project["id"], user)
     await run_stage_automation("projects", None, project, user, created=True)
     project = await _ensure_project_artifacts(project, user)
@@ -27424,6 +27517,279 @@ async def clear_payment_split(sale_id: str, user: dict = Depends(get_current_use
     await _audit("payment_split_cleared", user, sale.get("sale_no", sale_id))
     sale.pop("payment_split", None)
     return await _split_view(sale, user)
+
+
+# ------- REFERRAL SHARE: the part of a sale paid to the architect / interior designer who referred the customer
+# (referral_share.py, docs/REFERRAL_SHARE.md). Kept in `referral_shares` (one per quotation, then its order), never on
+# the quotation or order, and read or set only here: seeing it needs the Incentives (commissions) view grant, setting
+# it the Incentives edit or approve grant (Salesforce / Dynamics: a field-secured referral fee on the opportunity). The
+# payout is the architect's commission_payouts row for the deal (Earned → Approved → Paid on the Incentives screens). ----
+class ReferralShareIn(BaseModel):
+    pct: Optional[float] = None
+    architect_id: Optional[str] = None
+
+
+async def _referral_roles(user: dict, edit: bool = False) -> list:
+    roles = await _roles_for(user)
+    if not perm.can(user, roles, "commissions", "view"):
+        raise HTTPException(status_code=403, detail="The referral share needs the Incentives access. Ask an admin.")
+    if edit and not any(perm.can(user, roles, "commissions", a) for a in ("edit", "approve", "create")):
+        raise HTTPException(status_code=403, detail="Setting a referral share needs the Incentives edit access.")
+    return roles
+
+
+async def _referral_share_doc(user: dict, quote_id: str = "", sale_id: str = "") -> Optional[dict]:
+    clauses = ([{"sale_id": sale_id}] if sale_id else []) + ([{"quote_id": quote_id}] if quote_id else [])
+    if not clauses:
+        return None
+    return await db.referral_shares.find_one(tenancy.scope({"$or": clauses}, "referral_shares", user), {"_id": 0},
+                                             sort=[("set_at", -1)])
+
+
+async def _sale_referral_payout(sale: dict, user: dict) -> Optional[dict]:
+    """The architect's payout for this order: made for it (sale_id). An older deal-won row carries only the project, so
+    it counts only when it names no sale and the project is this order's own (a project shared with an additional
+    order keeps its first order's payout)."""
+    clauses: list = [{"sale_id": sale["id"]}]
+    if sale.get("project_id"):
+        project = await db.projects.find_one(tenancy.scope({"id": sale["project_id"]}, "projects", user),
+                                             {"_id": 0, "sale_id": 1})
+        if (project or {}).get("sale_id") == sale["id"]:
+            clauses.append({"project_id": sale["project_id"], "sale_id": {"$in": [None, ""]}})
+    return await db.commission_payouts.find_one(tenancy.scope(
+        {"payee_type": "architect", "$or": clauses}, "commission_payouts", user), {"_id": 0}, sort=[("created_at", -1)])
+
+
+async def _architect_card(architect_id: str, user: dict) -> Optional[dict]:
+    if not architect_id:
+        return None
+    return await db.architects.find_one(tenancy.scope({"id": architect_id}, "architects", user),
+                                        {"_id": 0, "id": 1, "name": 1, "type": 1, "firm": 1, "phone": 1})
+
+
+async def _project_incentive_total(project_id: str, user: dict) -> None:
+    if not project_id:
+        return
+    rows = await db.commission_payouts.find(tenancy.scope({"project_id": project_id}, "commission_payouts", user),
+                                            {"_id": 0, "commission_amount": 1}).to_list(100)
+    await db.projects.update_one(tenancy.scope({"id": project_id}, "projects", user),
+                                 {"$set": {"incentive_total": round(sum(lc.money(r.get("commission_amount")) for r in rows), 2)}})
+
+
+async def _apply_referral_payout(sale: dict, pct, architect: Optional[dict], user: dict) -> Optional[dict]:
+    """Make the order's architect payout match its referral share: made, re-priced or taken off while it is only Earned.
+    An approved or paid payout is a decision already taken and is never moved (409 when the change would move it)."""
+    payout = await _sale_referral_payout(sale, user)
+    share = rshare.amount(pct, sale.get("value"), sale.get("tax_total")) if pct else 0.0
+    if rshare.locked(payout):
+        same_person = not architect or payout.get("payee_id") in ("", None, architect.get("id")) \
+            and str(payout.get("payee") or "").strip().lower() == str(architect.get("name") or "").strip().lower()
+        if abs(lc.money(payout.get("commission_amount")) - share) >= 1 or not same_person:
+            raise HTTPException(status_code=409, detail=(
+                f"The referral payout on this order is already {payout.get('status', '').lower()} "
+                f"({psplit.inr(payout.get('commission_amount'))}), "
+                "so it can't be changed here. Settle the difference on the Incentives page."))
+        return payout
+    if not pct or not architect:
+        if payout:
+            await _to_recycle_bin("commission_payouts", payout, user)
+            await db.commission_payouts.delete_one(tenancy.scope({"id": payout["id"]}, "commission_payouts", user))
+            await _project_incentive_total(payout.get("project_id") or sale.get("project_id", ""), user)
+        return None
+    fields = {
+        "payee": architect.get("name", ""), "payee_id": architect["id"], "payee_type": "architect",
+        "division": sale.get("division", ""), "base_amount": rshare.base_of(sale.get("value"), sale.get("tax_total")),
+        "base_kind": rshare.BASE_BEFORE_GST, "rate_pct": lc.money(pct), "flat_amount": 0, "commission_amount": share,
+        "sale_id": sale["id"], "project_id": sale.get("project_id") or (payout or {}).get("project_id", ""),
+        "quote_id": sale.get("quote_id", ""), "referral": True, "updated_at": now_iso(),
+    }
+    if payout:
+        await db.commission_payouts.update_one(tenancy.scope({"id": payout["id"]}, "commission_payouts", user),
+                                               {"$set": fields})
+        payout = {**payout, **fields}
+    else:
+        payout = {"id": new_id(), "created_at": now_iso(), "period": now_iso()[:7], "status": "Earned", **fields}
+        tenancy.stamp(payout, "commission_payouts", user)
+        await db.commission_payouts.insert_one(dict(payout))
+        payout.pop("_id", None)
+    await _project_incentive_total(fields["project_id"], user)
+    return payout
+
+
+async def _keep_referral_share(user: dict, pct, architect: Optional[dict], quote_id: str = "", sale_id: str = "") -> dict:
+    existing = await _referral_share_doc(user, quote_id, sale_id)
+    fields = {"pct": pct, "architect_id": (architect or {}).get("id", ""), "architect_name": (architect or {}).get("name", ""),
+              "set_by": user.get("name", ""), "set_by_id": user.get("id", ""), "set_at": now_iso()}
+    if quote_id:
+        fields["quote_id"] = quote_id
+    if sale_id:
+        fields["sale_id"] = sale_id
+    if existing:
+        await db.referral_shares.update_one(tenancy.scope({"id": existing["id"]}, "referral_shares", user), {"$set": fields})
+        return {**existing, **fields}
+    doc = {"id": new_id(), "created_at": now_iso(), **fields}
+    tenancy.stamp(doc, "referral_shares", user)
+    await db.referral_shares.insert_one(dict(doc))
+    doc.pop("_id", None)
+    return doc
+
+
+async def _sale_referral_view(sale: dict, user: dict, roles: list) -> dict:
+    share = await _referral_share_doc(user, sale.get("quote_id", ""), sale["id"])
+    payout = await _sale_referral_payout(sale, user)
+    architect = await _architect_card(sale.get("architect_id", ""), user)
+    pct = (share or {}).get("pct")
+    if pct is None and payout:
+        pct = payout.get("rate_pct")        # a deal-won payout made at the rule / default rate before a share was set
+    out = rshare.summary(sale, pct, payout, architect)
+    out["sale_id"], out["sale_no"] = sale["id"], sale.get("sale_no", "")
+    out["can_edit"] = any(perm.can(user, roles, "commissions", a) for a in ("edit", "approve", "create"))
+    out["locked"] = rshare.locked(payout)
+    out["set_by"], out["set_at"] = (share or {}).get("set_by", ""), (share or {}).get("set_at", "")
+    return out
+
+
+@api.get("/sales/{sale_id}/referral")
+async def get_sale_referral(sale_id: str, user: dict = Depends(get_current_user)):
+    roles = await _referral_roles(user)
+    return await _sale_referral_view(await _sale_or_404(sale_id, user), user, roles)
+
+
+@api.put("/sales/{sale_id}/referral")
+async def set_sale_referral(sale_id: str, payload: ReferralShareIn, user: dict = Depends(get_current_user)):
+    """{pct, architect_id?}: the referral share on an order (pct empty or 0 takes it off). A different architect_id
+    names who referred the customer (an architect or interior designer from Contacts) and becomes the order's and its
+    project's architect."""
+    roles = await _referral_roles(user, edit=True)
+    sale = await _sale_or_404(sale_id, user)
+    try:
+        pct = rshare.clean_pct(payload.pct)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    aid = str(payload.architect_id or "").strip() or sale.get("architect_id", "")
+    architect = await _architect_card(aid, user)
+    if aid and not architect:
+        raise HTTPException(status_code=404, detail="That architect or interior designer isn't in Contacts.")
+    if pct and not architect:
+        raise HTTPException(status_code=400, detail="Pick the architect or interior designer who referred this customer first.")
+    if architect and architect["id"] != sale.get("architect_id"):
+        await _apply_referral_payout(sale, pct, architect, user)          # refuses first if a paid payout would move
+        link = {"architect_id": architect["id"], "architect_name": architect.get("name", "")}
+        await db.sales.update_one(tenancy.scope({"id": sale_id}, "sales", user), {"$set": link})
+        if sale.get("project_id"):
+            await db.projects.update_one(tenancy.scope({"id": sale["project_id"]}, "projects", user), {"$set": link})
+        sale.update(link)
+    else:
+        await _apply_referral_payout(sale, pct, architect, user)
+    await _keep_referral_share(user, pct, architect, quote_id=sale.get("quote_id", ""), sale_id=sale_id)
+    await _audit("referral_share_set", user, f"{sale.get('sale_no', sale_id)}: "
+                 f"{(architect or {}).get('name', '-')} {pct if pct is not None else 'cleared'}%")
+    return await _sale_referral_view(sale, user, roles)
+
+
+async def _carry_studio_referral(lead: dict, quote: dict, user: dict) -> None:
+    """A lead from an architect's portal link carries the share MADIO agreed with that architect (studio_referral_pct).
+    Its quotation starts with that referral share, so the order's payout uses it without retyping."""
+    try:
+        pct = rshare.clean_pct(lead.get("studio_referral_pct"))
+    except ValueError:
+        return
+    if not pct:
+        return
+    architect = await _architect_card((await _deal_architect(quote, user)).get("architect_id", ""), user)
+    if architect and not await _referral_share_doc(user, quote_id=quote["id"]):
+        await _keep_referral_share(user, pct, architect, quote_id=quote["id"])
+
+
+@api.get("/quotes/{quote_id}/referral")
+async def get_quote_referral(quote_id: str, user: dict = Depends(get_current_user)):
+    roles = await _referral_roles(user)
+    quote = await _quote_or_404(quote_id, user)
+    sale = await _quote_sale(quote_id, user)
+    if sale:
+        sale = await db.sales.find_one(tenancy.scope({"id": sale["id"]}, "sales", user), {"_id": 0}) or sale
+        return {**await _sale_referral_view(sale, user, roles), "converted": True}
+    share = await _referral_share_doc(user, quote_id=quote_id)
+    deal = await _deal_architect(quote, user)
+    architect = await _architect_card(deal.get("architect_id", ""), user)
+    grand, tax = lc.money(quote.get("grand_total") or quote.get("value")), lc.money(quote.get("tax_total"))
+    pct = (share or {}).get("pct")
+    return {"converted": False, "quote_id": quote_id, "architect_id": (architect or {}).get("id", ""),
+            "architect_name": (architect or {}).get("name", "") or deal.get("architect_name", ""),
+            "architect_type": (architect or {}).get("type", ""), "pct": pct,
+            "base": rshare.base_of(grand, tax), "share": rshare.amount(pct, grand, tax) if pct else 0.0,
+            "can_edit": any(perm.can(user, roles, "commissions", a) for a in ("edit", "approve", "create")),
+            "set_by": (share or {}).get("set_by", ""), "set_at": (share or {}).get("set_at", "")}
+
+
+@api.put("/quotes/{quote_id}/referral")
+async def set_quote_referral(quote_id: str, payload: ReferralShareIn, user: dict = Depends(get_current_user)):
+    """The referral share agreed while quoting; Convert to Sale carries it onto the order and makes the architect's payout
+    at this rate. Who referred them is the quotation's Architect / Reference (else its lead's)."""
+    await _referral_roles(user, edit=True)
+    quote = await _quote_or_404(quote_id, user)
+    sale = await _quote_sale(quote_id, user)
+    if sale:
+        return await set_sale_referral(sale["id"], payload, user)
+    try:
+        pct = rshare.clean_pct(payload.pct)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    aid = str(payload.architect_id or "").strip() or (await _deal_architect(quote, user)).get("architect_id", "")
+    architect = await _architect_card(aid, user)
+    if pct and not architect:
+        raise HTTPException(status_code=400, detail="Pick the architect or interior designer who referred this customer "
+                                                    "first (Architect / Reference on the quotation).")
+    if architect and payload.architect_id and architect["id"] != quote.get("architect_id"):
+        await db.quotes.update_one(tenancy.scope({"id": quote_id}, "quotes", user), {"$set": {
+            "architect_id": architect["id"], "architect_name": architect.get("name", ""), "reference": architect.get("name", ""),
+            "reference_type": "architect", "reference_id": architect["id"]}})
+    await _keep_referral_share(user, pct, architect, quote_id=quote_id)
+    await _audit("referral_share_set", user, f"{quote.get('quote_no', quote_id)}: "
+                 f"{(architect or {}).get('name', '-')} {pct if pct is not None else 'cleared'}%")
+    return await get_quote_referral(quote_id, user)
+
+
+@api.get("/referral-payouts")
+async def list_referral_payouts(status: str = "", architect_id: str = "", user: dict = Depends(get_current_user)):
+    """Every architect / interior designer payout with its order: the share, what the customer has paid, what is due
+    so far (the share of the money in) and what is still to pay. The Incentives page's Referral shares tab."""
+    await _referral_roles(user)
+    q: dict = {"payee_type": "architect"}
+    if status:
+        q["status"] = status
+    if architect_id:
+        q["payee_id"] = architect_id
+    payouts = await db.commission_payouts.find(tenancy.scope(q, "commission_payouts", user), {"_id": 0}) \
+        .sort("created_at", -1).to_list(2000)
+    project_ids = [p["project_id"] for p in payouts if p.get("project_id")]
+    projects = {p["id"]: p for p in await db.projects.find(tenancy.scope({"id": {"$in": project_ids}}, "projects", user),
+                                                            {"_id": 0, "id": 1, "sale_id": 1, "project_no": 1}).to_list(2000)}
+    sale_ids = {p.get("sale_id") or projects.get(p.get("project_id"), {}).get("sale_id") for p in payouts} - {None, ""}
+    sales = {s["id"]: s for s in await db.sales.find(tenancy.scope({"id": {"$in": list(sale_ids)}}, "sales", user),
+                                                      {"_id": 0, "id": 1, "sale_no": 1, "customer": 1, "value": 1,
+                                                       "tax_total": 1, "paid": 1, "division": 1, "architect_id": 1,
+                                                       "date": 1}).to_list(2000)}
+    rows, totals = [], {"share": 0.0, "due_so_far": 0.0, "paid_out": 0.0, "payable_now": 0.0, "pending": 0.0}
+    for p in payouts:
+        sid = p.get("sale_id") or projects.get(p.get("project_id"), {}).get("sale_id") or ""
+        sale = sales.get(sid) or {}
+        share = lc.money(p.get("commission_amount"))
+        due = rshare.due_so_far(share, sale.get("value"), sale.get("paid")) if sale else share
+        paid_out = share if p.get("status") == "Paid" else 0.0
+        row = {"id": p.get("id", ""), "payee": p.get("payee", ""), "payee_id": p.get("payee_id") or sale.get("architect_id", ""),
+               "status": p.get("status", ""), "rate_pct": p.get("rate_pct"), "base_amount": lc.money(p.get("base_amount")),
+               "base_kind": p.get("base_kind", ""), "share": share, "division": p.get("division") or sale.get("division", ""),
+               "sale_id": sid, "sale_no": sale.get("sale_no", ""), "customer": sale.get("customer", ""),
+               "sale_date": sale.get("date", ""), "value": lc.money(sale.get("value")), "collected": lc.money(sale.get("paid")),
+               "due_so_far": due, "paid_out": paid_out, "payable_now": round(max(due - paid_out, 0.0), 2),
+               "project_no": projects.get(p.get("project_id"), {}).get("project_no", ""), "created_at": p.get("created_at", "")}
+        rows.append(row)
+        for k in ("share", "due_so_far", "paid_out", "payable_now"):
+            totals[k] = round(totals[k] + row[k], 2)
+        if row["status"] != "Paid":
+            totals["pending"] = round(totals["pending"] + share, 2)
+    return {"rows": rows, "totals": totals, "count": len(rows)}
 
 
 # ------- Finance: split Other/bank-transfer payments with GST, and the
@@ -28707,6 +29073,7 @@ async def lead_to_quote(lead_id: str, user: dict = Depends(get_current_user)):
     await db.leads.update_one(
         tenancy.scope({"id": lead_id}, "leads", user), {"$set": {"stage": "Quoted"}})
     await record_activity("quote", quote["id"], "convert", user, note=f"From lead {lead_id}")
+    await _carry_studio_referral(lead, quote, user)
     await _ensure_primary_quote(lead_id, user)
     await _sync_quote_opportunity(quote["id"], user)
     await run_stage_automation("quotes", None, quote, user, created=True)
@@ -39384,7 +39751,14 @@ async def _amend_follow_project(sale: dict, plan: dict, user: dict) -> None:
         total = 0.0
         for p in payouts:
             amount = lc.money(p.get("commission_amount"))
-            if p.get("status") == "Earned" and abs(lc.money(p.get("base_amount")) - before) < 1:
+            if p.get("status") == "Earned" and p.get("base_kind") == rshare.BASE_BEFORE_GST:
+                # A referral share (docs/REFERRAL_SHARE.md) follows the order's new value before GST.
+                amount = rshare.amount(p.get("rate_pct"), after, sale.get("tax_total"))
+                await db.commission_payouts.update_one(
+                    tenancy.scope({"id": p["id"]}, "commission_payouts", user),
+                    {"$set": {"base_amount": rshare.base_of(after, sale.get("tax_total")), "commission_amount": amount,
+                              "updated_at": now_iso()}})
+            elif p.get("status") == "Earned" and abs(lc.money(p.get("base_amount")) - before) < 1:
                 amount = round(after * lc.money(p.get("rate_pct")) / 100 + lc.money(p.get("flat_amount")), 2)
                 await db.commission_payouts.update_one(
                     tenancy.scope({"id": p["id"]}, "commission_payouts", user),

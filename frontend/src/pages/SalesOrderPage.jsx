@@ -16,6 +16,7 @@ import WhatsAppComposer from "@/components/WhatsAppComposer";
 import ContactRolesCard from "@/components/record/ContactRolesCard";
 import GstDetailsCard from "@/components/record/GstDetailsCard";
 import PaymentSplitCard from "@/components/record/PaymentSplitCard";
+import ReferralShareCard from "@/components/record/ReferralShareCard";
 import ExpensesCard from "@/components/finance/ExpensesCard";
 import { RecordList, Timeline } from "@/components/ContextRecords";
 import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
@@ -211,6 +212,7 @@ export default function SalesOrderPage() {
       {(r.leads || []).length > 0 && <RelatedRecords kind="leads" rows={r.leads} icon={Target} title="Lead" testid="so-side-lead" />}
       <GstDetailsCard entity="sale" record={s} taxTotal={m.tax_total} canEdit={canEdit} onSaved={load} testid="so-gst" />
       <PaymentSplitCard saleId={s.id} refreshKey={`${m.paid}-${m.value}`} testid="so-split" />
+      <ReferralShareCard entity="sale" id={s.id} refreshKey={`${m.paid}-${m.value}`} testid="so-referral" />
       <ContactRolesCard entity="sale" id={s.id} testid="so-contacts" />
       <ExpensesCard entity="sale" id={s.id} label={[s.sale_no, s.customer].filter(Boolean).join(" · ")} testid="so-expenses" />
       {(r.purchase_orders || []).length > 0 && <RelatedRecords kind="purchase_orders" rows={r.purchase_orders} icon={ClipboardList} testid="so-side-pos" />}
