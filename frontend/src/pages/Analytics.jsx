@@ -555,6 +555,11 @@ function CollectionsTab({ d }) {
   const groupCols = (label) => [{ key: "name", label }, { key: "value", label: "Collected", num: true, render: moneyCell }, { key: "receipts", label: "Receipts", num: true }, { key: "share", label: "Share", num: true, render: shareCell }];
   return (
     <div className="grid gap-4 lg:grid-cols-2">
+      {d.cash_hidden && (
+        <p className="lg:col-span-2 text-xs text-[var(--color-text-muted)]" data-testid="collections-cash-hidden">
+          Direct settlement (cash) receipts are not shown in these figures.
+        </p>
+      )}
       <ChartCard title="Money collected" subtitle={`Receipts less refunds, by ${d.granularity}`} className="lg:col-span-2"
                  table={{ columns: [{ key: "label", label: "Period" }, { key: "collected", label: "Collected", num: true, render: moneyCell }], rows: d.series.trend }}>
         <TrendChart rows={d.series.trend} series={[{ key: "collected", name: "Collected" }]} format="money" />

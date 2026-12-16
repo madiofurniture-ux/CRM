@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import "@/index.css";
 import "@/skins.css";
+import "@/polish.css";
 import App from "@/App";
 import { UI_THEME } from "@/lib/featureFlags";
 import { paintSaved } from "@/lib/skin";
