@@ -2,6 +2,7 @@
 collection into a Draft kit inside the ₹5-6 lakh band; collections named by vendor code unless the person may see
 supplier names; the kit list showing each combo's price and band to people who see prices; every swap's effect on the
 price; never a landing cost or vendor for sales."""
+import re
 import asyncio
 import sys
 from pathlib import Path
@@ -18,6 +19,11 @@ from test_studio_kits import LEAKS, _cost_rep, kits  # noqa: E402,F401
 STRICT_ROLES = True
 
 SECRET = {"cost": 12345.0, "vendor": "Secret Supplier Pvt Ltd", "vendor_item_code": "SUP-77", "match_key": "k", "markup": 2.0}
+
+
+def _leaks(text: str) -> list:
+    """LEAKS found in a reply, as whole values (a selling price such as 581500.0 holds "1500.0" without leaking it)."""
+    return [x for x in LEAKS if re.search(r"(?<![\w.])" + re.escape(x) + r"(?![\w])", text)]
 
 
 def _items(vendor_id, prefix):
@@ -104,16 +110,17 @@ def test_partners_see_the_combo_price_and_swaps_but_never_cost(combos):
     lst = _do(client, "rep1", "GET", "/api/studio/kits")
     row = next(x for x in lst.json()["kits"] if x["id"] == k["id"])
     assert row["price"] == k["card"]["price"] and row["band"]["status"] == "within"
-    assert not any(x in lst.text for x in LEAKS) and "discount_pct" not in row
+    assert not _leaks(lst.text) and "discount_pct" not in row
     view = _do(client, "rep1", "GET", f"/api/studio/kits/{k['id']}")
     assert view.status_code == 200 and "margin" not in view.json()["card"]
-    assert not any(x in view.text for x in LEAKS) and "v-lc" not in view.text and "Living Concepts" not in view.text
+    assert not _leaks(view.text) and "v-lc" not in view.text and "Living Concepts" not in view.text
     swaps = view.json()["card"]["swaps"]
     sofa = next(s for s in view.json()["slots"] if s["label"] == "3-seater sofa")
     first = swaps[sofa["id"]][0]
     priced = _do(client, "rep1", "POST", f"/api/studio/kits/{k['id']}/price", {"selections": {sofa["id"]: first["sku"]}})
     assert priced.status_code == 200 and priced.json()["price"] == pytest.approx(first["price"], abs=0.05)
-    assert not any(x in priced.text for x in LEAKS)
+    assert not _leaks(priced.text)
     # people who see no prices get neither the price nor the band in the list
     lo = _do(client, "stockonly", "GET", "/api/studio/kits").json()["kits"]
     assert all("price" not in x and "band" not in x for x in lo)
+
