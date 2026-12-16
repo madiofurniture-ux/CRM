@@ -57,8 +57,13 @@ def due_so_far(share: float, value, paid) -> float:
 def summary(sale: dict, pct, payout: dict | None, architect: dict | None = None) -> dict:
     """What the order's Referral share card shows."""
     share = amount(pct, sale.get("value"), sale.get("tax_total")) if pct is not None else 0.0
-    if payout and payout.get("base_kind") == BASE_BEFORE_GST:
+    base, base_kind = base_of(sale.get("value"), sale.get("tax_total")), BASE_BEFORE_GST
+    if payout:
+        # The payout is what will be paid. One made when the deal was won (before any share was set) is on the full
+        # value with GST at the rule / default rate: show it as it is, not re-worked as a before-GST share.
         share = money(payout.get("commission_amount"))
+        if payout.get("base_kind") != BASE_BEFORE_GST:
+            base, base_kind = money(payout.get("base_amount") or sale.get("value")), "with_gst"
     paid_out = money(payout.get("commission_amount")) if payout and payout.get("status") == "Paid" else 0.0
     due = due_so_far(share, sale.get("value"), sale.get("paid"))
     return {
@@ -66,7 +71,8 @@ def summary(sale: dict, pct, payout: dict | None, architect: dict | None = None)
         "architect_name": sale.get("architect_name") or (architect or {}).get("name", ""),
         "architect_type": (architect or {}).get("type", ""),
         "pct": pct,
-        "base": base_of(sale.get("value"), sale.get("tax_total")),
+        "base": base,
+        "base_kind": base_kind,
         "share": share,
         "collected": money(sale.get("paid")),
         "value": money(sale.get("value")),

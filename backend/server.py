@@ -27496,8 +27496,15 @@ async def _referral_share_doc(user: dict, quote_id: str = "", sale_id: str = "")
 
 
 async def _sale_referral_payout(sale: dict, user: dict) -> Optional[dict]:
-    """The architect's payout for this order: made for it (sale_id), else for its project (how deal-won rows are made)."""
-    clauses = [{"sale_id": sale["id"]}] + ([{"project_id": sale["project_id"]}] if sale.get("project_id") else [])
+    """The architect's payout for this order: made for it (sale_id). An older deal-won row carries only the project, so
+    it counts only when it names no sale and the project is this order's own (a project shared with an additional
+    order keeps its first order's payout)."""
+    clauses: list = [{"sale_id": sale["id"]}]
+    if sale.get("project_id"):
+        project = await db.projects.find_one(tenancy.scope({"id": sale["project_id"]}, "projects", user),
+                                             {"_id": 0, "sale_id": 1})
+        if (project or {}).get("sale_id") == sale["id"]:
+            clauses.append({"project_id": sale["project_id"], "sale_id": {"$in": [None, ""]}})
     return await db.commission_payouts.find_one(tenancy.scope(
         {"payee_type": "architect", "$or": clauses}, "commission_payouts", user), {"_id": 0}, sort=[("created_at", -1)])
 

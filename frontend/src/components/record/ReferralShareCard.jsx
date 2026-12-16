@@ -64,7 +64,7 @@ export default function ReferralShareCard({ entity = "sale", id, refreshKey, tes
             : <p className="text-xs text-[var(--color-text-muted)] pb-1">No architect or interior designer on this {entity === "quote" ? "quotation" : "order"}.</p>}
           {hasShare ? (
             <>
-              <Row label={`Share at ${view.pct}% of ${inrFull(view.base)} before GST`} value={inrFull(view.share)} id="share" strong />
+              <Row label={`Share at ${view.pct}% of ${inrFull(view.base)} ${view.base_kind === "with_gst" ? "with GST" : "before GST"}`} value={inrFull(view.share)} id="share" strong />
               {view.payout && <>
                 <Row label={`Due so far (${inrFull(view.collected)} collected)`} value={inrFull(view.due_so_far)} id="due" />
                 <Row label="Paid out" value={inrFull(view.paid_out)} id="paid" />

@@ -221,3 +221,23 @@ def test_finishes_on_a_furniture_quotation_are_refused(world):
     c, db = world
     _, _, quote = _flow(c, db, "Furniture", 31)
     assert c.post("/api/finish-selections", headers=H["boss"], json={"quote_id": quote["id"], "shade": "x"}).status_code == 400
+
+
+def test_a_second_order_on_the_same_project_leaves_the_first_orders_payout_alone(world):
+    """An older architect payout names only the project. An additional order on that project must not take it over."""
+    c, db = world
+    arch = ok(c.post("/api/architects", headers=H["boss"], json={"name": "Ar. Nisha Pai", "type": "Architect",
+                                                                    "phone": "9876500013"}))
+    _, _, quote = _flow(c, db, "Furniture", 24, architect=arch)
+    first = ok(c.post(f"/api/convert/quote-to-sale/{quote['id']}", headers=H["boss"]))
+    payout = _one(db, "commission_payouts", payee_type="architect")
+    assert payout and payout["sale_id"] == first["id"]
+    asyncio.run(db.commission_payouts.update_one({"id": payout["id"]}, {"$set": {"sale_id": ""}}))  # an older row
+    assert ok(c.get(f"/api/sales/{first['id']}/referral", headers=H["boss"]))["payout"]["id"] == payout["id"]
+
+    second = {**_one(db, "sales", id=first["id"]), "id": "sale-extra", "sale_no": "SO-EXTRA", "quote_id": ""}
+    asyncio.run(db.sales.insert_one(dict(second)))
+    view = ok(c.get("/api/sales/sale-extra/referral", headers=H["boss"]))
+    assert view["payout"] is None
+    ok(c.put("/api/sales/sale-extra/referral", headers=H["boss"], json={"pct": 0}))
+    assert _one(db, "commission_payouts", id=payout["id"]), "the first order's payout stays"
