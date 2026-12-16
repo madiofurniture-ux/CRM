@@ -2,14 +2,21 @@ import usePersistedState from "@/hooks/usePersistedState";
 import DashboardTabs from "@/components/home/DashboardTabs";
 import SalesDashboards from "@/pages/SalesDashboards";
 import SalesDashboard from "@/pages/SalesDashboard";
+import TodayPanel from "@/components/home/TodayPanel";
 
 /**
  * Home for everyone who works with leads, walk-ins or quotations (docs/SALES_DASHBOARDS.md "Home"): as Lightning
  * Home opens on a dashboard, it opens on the donut Dashboards, with Sales figures one click away. The pick is
- * remembered per browser, so whoever prefers the figures lands there next time.
+ * remembered per browser, so whoever prefers the figures lands there next time. The Today panel sits on top of
+ * either view: what needs this person now (docs/TODAY_PANEL.md).
  */
 export default function HomeDashboards() {
   const [view, setView] = usePersistedState("home.dashboard", "charts");
-  const tabs = <DashboardTabs homeView={view} onPick={setView} />;
+  const tabs = (
+    <>
+      <DashboardTabs homeView={view} onPick={setView} />
+      <TodayPanel />
+    </>
+  );
   return view === "figures" ? <SalesDashboard tabs={tabs} /> : <SalesDashboards tabs={tabs} />;
 }
