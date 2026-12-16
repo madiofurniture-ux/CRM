@@ -137,6 +137,7 @@ const VendorBrochures = lazyRetry(() => import("@/pages/VendorBrochures"));
 const VirtualCatalogue = lazyRetry(() => import("@/pages/VirtualCatalogue"));
 const ArchitectStudio = lazyRetry(() => import("@/pages/ArchitectStudio"));
 const Moodboards = lazyRetry(() => import("@/pages/Moodboards"));
+const StudioKits = lazyRetry(() => import("@/pages/StudioKits"));
 const PublicCatalogue = lazyRetry(() => import("@/pages/PublicCatalogue"));
 const PublicFeedback = lazyRetry(() => import("@/pages/PublicFeedback"));
 const PublicQuote = lazyRetry(() => import("@/pages/PublicQuote"));
@@ -297,6 +298,8 @@ function App() {
           <Route path="/architect-studio" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><ArchitectStudio /></Layout></ProtectedRoute>} />
           <Route path="/architect-studio/boards" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><Moodboards /></Layout></ProtectedRoute>} />
           <Route path="/architect-studio/boards/:id" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><Moodboards /></Layout></ProtectedRoute>} />
+          <Route path="/architect-studio/kits" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><StudioKits /></Layout></ProtectedRoute>} />
+          <Route path="/architect-studio/kits/:id" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><StudioKits /></Layout></ProtectedRoute>} />
           <Route path="/virtual-catalogue" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><VirtualCatalogue /></Layout></ProtectedRoute>} />
           <Route path="/vendor-brochures" element={<ProtectedRoute page="quotes"><Layout><VendorBrochures /></Layout></ProtectedRoute>} />
           <Route path="/service" element={<ProtectedRoute page="projects"><Layout><Service /></Layout></ProtectedRoute>} />

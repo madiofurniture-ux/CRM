@@ -52,6 +52,7 @@ import catalogue_pptx
 import brochure_rebrand
 import studio
 import studio_catalogue as sc
+import studio_kits as skits
 import stock_catalogue as stkcat
 import mockups
 import vendor_catalogue as vcat
@@ -36732,6 +36733,486 @@ async def _quote_request_reply(board: dict, div: str, quote: dict, created: bool
                       "needs_estimator": bool(review.get("needs_estimator")), "needs_pricing": bool(review.get("needs_pricing")),
                       "reasons": list(review.get("reasons") or (plan or {}).get("reasons") or [])},
             "board": await _board_view(board, user, roles)}
+
+
+# ══════════════════════════════════════════════════════════════════
+# Studio kits (docs/STUDIO_KITS.md). Rules: studio_kits.py.
+# A kit is a furniture package for one flat: slots with quantities, a default product and its swap choices, built
+# from the Virtual Catalogue and stock. Landing-price holders build, price and publish kits; anyone who can see
+# products may read Published kits, and people who make quotations turn one into a DRAFT quotation grouped by room.
+# Cost and margin are worked out only for landing-price holders and never stored on a kit or a quotation.
+# ══════════════════════════════════════════════════════════════════
+_KIT_LIST_FIELDS = {"_id": 0, "id": 1, "code": 1, "version": 1, "family": 1, "name": 1, "flat_type": 1, "range": 1,
+                    "status": 1, "revision": 1, "updated_at": 1, "updated_by": 1, "published_at": 1, "slots": 1,
+                    "discount_pct": 1, "kit_price": 1}
+
+
+async def _kit_settings(user: dict) -> dict:
+    doc = await db.settings.find_one(tenancy.scope({"key": "studio_kits"}, "settings", user), {"_id": 0}) or {}
+    try:
+        return skits.clean_settings(doc)
+    except skits.KitError:
+        return skits.clean_settings({})
+
+
+async def _kit_access(user: dict, manage: bool = False) -> list:
+    await _require_product_view(user)
+    if manage:
+        _require_cost_holder(user, "build or change furniture kits")
+    return await _roles_if_needed(user)
+
+
+async def _kit_or_404(kit_id: str, user: dict) -> tuple:
+    """(scoped filter, kit). People who don't build kits see Published kits only."""
+    query = tenancy.scope({"id": str(kit_id or "")}, "studio_kits", user)
+    kit = await db.studio_kits.find_one(query, {"_id": 0})
+    if not kit or (kit.get("status") != "Published" and not _can_see_cost_prices(user)):
+        raise HTTPException(status_code=404, detail="Kit not found")
+    return query, kit
+
+
+async def _kit_costs(skus: list, user: dict) -> Optional[dict]:
+    """sku -> landing cost, for landing-price holders only (None for everyone else)."""
+    if not _can_see_cost_prices(user):
+        return None
+    skus = [s for s in dict.fromkeys(str(x) for x in skus if x)]
+    out: dict = {}
+    if not skus:
+        return out
+    async for v in db.virtual_items.find(tenancy.scope({"sku": {"$in": skus}}, "virtual_items", user), {"_id": 0, "sku": 1, "cost": 1}):
+        out[v["sku"]] = lc.money(v.get("cost"))
+    rest = [s for s in skus if s not in out]
+    if rest:
+        async for i in db.inventory.find(tenancy.scope({"sku": {"$in": rest}}, "inventory", user), {"_id": 0, "sku": 1, "cost": 1}):
+            out[i["sku"]] = lc.money(i.get("cost"))
+    return out
+
+
+def _kit_money_ok(user: dict, roles: list) -> bool:
+    return _can_see_cost_prices(user) or perm.can(user, roles, "quotes", "view")
+
+
+async def _kit_card(kit: dict, chosen: list, prods: dict, user: dict, roles: list) -> Optional[dict]:
+    """The price card this caller may see: with cost and margin for landing-price holders, prices only for people
+    who work on quotations, nothing for anyone else."""
+    if not _kit_money_ok(user, roles):
+        return None
+    settings = await _kit_settings(user)
+    costs = await _kit_costs([sku for _, sku in chosen], user)
+    card = skits.price_card(kit, chosen, prods, settings, costs)
+    return card if costs is not None else skits.strip_cost(card)
+
+
+def _kit_product_view(p: dict, tenant_id: str, money_ok: bool) -> dict:
+    out = {k: p.get(k, "") for k in ("sku", "name", "division", "category", "dimensions", "unit", "status")}
+    out["virtual"] = bool(p.get("virtual"))
+    out["thumb"] = _studio_thumb(p, tenant_id)
+    if money_ok:
+        out["mrp"] = lc.money(p.get("mrp"))
+    return out
+
+
+async def _kit_view(kit: dict, user: dict, roles: list, selections: Optional[dict] = None, exclude: Optional[list] = None) -> dict:
+    prods = await _studio_products(skits.skus_of(kit.get("slots") or []), user)
+    money_ok = _kit_money_ok(user, roles)
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    try:
+        chosen = skits.choose(kit.get("slots") or [], selections, exclude)
+    except skits.KitError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    out = {k: v for k, v in kit.items() if k not in ("tenant_id",)}
+    if not money_ok:
+        out.pop("discount_pct", None)
+        out.pop("kit_price", None)
+    out["rooms"] = skits.room_order(kit.get("slots") or [])
+    out["products"] = {sku: _kit_product_view(p, tid, money_ok) for sku, p in prods.items()}
+    out["card"] = await _kit_card(kit, chosen, prods, user, roles)
+    out["quoted"] = await db.quotes.count_documents(tenancy.scope({"kit_id": kit["id"]}, "quotes", user))
+    out["can_manage"] = _can_see_cost_prices(user)
+    out["can_quote"] = kit.get("status") == "Published" and perm.can(user, roles, "quotes", "create")
+    return out
+
+
+def _kit_or_400(fn, *a, **kw):
+    try:
+        return fn(*a, **kw)
+    except skits.KitError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@api.get("/studio/kits/settings")
+async def studio_kit_settings(user: dict = Depends(get_current_user)):
+    await _kit_access(user, manage=True)
+    return {**(await _kit_settings(user)), "flat_types": list(skits.FLAT_TYPES), "ranges": list(skits.RANGES),
+            "rooms": list(skits.ROOMS), "max_slots": skits.MAX_SLOTS, "max_options": skits.MAX_OPTIONS,
+            "max_qty": skits.MAX_QTY, "max_discount_pct": skits.MAX_DISCOUNT_PCT}
+
+
+@api.put("/studio/kits/settings")
+async def studio_kit_settings_update(payload: dict, user: dict = Depends(require_admin)):
+    _require_cost_holder(user, "change the kit margin rules")
+    clean = _kit_or_400(skits.clean_settings, payload or {})
+    await db.settings.update_one(tenancy.scope({"key": "studio_kits"}, "settings", user),
+                                 {"$set": {"key": "studio_kits", **clean, "updated_at": now_iso()},
+                                  "$setOnInsert": {"id": new_id(), "tenant_id": tenancy.tenant_of(user)}}, upsert=True)
+    await _audit("studio_kit_settings", user, "kit margin rules changed")
+    return clean
+
+
+@api.get("/studio/kits/products")
+async def studio_kit_products(q: str = "", user: dict = Depends(get_current_user)):
+    """The kit builder's product search: furniture from the Virtual Catalogue AND from stock (the Studio's own
+    catalogue shows catalogue items only). Never a landing cost or vendor."""
+    await _kit_access(user, manage=True)
+    term = re.escape(str(q or "").strip())[:60]
+    if len(term) < 2:
+        return {"items": []}
+    fields = ("name", "sku", "category", "model_no")
+    tenant_id = tenancy.tenant_of(user)
+    out: list = []
+    seen: set = set()
+    keep = {"_id": 0, "sku": 1, "name": 1, "division": 1, "category": 1, "mrp": 1, "status": 1, "thumb": 1}
+    vq = tenancy.scope({"status": {"$ne": "Archived"}, "$or": [{f: {"$regex": term, "$options": "i"}} for f in fields]},
+                       "virtual_items", user)
+    for v in await db.virtual_items.find(vq, keep).sort("sku", 1).limit(40).to_list(40):
+        if quotation_templates.division_key(v.get("division")) == "Furniture" and v["sku"] not in seen:
+            seen.add(v["sku"])
+            out.append({"sku": v["sku"], "name": v.get("name", ""), "category": v.get("category", ""), "stock": False,
+                        "price": lc.money(v.get("mrp")), "thumb": _studio_thumb(v, tenant_id)})
+    iq = tenancy.scope({"$or": [{f: {"$regex": term, "$options": "i"}} for f in fields]}, "inventory", user)
+    for i in await db.inventory.find(iq, {"_id": 0, "sku": 1, "name": 1, "division": 1, "category": 1, "mrp": 1,
+                                          "image_url": 1}).sort("sku", 1).limit(40).to_list(40):
+        if quotation_templates.division_key(i.get("division")) == "Furniture" and i.get("sku") and i["sku"] not in seen:
+            seen.add(i["sku"])
+            out.append({"sku": i["sku"], "name": i.get("name", ""), "category": i.get("category", ""), "stock": True,
+                        "price": lc.money(i.get("mrp")), "thumb": _studio_thumb(i, tenant_id)})
+    return {"items": out[:16]}
+
+
+@api.get("/studio/kits")
+async def studio_kits_list(status: str = "", q: str = "", user: dict = Depends(get_current_user)):
+    roles = await _kit_access(user)
+    query: dict = {}
+    if not _can_see_cost_prices(user):
+        query["status"] = "Published"
+    elif status in skits.STATUSES:
+        query["status"] = status
+    term = re.escape(str(q or "").strip())[:60]
+    if term:
+        query["$or"] = [{f: {"$regex": term, "$options": "i"}} for f in ("name", "code", "flat_type", "range")]
+    rows = await db.studio_kits.find(tenancy.scope(query, "studio_kits", user), _KIT_LIST_FIELDS) \
+        .sort([("family", 1), ("version", -1)]).to_list(500)
+    money_ok = _kit_money_ok(user, roles)
+    out = []
+    for k in rows:
+        slots = k.pop("slots", None) or []
+        if not money_ok:
+            k.pop("discount_pct", None)
+            k.pop("kit_price", None)
+        k["slots"] = len(slots)
+        k["pieces"] = sum(int(s.get("qty") or 0) for s in slots)
+        out.append(k)
+    return {"kits": out, "can_manage": _can_see_cost_prices(user),
+            "can_set_rules": user.get("role") == "admin" and _can_see_cost_prices(user)}
+
+
+@api.post("/studio/kits")
+async def studio_kit_create(payload: dict, user: dict = Depends(get_current_user)):
+    roles = await _kit_access(user, manage=True)
+    payload = payload or {}
+    fields = _kit_or_400(skits.clean_fields, payload, partial=False)
+    slots = _kit_or_400(skits.clean_slots, payload.get("slots") or [], new_id)
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    lock = _QUOTE_NO_LOCKS.setdefault(f"kits:{tid}", asyncio.Lock())
+    async with lock:
+        codes = await db.studio_kits.distinct("code", tenancy.scope({}, "studio_kits", user))
+        code = skits.next_code(codes)
+        now = now_iso()
+        kit = {"id": new_id(), "code": code, "family": code, "version": 1, "status": "Draft", "revision": 1,
+               "discount_pct": 0.0, "kit_price": 0.0, "band_min": None, "band_max": None, "description": "",
+               "flat_type": "", **fields, "slots": slots, "created_at": now, "created_by": user.get("name", ""),
+               "updated_at": now, "updated_by": user.get("name", "")}
+        tenancy.stamp(kit, "studio_kits", user)
+        await db.studio_kits.insert_one(dict(kit))
+    kit.pop("_id", None)
+    await record_activity("studio_kit", kit["id"], "create", user, note=f"{code} {kit['name']}")
+    return await _kit_view(kit, user, roles)
+
+
+@api.get("/studio/kits/{kit_id}")
+async def studio_kit_get(kit_id: str, user: dict = Depends(get_current_user)):
+    roles = await _kit_access(user)
+    _, kit = await _kit_or_404(kit_id, user)
+    return await _kit_view(kit, user, roles)
+
+
+@api.put("/studio/kits/{kit_id}")
+async def studio_kit_update(kit_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    """Draft kits only: a Published kit is changed through a new version, so a quotation always matches the kit
+    version it came from. `expected_revision` guards against two people saving over each other."""
+    roles = await _kit_access(user, manage=True)
+    query, kit = await _kit_or_404(kit_id, user)
+    payload = payload or {}
+    if kit.get("status") != "Draft":
+        raise HTTPException(status_code=409, detail="Only a draft kit can be changed. Make a new version to change a published kit.")
+    try:
+        expected = int(payload.get("expected_revision"))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="expected_revision is needed")
+    changes = _kit_or_400(skits.clean_fields, payload, partial=True)
+    if "slots" in payload:
+        changes["slots"] = _kit_or_400(skits.clean_slots, payload.get("slots") or [], new_id)
+    changes.update(updated_at=now_iso(), updated_by=user.get("name", ""))
+    res = await db.studio_kits.update_one(tenancy.scope({"id": kit["id"], "status": "Draft", "revision": expected}, "studio_kits", user),
+                                          {"$set": changes, "$inc": {"revision": 1}})
+    if not res.matched_count:
+        raise HTTPException(status_code=409, detail="Someone else changed this kit. Reload it and try again.")
+    kit = await db.studio_kits.find_one(query, {"_id": 0})
+    return await _kit_view(kit, user, roles)
+
+
+@api.delete("/studio/kits/{kit_id}")
+async def studio_kit_delete(kit_id: str, user: dict = Depends(get_current_user)):
+    await _kit_access(user, manage=True)
+    query, kit = await _kit_or_404(kit_id, user)
+    if kit.get("status") != "Draft":
+        raise HTTPException(status_code=409, detail="Only a draft kit can be deleted. Retire a published kit instead.")
+    if await db.quotes.count_documents(tenancy.scope({"kit_id": kit["id"]}, "quotes", user)):
+        raise HTTPException(status_code=409, detail="A quotation was made from this kit, so it is kept")
+    await db.studio_kits.delete_one(tenancy.scope({"id": kit["id"], "status": "Draft"}, "studio_kits", user))
+    await record_activity("studio_kit", kit["id"], "delete", user, note=f"{kit.get('code')} v{kit.get('version')}")
+    return {"deleted": True}
+
+
+@api.post("/studio/kits/{kit_id}/publish")
+async def studio_kit_publish(kit_id: str, user: dict = Depends(get_current_user)):
+    """Publish a draft: every product must still be in the catalogue, be furniture and (for defaults) have a MADIO
+    price. The family's earlier Published version is retired, so one version of a kit is on offer at a time."""
+    roles = await _kit_access(user, manage=True)
+    query, kit = await _kit_or_404(kit_id, user)
+    if kit.get("status") != "Draft":
+        raise HTTPException(status_code=409, detail="Only a draft kit can be published")
+    prods = await _studio_products(skits.skus_of(kit.get("slots") or []), user)
+    problems = skits.publish_problems(kit, prods, lambda p: quotation_templates.division_key(p.get("division")))
+    if problems:
+        raise HTTPException(status_code=400, detail={"message": "This kit can't be published yet: " + "; ".join(problems[:6]),
+                                                     "problems": problems})
+    now = now_iso()
+    res = await db.studio_kits.update_one(tenancy.scope({"id": kit["id"], "status": "Draft"}, "studio_kits", user),
+                                          {"$set": {"status": "Published", "published_at": now, "published_by": user.get("name", ""),
+                                                    "updated_at": now, "updated_by": user.get("name", "")},
+                                           "$inc": {"revision": 1}})
+    if not res.matched_count:
+        raise HTTPException(status_code=409, detail="This kit changed while it was being published. Reload it and try again.")
+    await db.studio_kits.update_many(tenancy.scope({"family": kit.get("family"), "status": "Published", "id": {"$ne": kit["id"]}},
+                                                   "studio_kits", user),
+                                     {"$set": {"status": "Retired", "retired_at": now, "updated_at": now}, "$inc": {"revision": 1}})
+    await record_activity("studio_kit", kit["id"], "publish", user, note=f"{kit.get('code')} v{kit.get('version')}")
+    kit = await db.studio_kits.find_one(query, {"_id": 0})
+    return await _kit_view(kit, user, roles)
+
+
+@api.post("/studio/kits/{kit_id}/retire")
+async def studio_kit_retire(kit_id: str, user: dict = Depends(get_current_user)):
+    roles = await _kit_access(user, manage=True)
+    query, kit = await _kit_or_404(kit_id, user)
+    if kit.get("status") != "Published":
+        raise HTTPException(status_code=409, detail="Only a published kit can be retired")
+    now = now_iso()
+    await db.studio_kits.update_one(tenancy.scope({"id": kit["id"], "status": "Published"}, "studio_kits", user),
+                                    {"$set": {"status": "Retired", "retired_at": now, "updated_at": now,
+                                              "updated_by": user.get("name", "")}, "$inc": {"revision": 1}})
+    await record_activity("studio_kit", kit["id"], "retire", user, note=f"{kit.get('code')} v{kit.get('version')}")
+    kit = await db.studio_kits.find_one(query, {"_id": 0})
+    return await _kit_view(kit, user, roles)
+
+
+@api.post("/studio/kits/{kit_id}/new-version")
+async def studio_kit_new_version(kit_id: str, user: dict = Depends(get_current_user)):
+    """A Draft copy of a published or retired kit, numbered one up. One draft per kit at a time."""
+    roles = await _kit_access(user, manage=True)
+    _, kit = await _kit_or_404(kit_id, user)
+    if kit.get("status") == "Draft":
+        raise HTTPException(status_code=409, detail="This kit is already a draft: change it directly")
+    family = kit.get("family") or kit.get("code")
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    async with _QUOTE_NO_LOCKS.setdefault(f"kits:{tid}", asyncio.Lock()):
+        draft = await db.studio_kits.find_one(tenancy.scope({"family": family, "status": "Draft"}, "studio_kits", user),
+                                              {"_id": 0, "id": 1, "version": 1})
+        if draft:
+            raise HTTPException(status_code=409, detail={"message": f"Version {draft.get('version')} of this kit is already a draft",
+                                                         "draft_id": draft["id"]})
+        versions = await db.studio_kits.distinct("version", tenancy.scope({"family": family}, "studio_kits", user))
+        now = now_iso()
+        copy = {k: v for k, v in kit.items() if k not in ("_id", "tenant_id", "published_at", "published_by", "retired_at")}
+        copy.update(id=new_id(), family=family, version=max([int(v or 0) for v in versions] + [0]) + 1, status="Draft",
+                    revision=1, created_at=now, created_by=user.get("name", ""), updated_at=now,
+                    updated_by=user.get("name", ""), based_on=kit["id"])
+        tenancy.stamp(copy, "studio_kits", user)
+        await db.studio_kits.insert_one(dict(copy))
+    copy.pop("_id", None)
+    await record_activity("studio_kit", copy["id"], "create", user, note=f"{family} version {copy['version']}")
+    return await _kit_view(copy, user, roles)
+
+
+@api.post("/studio/kits/{kit_id}/price")
+async def studio_kit_price(kit_id: str, payload: Optional[dict] = None, user: dict = Depends(get_current_user)):
+    """The price (and, for landing-price holders, the margin) of one configuration: `selections` {slot id: sku}
+    swaps products, `exclude` leaves optional slots out. Nothing is saved."""
+    roles = await _kit_access(user)
+    _, kit = await _kit_or_404(kit_id, user)
+    if not _kit_money_ok(user, roles):
+        raise HTTPException(status_code=403, detail="Not permitted: view quotations")
+    payload = payload or {}
+    chosen = _kit_or_400(skits.choose, kit.get("slots") or [], payload.get("selections"), payload.get("exclude"))
+    prods = await _studio_products([sku for _, sku in chosen], user)
+    return await _kit_card(kit, chosen, prods, user, roles)
+
+
+@api.post("/studio/kits/{kit_id}/request-quotation")
+async def studio_kit_request_quotation(kit_id: str, payload: Optional[dict] = None, user: dict = Depends(get_current_user)):
+    """A Published kit (with any swaps and optional pieces left out) becomes a DRAFT Furniture quotation through the
+    usual quote engine: real quantities, one line per slot, grouped by room, each at its MADIO price less the kit
+    discount. The customer is a customer record or (like moodboards) a name only. Safe to repeat: the same
+    `client_request_id` always returns the same quotation."""
+    roles = await _kit_access(user)
+    await _require_permission("quotes", "create", user)
+    _, kit = await _kit_or_404(kit_id, user)
+    if kit.get("status") != "Published":
+        raise HTTPException(status_code=409, detail="Publish this kit before making a quotation from it")
+    payload = payload or {}
+    rid = str(payload.get("client_request_id") or "").strip()[:80]
+    raw = {k: payload[k] for k in ("customer_id", "project_id", "customer_name") if k in payload and payload[k] not in (None, "")}
+    if not raw.get("customer_id") and not raw.get("project_id") and not str(raw.get("customer_name") or "").strip():
+        raise HTTPException(status_code=400, detail="Choose a customer or type the customer's name: a quotation needs to know who it is for")
+    links = await _board_links(raw, user, roles)
+    if not links.get("customer_name"):
+        raise HTTPException(status_code=400, detail="Choose a customer or type the customer's name: a quotation needs to know who it is for")
+    chosen = _kit_or_400(skits.choose, kit.get("slots") or [], payload.get("selections"), payload.get("exclude"))
+    prods = await _studio_products(skits.skus_of(kit.get("slots") or []), user, images=True)
+    gone = [sku for _, sku in chosen if sku not in prods or prods[sku].get("status") == "Archived"]
+    if gone:
+        raise HTTPException(status_code=400, detail={"message": "Some products in this kit are no longer in the catalogue: "
+                                                                + ", ".join(gone[:8]) + ". Make a new version of the kit without them.",
+                                                     "unavailable": gone})
+    pct = skits.effective_discount(kit, prods)
+    plan = skits.quote_plan(kit, chosen, prods, pct)
+    card = skits.price_card(kit, chosen, prods, await _kit_settings(user))
+    cust = (await db.customers.find_one(tenancy.scope({"id": links["customer_id"]}, "customers", user), {"_id": 0, "phone": 1})
+            if links.get("customer_id") else None) or {}
+    now = now_iso()
+    swaps = [f"{s['label']}: {prods.get(sku, {}).get('name') or sku}" for s, sku in chosen if sku != s["default_sku"]]
+    left_out = [s["label"] for s in kit.get("slots") or [] if s["id"] not in {c[0]["id"] for c in chosen}]
+    note = (f"Drafted from kit {kit.get('code')} version {kit.get('version')} “{kit.get('name', '')}” "
+            f"({card['pieces']} pieces, kit price {card['price']:,.0f} before GST"
+            + (f", kit discount {round(pct, 2)}%" if pct > 0 else "") + ").")
+    if swaps:
+        note += " Swapped: " + "; ".join(swaps) + "."
+    if left_out:
+        note += " Left out: " + ", ".join(left_out) + "."
+    log = [{"at": now, "by": user.get("name", ""), "by_id": user.get("id", ""), "kind": "note", "text": (note + " " + " ".join(plan["reasons"]))[:2000]}]
+    if not links.get("customer_id"):
+        log.append({"at": now, "by": user.get("name", ""), "by_id": user.get("id", ""), "kind": "note",
+                    "text": "Customer's name only: no phone number was shared, so no customer record is linked yet."})
+    quote = {"id": new_id(), "created_at": now, "date": lc.today_iso(), "customer": links["customer_name"],
+             "phone": cust.get("phone", ""), "reference": f"Kit {kit.get('code')} v{kit.get('version')}: {kit.get('name', '')}"[:120],
+             "division": "Furniture", "by_user": user.get("name", ""), "stage": "Quoted", "status": "Draft", "value": 0,
+             "version": 1, "customer_id": links.get("customer_id", ""), "project_id": links.get("project_id", ""),
+             "kit_id": kit["id"], "kit_code": kit.get("code", ""), "kit_version": int(kit.get("version") or 1),
+             "kit_name": kit.get("name", ""),
+             "kit_selection": {"selections": {s["id"]: sku for s, sku in chosen if sku != s["default_sku"]},
+                               "exclude": [s["id"] for s in kit.get("slots") or [] if s["id"] not in {c[0]["id"] for c in chosen}]},
+             "studio_review": {"needs_estimator": False, "needs_pricing": plan["needs_pricing"], "reasons": plan["reasons"]},
+             "log": log}
+    if rid:
+        quote["kit_request_id"] = rid
+    # One quotation at a time per kit, start to finish, so a retry of the same request waits for the first one's
+    # lines and totals and then gets that finished quotation, never a half-built one.
+    async with _QUOTE_NO_LOCKS.setdefault(f"kitquote:{tenancy.tenant_of(user)}:{kit['id']}", asyncio.Lock()):
+        if rid:                                       # a repeat of a request already made: the same quotation
+            done = await db.quotes.find_one(tenancy.scope({"kit_id": kit["id"], "kit_request_id": rid}, "quotes", user), {"_id": 0})
+            if done:
+                return _kit_quote_reply(done, False)
+        quote = await _kit_build_quote(quote, plan, user)
+    await record_activity("quote", quote["id"], "create", user, note=f"Draft from kit {kit.get('code')} v{kit.get('version')}")
+    await record_activity("studio_kit", kit["id"], "request_quotation", user, note=f"Draft quotation {quote.get('quote_no', '')}")
+    try:
+        await run_stage_automation("quotes", None, quote, user, created=True)
+    except Exception:
+        logger.exception("stage automation failed for a kit draft quote")
+    return _kit_quote_reply(quote, True)
+
+
+async def _kit_build_quote(quote: dict, plan: dict, user: dict) -> dict:
+    """Number and insert the draft, then add its lines and totals; on any failure nothing is left behind."""
+    made = None
+    lock = _QUOTE_NO_LOCKS.setdefault(tenancy.tenant_of(user) or "__no_tenant__", asyncio.Lock())
+    try:
+        async with lock:
+            await normalize_quote_template(quote, None, user)
+            await _link("quotes", quote, user)
+            stamp_fy(quote, "quotes")
+            tenancy.stamp(quote, "quotes", user)
+            await db.quotes.insert_one(dict(quote))
+            made = quote["id"]
+        quote.pop("_id", None)
+        for ln in plan["lines"]:
+            line = {"id": new_id(), "created_at": now_iso(), "quote_id": quote["id"], "rate": 0, **ln}
+            await normalize_quote_line(line, None, user)
+            tenancy.stamp(line, "quote_lines", user)
+            await db.quote_lines.insert_one(dict(line))
+        await _refresh_quote_totals(quote["id"], user)
+        quote = await db.quotes.find_one(tenancy.scope({"id": quote["id"]}, "quotes", user), {"_id": 0}) or quote
+    except BaseException:
+        if made:                                      # never leave a half-made draft behind
+            await db.quote_lines.delete_many(tenancy.scope({"quote_id": made}, "quote_lines", user))
+            await db.quotes.delete_one(tenancy.scope({"id": made}, "quotes", user))
+        raise
+    return quote
+
+
+def _kit_quote_reply(quote: dict, created: bool) -> dict:
+    review = quote.get("studio_review") or {}
+    return {"created": created,
+            "quote": {"id": quote["id"], "quote_no": quote.get("quote_no", ""), "status": lc.quote_status(quote),
+                      "stage": quote.get("stage", ""), "needs_pricing": bool(review.get("needs_pricing")),
+                      "reasons": list(review.get("reasons") or [])}}
+
+
+@api.get("/studio/kits/{kit_id}/pdf")
+async def studio_kit_pdf(kit_id: str, prices: bool = False, selections: str = "", exclude: str = "",
+                         user: dict = Depends(get_current_user)):
+    """The MADIO-branded kit sheet, room by room. Prices print only when asked and the caller works on quotations;
+    landing cost, vendor and margin are never handed to the renderer. `selections` is JSON {slot id: sku};
+    `exclude` is a comma list of optional slot ids."""
+    roles = await _kit_access(user)
+    _, kit = await _kit_or_404(kit_id, user)
+    try:
+        sel = json.loads(selections) if selections else {}
+    except ValueError:
+        raise HTTPException(status_code=400, detail="selections must be JSON")
+    chosen = _kit_or_400(skits.choose, kit.get("slots") or [], sel, [x for x in exclude.split(",") if x])
+    prods = await _studio_products(skits.skus_of(kit.get("slots") or []), user, images=True)
+    include_prices = bool(prices) and _kit_money_ok(user, roles)
+    card = skits.strip_cost(skits.price_card(kit, chosen, prods, await _kit_settings(user)))
+    pictures, sizes = {}, {}
+    for sku, p in prods.items():
+        images = [x for x in p.get("images") or [] if str(x).startswith("data:image/")] or (
+            [p["image_url"]] if str(p.get("image_url") or "").startswith("data:image/") else [])
+        if images:
+            pictures[sku] = images[0]
+        if p.get("dimensions"):
+            sizes[sku] = p["dimensions"]
+    options = {s["id"]: [prods.get(o, {}).get("name") or o for o in [s["default_sku"], *s.get("options", [])] if o != sku]
+               for s, sku in chosen if s.get("options")}
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    preset = quotation_templates.division_preset(tid, "Furniture", await _quote_settings(user))
+    pdf = await asyncio.to_thread(skits.render_pdf, kit=kit, card=card, pictures=pictures, sizes=sizes, options=options,
+                                  preset=preset, tenant_id=tid, office=await _get_settings(user), include_prices=include_prices)
+    await record_activity("studio_kit", kit["id"], "export", user, note="Kit PDF" + (" with prices" if include_prices else ""))
+    name = re.sub(r"[^A-Za-z0-9_-]+", "-", f"{kit.get('code', 'kit')}-v{kit.get('version', 1)}-{kit.get('name', '')}").strip("-")[:70]
+    return Response(content=pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{name or "kit"}.pdf"', "Cache-Control": "no-store"})
 
 
 # ══════════════════════════════════════════════════════════════════
