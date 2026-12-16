@@ -6,7 +6,7 @@ import api from "@/lib/api";
 // Bulk actions on Walk-ins (docs/BULK_ACTIONS.md): change who attends or the stage of the ticked walk-ins.
 jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn(), post: jest.fn(), put: jest.fn(), delete: jest.fn() },
   formatApiError: (d) => (typeof d === "string" ? d : "") }));
-jest.mock("react-router-dom", () => ({ useNavigate: () => jest.fn() }));
+jest.mock("react-router-dom", () => ({ useNavigate: () => jest.fn(), useSearchParams: () => [new URLSearchParams(), jest.fn()] }));
 jest.mock("@/components/Topbar", () => () => null);
 jest.mock("@/components/guide/GuideProvider", () => ({ EmptyTip: () => null }));
 jest.mock("@/components/ColumnFilters", () => () => null);

@@ -1,4 +1,5 @@
 import { useEffect, useState, useMemo, useRef } from "react";
+import { useSearchParams } from "react-router-dom";
 import { EmptyTip } from "@/components/guide/GuideProvider";
 import usePersistedState from "@/hooks/usePersistedState";
 import Topbar from "@/components/Topbar";
@@ -286,6 +287,15 @@ export default function Visitors() {
     setFindByName(false);
     setShow(true);
   };
+  // /visitors?new=1 (the "Log Visitor" shortcut on Home, Start and the Accounts desk) opens the form once, for logins
+  // that may add a walk-in, and tidies the address so a refresh or Back doesn't open it again.
+  const [searchParams, setSearchParams] = useSearchParams();
+  useEffect(() => {
+    if (searchParams.get("new") !== "1") return;
+    if (canDo("visitors", "create")) openNew();
+    searchParams.delete("new");
+    setSearchParams(searchParams, { replace: true });
+  }, [searchParams]);   // eslint-disable-line react-hooks/exhaustive-deps
   const openEdit = (v) => {
     setEditing(v);
     const legacy = splitLegacyName(v.name);

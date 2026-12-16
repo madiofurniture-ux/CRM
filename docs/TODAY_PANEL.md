@@ -31,3 +31,13 @@ test in `TodayPanel.test.jsx`.
 
 MADIO's panel is the same idea, made for a furniture and interiors business: it adds payments overdue and low stock,
 which a showroom manager watches every day, and every tile opens the existing list instead of a new screen.
+
+## Log Visitor shortcut
+
+Walk-ins are logged every day, so a **Log Visitor** button sits at the top of every launch page: Home (beside the
+dashboard strip, above Today), Start here and the Accounts desk. It opens `/visitors?new=1`, where the Visitors page
+opens the Log Visitor form at once (attended by whoever is logging it) and tidies the address so Back or a refresh
+doesn't open it again. It shows only to logins with the Visitors **create** grant (`canDo("visitors", "create")`),
+the same check the form itself relies on. Borrowed from Salesforce's Home quick actions and Dynamics 365's "+" quick
+create: the everyday new record is one tap from the first screen, not two menus deep.
+Files: `components/home/LogVisitorShortcut.jsx`, `pages/Visitors.jsx` (`?new=1`).

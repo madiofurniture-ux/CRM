@@ -6,6 +6,7 @@ import {
   Landmark, HandCoins, PackageCheck, ClipboardList, Truck, UserCog, Link2, Zap, Compass,
 } from "lucide-react";
 import Topbar from "@/components/Topbar";
+import LogVisitorShortcut from "@/components/home/LogVisitorShortcut";
 import { useAuth } from "@/context/AuthContext";
 import { useGuide } from "@/components/guide/GuideProvider";
 import { LAYOUT, PATHS, TASKS, guideRole, pathById, taskAvailable } from "@/lib/guides";
@@ -106,10 +107,15 @@ export default function StartHere() {
   return (
     <>
       <Topbar title="Start here" subtitle={`${first ? `Hello ${first}. ` : ""}Tap what you want to do. Every screen also has a Help button.`}
-        actions={canAccess("dashboard") && (
-          <button type="button" className="btn-ghost text-sm" onClick={() => navigate("/", { state: { fromStart: true } })} data-testid="start-dashboard">
-            <LayoutDashboard size={15} /> My dashboard
-          </button>
+        actions={(
+          <div className="flex flex-wrap items-center gap-2">
+            <LogVisitorShortcut />
+            {canAccess("dashboard") && (
+              <button type="button" className="btn-ghost text-sm" onClick={() => navigate("/", { state: { fromStart: true } })} data-testid="start-dashboard">
+                <LayoutDashboard size={15} /> My dashboard
+              </button>
+            )}
+          </div>
         )} />
       <div className="p-4 sm:p-6 space-y-6 max-w-6xl" data-testid="start-here">
         <section className="rounded-2xl border border-[var(--color-border,#e5e7eb)] bg-white p-4 space-y-3" data-testid="start-path">
