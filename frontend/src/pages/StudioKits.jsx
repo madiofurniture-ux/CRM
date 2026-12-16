@@ -39,6 +39,58 @@ function BandPill({ status }) {
   return <span className={`text-[11px] px-2 py-0.5 rounded-full ${BAND_TONE[status] || ""}`}>{BAND_SHORT[status] || status}</span>;
 }
 
+/** Landing-price holders: the four combos the CRM builds by itself (2BHK and 3BHK, static and recliner), taking
+ * pieces from the preferred collection first (Living Concepts, registered as Kraft International VE36, unless an
+ * admin chooses another) and the rest of the furniture for what it lacks. A combo someone edits or publishes is
+ * theirs and is never rebuilt. See docs/STUDIO_KITS.md. */
+function AutoCombos({ onBuilt }) {
+  const [meta, setMeta] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const read = useCallback(() => {
+    api.get("/studio/kits/templates", { skipCache: true }).then(({ data }) => setMeta(data)).catch(() => setMeta(null));
+  }, []);
+  useEffect(() => { read(); }, [read]);
+  const rebuild = async (body = {}) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const { data } = await api.post("/studio/kits/auto-combos", body);
+      const n = data.counts || {};
+      toast.success(`Combos rebuilt: ${n.made || 0} new, ${n.updated || 0} updated${n.kept ? `, ${n.kept} left as people changed them` : ""}.`);
+      onBuilt();
+      read();
+    } catch (x) { toast.error(errText(x)); } finally { setBusy(false); }
+  };
+  if (!meta?.auto) return null;
+  const a = meta.auto;
+  const coll = meta.collections.find((c) => c.id === a.collection);
+  const when = a.refreshed_at ? new Date(a.refreshed_at).toLocaleString() : "";
+  return (
+    <div className="max-w-3xl rounded border border-[var(--color-border)] bg-[var(--color-surface)] p-3 space-y-2" data-testid="kit-auto-combos">
+      <div className="text-sm font-semibold inline-flex items-center gap-1"><LayoutTemplate size={14} /> Combos that build themselves</div>
+      <p className="text-xs text-[var(--color-text-muted)]">
+        The CRM keeps four draft combos ready: 2BHK and 3BHK, with static or recliner sofas, priced for {money(meta.band.min)} to {money(meta.band.max)} before
+        GST. {coll ? `Pieces come from ${coll.label} first (${coll.products} products), and the rest of the furniture fills what it lacks.`
+          : a.collection ? "The preferred collection has no furniture with a price yet, so every piece comes from all furniture."
+            : "Every piece comes from all furniture."} They rebuild when the catalogue changes. Edit or publish one and it stays as you left it.
+        {when ? ` Last built ${when}.` : ""}
+      </p>
+      <div className="flex flex-wrap items-end gap-2">
+        {a.can_choose && (
+          <label className="text-xs text-[var(--color-text-muted)]">Take pieces first from
+            <select value={a.chosen} disabled={busy} onChange={(e) => rebuild({ collection: e.target.value })} className={`${field} mt-1 block`}>
+              <option value="">Living Concepts (found by itself)</option>
+              <option value="none">No preference: all furniture</option>
+              {meta.collections.map((c) => <option key={c.id} value={c.id}>{c.label} ({c.products})</option>)}
+            </select>
+          </label>
+        )}
+        <button type="button" disabled={busy} onClick={() => rebuild()} className={btn}>{busy ? "Building…" : "Rebuild now"}</button>
+      </div>
+    </div>
+  );
+}
+
 /** Landing-price holders: make a ready 2BHK / 3BHK combo from one collection (a supplier's catalogue in the
  * Virtual Catalogue, or all furniture), priced to land in the combo band. Makes Draft kits only. */
 function ComboMaker({ onMade }) {
@@ -249,6 +301,7 @@ function KitList() {
             <button type="submit" disabled={busy || !form.name.trim()} className={primary}><Plus size={14} /> {busy ? "Creating…" : "Create kit"}</button>
           </form>
         )}
+        {data?.can_manage && <AutoCombos onBuilt={load} />}
         {data?.can_manage && <ComboMaker onMade={load} />}
         <ArchitectLinks />
         {data?.can_set_rules && <KitRules />}

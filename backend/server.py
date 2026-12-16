@@ -30463,6 +30463,7 @@ async def commit_vendor_import(import_id: str, payload: dict, user: dict = Depen
                           after={"created": len(created), "updated": len(updated)},
                           note=f"Virtual catalogue: {len(created)} added, {len(updated)} updated from {imp.get('file_name', '')}")
     light = lambda d: _redact_virtual({k: v for k, v in d.items() if k != "images"}, user)  # noqa: E731
+    await _auto_combos_soon(user)        # the self-building flat combos read the new products on the next look
     return {"created": len(created), "updated": len(updated),
             "items": [light(d) for d in created] + [light(d) for d in updated]}
 
@@ -37574,12 +37575,132 @@ async def _combo_pool(collection: str, user: dict) -> list:
     return pool
 
 
+# Combos that build themselves (docs/STUDIO_KITS.md): four Draft combos (2BHK and 3BHK, static and recliner) kept
+# in step with the catalogue, taking pieces from the preferred collection first (the one chosen in Architect Studio,
+# else the supplier scombos.match_collection finds: Living Concepts, registered as Kraft International VE36) and
+# the rest of the furniture for what it lacks. Rebuilt when the kit list is opened and the build is more than
+# STUDIO_COMBO_STALE_SECONDS old and the catalogue has changed, after a vendor catalogue is added, and on
+# "Rebuild now". A combo someone has edited, published or retired is never touched again.
+STUDIO_COMBO_STALE_SECONDS = 30 * 60
+_STUDIO_COMBO_LOCKS: dict = {}
+
+
+async def _auto_combo_collection(user: dict) -> Optional[dict]:
+    """{id, code} of the collection the self-building combos prefer, or None (all furniture alike)."""
+    doc = await db.settings.find_one(tenancy.scope({"key": "studio_kits"}, "settings", user), {"_id": 0, "combo_collection": 1}) or {}
+    vendors = await db.vendors.find(tenancy.scope({}, "vendors", user), {"_id": 0, "id": 1, "code": 1, "name": 1}).to_list(2000)
+    chosen = str(doc.get("combo_collection") or "")
+    if chosen == "none":
+        return None
+    v = next((x for x in vendors if x.get("id") == chosen), None) if chosen else None
+    v = v or scombos.match_collection(vendors)
+    return {"id": v["id"], "code": v.get("code") or ""} if v else None
+
+
+async def _rebuild_auto_combos(user: dict, *, force: bool = False) -> dict:
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    async with _STUDIO_COMBO_LOCKS.setdefault(tid, asyncio.Lock()):
+        skey = tenancy.scope({"key": "studio_combos_state"}, "settings", user)
+        state = await db.settings.find_one(skey, {"_id": 0}) or {}
+        if not force and state.get("refreshed_at"):
+            from datetime import datetime as _dt, timezone as _tz
+            try:
+                age = (_dt.now(_tz.utc) - _dt.fromisoformat(state["refreshed_at"])).total_seconds()
+            except ValueError:
+                age = STUDIO_COMBO_STALE_SECONDS + 1
+            if age < STUDIO_COMBO_STALE_SECONDS:
+                return {"skipped": True, **{k: state.get(k) for k in ("refreshed_at", "counts", "collection_code", "preferred")}}
+        coll = await _auto_combo_collection(user)
+        pool = await _combo_pool("", user)
+        prefer: set = set()
+        if coll:
+            async for v in db.virtual_items.find(tenancy.scope({"vendor_id": coll["id"], "status": {"$ne": "Archived"},
+                                                                "mrp": {"$gt": 0}}, "virtual_items", user), {"_id": 0, "sku": 1}):
+                if v.get("sku"):
+                    prefer.add(v["sku"])
+        label = (coll or {}).get("code") or ("the chosen collection" if coll else "")
+        fp = scombos.fingerprint(pool, prefer) + "|" + ((coll or {}).get("id") or "")
+        saved = await db.studio_kits.find(tenancy.scope({"combo.auto": True}, "studio_kits", user), {"_id": 0}).to_list(500)
+        now = now_iso()
+        counts = {"made": 0, "updated": 0, "kept": 0, "unchanged": 0, "skipped": 0}
+        if force or fp != state.get("fingerprint") or not saved:
+            settings = await _kit_settings(user)
+            band = (settings.get("band_min") or scombos.COMBO_BAND[0], settings.get("band_max") or scombos.COMBO_BAND[1])
+            if band[0] < scombos.COMBO_BAND[0] / 2 or band[1] < band[0]:
+                band = scombos.COMBO_BAND
+            for plan, tpl, style in scombos.AUTO_PLANS:
+                mine = [k for k in saved if (k.get("combo") or {}).get("plan") == plan]
+                live = next((k for k in mine if k.get("status") == "Draft"
+                             and k.get("revision") == (k.get("combo") or {}).get("auto_revision")), None)
+                if mine and not live:                 # edited, published or retired by a person: theirs now
+                    counts["kept"] += 1
+                    continue
+                try:
+                    filled = scombos.fill(tpl, pool, style=style, band=band, make_id=new_id, prefer=prefer, prefer_label=label)
+                    fields = skits.clean_fields(filled["fields"], partial=False)
+                    slots = skits.clean_slots(filled["slots"], new_id)
+                except (scombos.ComboError, skits.KitError):
+                    counts["skipped"] += 1
+                    continue
+                combo = {"template": tpl, "sofa_style": style, "collection": (coll or {}).get("id") or "",
+                         "gaps": filled["gaps"], "notes": filled["notes"], "auto": True, "plan": plan, "built_at": now}
+                if live:
+                    rev = int(live.get("revision") or 1)
+                    res = await db.studio_kits.update_one(
+                        tenancy.scope({"id": live["id"], "status": "Draft", "revision": rev}, "studio_kits", user),
+                        {"$set": {**fields, "slots": slots, "combo": {**combo, "auto_revision": rev + 1},
+                                  "updated_at": now, "updated_by": "Combos that build themselves"},
+                         "$inc": {"revision": 1}})
+                    counts["updated" if res.matched_count else "kept"] += 1
+                else:
+                    await _kit_insert(fields, slots, user, {"combo": {**combo, "auto_revision": 1}})
+                    counts["made"] += 1
+        else:
+            counts["unchanged"] = len(saved)
+        st = {"key": "studio_combos_state", "refreshed_at": now, "fingerprint": fp, "counts": counts,
+              "collection_code": label, "preferred": len(prefer)}
+        await db.settings.update_one(skey, {"$set": tenancy.stamp(dict(st), "settings", user)}, upsert=True)
+        return {"skipped": False, **{k: st[k] for k in ("refreshed_at", "counts", "collection_code", "preferred")}}
+
+
+async def _auto_combos_soon(user: dict) -> None:
+    """A catalogue changed: the next look at the kit list rebuilds the combos."""
+    await db.settings.update_one(tenancy.scope({"key": "studio_combos_state"}, "settings", user),
+                                 {"$set": {"refreshed_at": ""}})
+
+
 @api.get("/studio/kits/templates")
 async def studio_kit_templates(user: dict = Depends(get_current_user)):
     await _kit_access(user, manage=True)
+    state = await db.settings.find_one(tenancy.scope({"key": "studio_combos_state"}, "settings", user), {"_id": 0}) or {}
+    coll = await _auto_combo_collection(user)
+    doc = await db.settings.find_one(tenancy.scope({"key": "studio_kits"}, "settings", user), {"_id": 0, "combo_collection": 1}) or {}
     return {"templates": scombos.template_list(), "sofa_styles": list(scombos.SOFA_STYLES),
             "band": {"min": scombos.COMBO_BAND[0], "max": scombos.COMBO_BAND[1]},
-            "collections": await _combo_collections(user)}
+            "collections": await _combo_collections(user),
+            "auto": {"collection": (coll or {}).get("id") or "", "chosen": doc.get("combo_collection") or "",
+                     "refreshed_at": state.get("refreshed_at") or "", "counts": state.get("counts") or {},
+                     "preferred": state.get("preferred") or 0,
+                     "can_choose": user.get("role") == "admin" and _can_see_cost_prices(user)}}
+
+
+@api.post("/studio/kits/auto-combos")
+async def studio_kit_auto_combos(payload: dict = None, user: dict = Depends(get_current_user)):
+    """Rebuild the self-building combos now. An admin may also choose the collection they prefer:
+    {collection: vendor id, "" = find Living Concepts (Kraft International VE36) by itself, "none" = all furniture}."""
+    await _kit_access(user, manage=True)
+    payload = payload or {}
+    if "collection" in payload:
+        if user.get("role") != "admin":
+            raise HTTPException(status_code=403, detail="Only an admin can choose the combos' collection")
+        chosen = str(payload.get("collection") or "").strip()[:60]
+        if chosen not in ("", "none") and chosen not in {c["id"] for c in await _combo_collections(user)}:
+            raise HTTPException(status_code=400, detail="That collection has no furniture in the Virtual Catalogue")
+        await db.settings.update_one(tenancy.scope({"key": "studio_kits"}, "settings", user),
+                                     {"$set": {"key": "studio_kits", "combo_collection": chosen, "updated_at": now_iso()},
+                                      "$setOnInsert": {"id": new_id(), "tenant_id": tenancy.tenant_of(user)}}, upsert=True)
+        await _audit("studio_kit_settings", user, "combo collection changed")
+    return await _rebuild_auto_combos(user, force=True)
 
 
 @api.post("/studio/kits/from-template")
@@ -37615,6 +37736,11 @@ async def studio_kit_from_template(payload: dict, user: dict = Depends(get_curre
 async def studio_kits_list(status: str = "", q: str = "", user: dict = Depends(get_current_user)):
     roles = await _kit_access(user)
     query: dict = {}
+    if _can_see_cost_prices(user):           # the combos that build themselves, kept in step with the catalogue
+        try:
+            await _rebuild_auto_combos(user)
+        except Exception:                    # never stop the list over it
+            logger.exception("auto combos rebuild failed")
     if not _can_see_cost_prices(user):
         query["status"] = "Published"
     elif status in skits.STATUSES:
@@ -37789,6 +37915,8 @@ async def studio_kit_new_version(kit_id: str, user: dict = Depends(get_current_u
         copy.update(id=new_id(), family=family, version=max([int(v or 0) for v in versions] + [0]) + 1, status="Draft",
                     revision=1, created_at=now, created_by=user.get("name", ""), updated_at=now,
                     updated_by=user.get("name", ""), based_on=kit["id"])
+        if (copy.get("combo") or {}).get("auto"):     # a person's own version now: never rebuilt by itself
+            copy["combo"] = {**copy["combo"], "auto": False}
         tenancy.stamp(copy, "studio_kits", user)
         await db.studio_kits.insert_one(dict(copy))
     copy.pop("_id", None)

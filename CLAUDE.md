@@ -537,6 +537,8 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   Flat combos (`backend/studio_combos.py`, `POST /studio/kits/from-template`): 2BHK / 3BHK templates filled from one supplier's
   collection (vendor_id) into a Draft kit in a 5-6 lakh band (selling price, never cost); gaps named not invented; `card.swaps` = each
   swap's price effect and band; the kit list carries price + band for people who see prices.
+  Combos that build themselves: four `combo.auto` Draft kits (AUTO_PLANS) rebuilt from the preferred collection (admin choice, else
+  vendor matching VE36/kraft = Living Concepts) plus all furniture; edited/published ones never touched (docs/STUDIO_KITS.md).
   Architect portal (`backend/studio_portal.py`, docs/STUDIO_PORTAL.md): `studio_partner_links` (stp_ token per architect, expiry,
   switch off) and `studio_client_links` (stc_, one kit for a client); public `/public/studio/...` and `/public/studio-client/...`
   replies are WHITELISTS of selling-price fields; a client's enquiry makes one lead with the architect as Reference.

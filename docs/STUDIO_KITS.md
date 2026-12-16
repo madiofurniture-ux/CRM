@@ -118,6 +118,24 @@ To fill combos from Living Concepts: add the vendor (Master Data → Vendors & A
 its catalogue (Virtual Catalogue → Import vendor catalogue, division Furniture, markup), review and add the products,
 then Make a ready flat combo with that collection.
 
+### Combos that build themselves
+
+Jags, 16 Dec 2026: "it does build automatically . It should also consider the LC collection I shared . Vendor
+registration name for LC is Kraft international VE36".
+
+- The CRM keeps four Draft combos ready (`scombos.AUTO_PLANS`): 2BHK and 3BHK, each with static or recliner sofas,
+  marked `combo.auto` with `combo.plan`.
+- Pieces come from the preferred collection first: the one an admin chose (`settings.studio_kits.combo_collection`;
+  `"none"` = no preference), else the vendor `scombos.match_collection` finds by code or name ("VE36", "kraft").
+  The collection fills a piece when one of its products fits as well as anything else does; otherwise the rest of
+  the furniture (Virtual Catalogue and stock) fills it, said in the combo's notes. Swap choices list it first.
+- Rebuilt when a landing-price holder opens the kit list and the last build is over 30 minutes old and the catalogue
+  (skus, prices, names) has changed (`scombos.fingerprint`); after a vendor catalogue is added; and on "Rebuild now"
+  (`POST /studio/kits/auto-combos`, admin may pass `collection`). State in `settings.studio_combos_state`.
+- A combo someone edited (revision moved past `combo.auto_revision`), published or retired is theirs and is never
+  touched again; a new version of a combo is not marked auto. A deleted auto draft comes back on the next build.
+- Sales people never trigger a build and see only published kits, at selling prices.
+
 ## Still to come (from the brainstorm)
 
 HD pictures (Atlas free tier can't hold them; needs picture storage), a public kit page, kits from product sets,
