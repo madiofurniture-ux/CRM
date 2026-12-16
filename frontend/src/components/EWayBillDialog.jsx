@@ -5,8 +5,8 @@ import api, { formatApiError } from "@/lib/api";
 import { inrFull, fmtDate } from "@/lib/format";
 import { GST_STATES } from "@/lib/gstPlaces";
 
-/** E-way bill for one issued tax invoice (docs/EWAY_BILL.md). Part A comes from the invoice and Master Data → Company
- * & GST; Part B (transport) is typed here. "Download NIC JSON" gives the file for bulk upload at ewaybillgst.gov.in;
+/** E-way bill for one issued tax invoice or one delivery challan (docs/EWAY_BILL.md). Part A comes from the document
+ * and Master Data → Company & GST (a challan is valued at its order's selling rates); Part B (transport) is typed here. "Download NIC JSON" gives the file for bulk upload at ewaybillgst.gov.in;
  * the number the portal gives is typed back so the bill shows as Generated with its validity. The server runs every
  * check again and refuses the file while anything is missing. */
 
@@ -24,10 +24,37 @@ export function ewayRequirement(inv, threshold) {
 }
 
 const MODES = ["Road", "Rail", "Air", "Ship"];
-const SUB_TYPES = ["Supply", "Job Work", "Sales Return", "Exhibition or Fairs", "For Own Use", "Others"];
+// The sub-types the portal takes with each document (backend eway_bill.ALLOWED_DOCS).
+const SUB_TYPES = {
+  "Tax Invoice": { Outward: ["Supply", "Others"], Inward: ["Supply", "Others"] },
+  "Delivery Challan": {
+    Outward: ["Others", "Job Work", "For Own Use", "Exhibition or Fairs", "Line Sales", "Recipient Not Known"],
+    Inward: ["Others", "Sales Return", "For Own Use", "Exhibition or Fairs"],
+  },
+};
 const STEPS = ["Draft", "JSON Exported", "Generated"];
+const EXPIRY_TONE = { Valid: "bg-emerald-50 text-emerald-800 border-emerald-300", "Expiring soon": "bg-amber-50 text-amber-900 border-amber-300",
+  Expired: "bg-[var(--danger-soft)] text-[var(--danger)] border-[var(--danger)]", Delivered: "bg-[var(--surface-2)] text-[var(--ink-2)] border-[var(--border)]" };
 
-export default function EWayBillDialog({ invoice, onClose, onChanged }) {
+/** A small chip for lists: number, and how it stands against its validity. */
+export function EwayChip({ row }) {
+  if (!row) return null;
+  if (row.status !== "Generated") {
+    return <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[var(--surface-2)] text-[var(--ink-3)]">EWB {row.status}</span>;
+  }
+  const state = row.expiry?.state || "Valid";
+  const tone = EXPIRY_TONE[state] || EXPIRY_TONE.Valid;
+  const title = state === "Delivered" ? "Goods delivered" : `Valid until ${new Date(row.valid_until).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" })}`;
+  return (
+    <span className={`text-[10px] px-1.5 py-0.5 rounded-full border font-mono ${tone}`} title={title} data-testid="eway-chip">
+      EWB {row.ewb_no}{state !== "Valid" && state !== "Delivered" ? ` · ${state}` : ""}
+    </span>
+  );
+}
+
+export default function EWayBillDialog({ invoice, challan, onClose, onChanged }) {
+  const doc = invoice || challan;
+  const base = invoice ? `/invoices/${invoice.id}/eway-bill` : `/delivery-challans/${challan.id}/eway-bill`;
   const [view, setView] = useState(null);
   const [form, setForm] = useState(null);
   const [busy, setBusy] = useState("");
@@ -41,9 +68,9 @@ export default function EWayBillDialog({ invoice, onClose, onChanged }) {
     setForm({ ...e, ship_to: { ...(e.ship_to || {}) } });
   };
   useEffect(() => {
-    api.get(`/invoices/${invoice.id}/eway-bill`, { skipCache: true }).then(({ data }) => take(data))
+    api.get(base, { skipCache: true }).then(({ data }) => take(data))
       .catch((e) => { toast.error(formatApiError(e.response?.data?.detail) || "Couldn't open the e-way bill"); onClose(); });
-  }, [invoice.id]);  // eslint-disable-line react-hooks/exhaustive-deps
+  }, [doc.id]);  // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!view || !form) return null;
   const ewb = view.eway_bill;
@@ -51,7 +78,10 @@ export default function EWayBillDialog({ invoice, onClose, onChanged }) {
   const cancelled = ewb.status === "Cancelled";
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
   const setShip = (k, v) => setForm((f) => ({ ...f, ship_to: { ...f.ship_to, [k]: v } }));
-  const inv = view.invoice;
+  const inv = view.document || view.invoice;
+  const isChallan = view.kind === "challan";
+  const subTypes = SUB_TYPES[form.doc_type]?.[form.supply_type] || SUB_TYPES["Tax Invoice"].Outward;
+  const exp = view.expiry;
   const place = (view.places || []).find((p) => p.id === form.dispatch_place_id);
 
   const body = () => {
@@ -59,7 +89,8 @@ export default function EWayBillDialog({ invoice, onClose, onChanged }) {
       transporter_id: form.transporter_id || "", vehicle_no: form.vehicle_no || "", vehicle_type: form.vehicle_type || "Regular",
       trans_doc_no: form.trans_doc_no || "", trans_doc_date: form.trans_doc_date || "" };
     if (!generated) Object.assign(b, { dispatch_place_id: form.dispatch_place_id || null, ship_to: form.ship_to,
-      sub_supply_type: form.sub_supply_type, doc_type: form.doc_type, supply_type: form.supply_type });
+      sub_supply_type: form.sub_supply_type, sub_supply_desc: form.sub_supply_desc || "", supply_type: form.supply_type,
+      ...(isChallan ? {} : { doc_type: form.doc_type }) });
     return b;
   };
   const call = async (label, fn) => {
@@ -72,27 +103,27 @@ export default function EWayBillDialog({ invoice, onClose, onChanged }) {
     } finally { setBusy(""); }
   };
   const save = () => call("save", async () => {
-    const { data } = await api.put(`/invoices/${invoice.id}/eway-bill`, body());
+    const { data } = await api.put(base, body());
     take(data);
     toast.success(data.errors.length ? "Saved. A few details are still missing." : "Saved");
   });
   const download = () => call("json", async () => {
-    const { data: saved } = await api.put(`/invoices/${invoice.id}/eway-bill`, body());
+    const { data: saved } = await api.put(base, body());
     take(saved);
-    const { data } = await api.post(`/invoices/${invoice.id}/eway-bill/export`);
+    const { data } = await api.post(`${base}/export`);
     const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
     const a = document.createElement("a");
     a.href = url;
-    a.download = `EWB-${String(inv.invoice_no || "invoice").replace(/[^A-Za-z0-9-]+/g, "-")}.json`;
+    a.download = `EWB-${String(inv.invoice_no || (isChallan ? "challan" : "invoice")).replace(/[^A-Za-z0-9-]+/g, "-")}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    const { data: fresh } = await api.get(`/invoices/${invoice.id}/eway-bill`, { skipCache: true });
+    const { data: fresh } = await api.get(base, { skipCache: true });
     take(fresh);
     toast.success("File downloaded. Upload it at ewaybillgst.gov.in (Generate → Bulk), then type the number here.");
   });
   const markGenerated = () => call("gen", async () => {
     const at = ewbAt ? new Date(ewbAt).toISOString() : "";
-    const { data } = await api.post(`/invoices/${invoice.id}/eway-bill/generated`, { ewb_no: ewbNo, ewb_date: at });
+    const { data } = await api.post(`${base}/generated`, { ewb_no: ewbNo, ewb_date: at });
     take(data);
     toast.success(`E-way bill ${data.eway_bill.ewb_no} recorded`);
   });
@@ -100,7 +131,7 @@ export default function EWayBillDialog({ invoice, onClose, onChanged }) {
     const reason = window.prompt("Cancelled on the portal? Say why (for example: order cancelled, data entry mistake).");
     if (!reason) return;
     call("cancel", async () => {
-      const { data } = await api.post(`/invoices/${invoice.id}/eway-bill/cancel`, { reason });
+      const { data } = await api.post(`${base}/cancel`, { reason });
       take(data);
       toast.success("E-way bill marked cancelled");
     });
@@ -134,33 +165,52 @@ export default function EWayBillDialog({ invoice, onClose, onChanged }) {
             </span>
           </div>
           {generated && (
-            <div className="rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm" data-testid="eway-generated">
-              E-way bill <b className="font-mono">{ewb.ewb_no}</b>, valid until <b>{new Date(ewb.valid_until).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" })}</b>.
-              Only the transport can change now; change the vehicle on the portal too.
+            <div className={`rounded-lg border px-4 py-3 text-sm ${EXPIRY_TONE[exp?.state] || EXPIRY_TONE.Valid}`} data-testid="eway-generated">
+              E-way bill <b className="font-mono">{ewb.ewb_no}</b>, valid until <b>{new Date(ewb.valid_until).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" })}</b>
+              {exp?.state === "Expired" && " has expired."}
+              {exp?.state === "Expiring soon" && ` expires in about ${Math.max(0, Math.round(exp.hours_left))} hours.`}
+              {exp?.state === "Delivered" && ". The goods have been delivered."}
+              {(!exp?.state || exp.state === "Valid") && "."}
+              {exp?.can_extend && " If the goods are still on the way, extend it on the portal (Part B → Extend validity) and record the new number here."}
+              {" "}Only the transport can change now; change the vehicle on the portal too.
+            </div>
+          )}
+          {view.notes?.length > 0 && (
+            <div className="rounded-lg border border-sky-300 bg-sky-50 px-4 py-3 text-sm text-sky-900" data-testid="eway-notes">
+              {view.notes.map((n) => <div key={n}>{n}</div>)}
             </div>
           )}
 
           <section className="space-y-3">
-            <div className="text-sm font-semibold">Part A · from the invoice</div>
+            <div className="text-sm font-semibold">Part A · from the {isChallan ? "delivery challan" : "invoice"}</div>
             <div className="grid grid-cols-2 md:grid-cols-3 gap-3 text-sm">
               <Info l="Supplier GSTIN" v={view.company.gstin || "Not set in Master Data"} warn={!view.company.gstin} />
               <Info l="Recipient GSTIN" v={inv.gstin || "URP (unregistered)"} />
               <Info l="Place of supply" v={inv.place_of_supply} />
               <Info l="Document" v={`${form.doc_type} ${inv.invoice_no} · ${fmtDate(inv.date)}`} />
-              <Info l="Taxable value" v={inrFull(inv.subtotal)} />
+              <Info l={isChallan ? "Taxable value (order rates)" : "Taxable value"} v={inrFull(inv.subtotal)} />
               <Info l={inv.is_igst ? "IGST" : "CGST + SGST"} v={inrFull(inv.is_igst ? inv.igst : (inv.cgst || 0) + (inv.sgst || 0))} />
             </div>
             <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
               <label className={lbl}>Supply type
-                <select className={field} value={form.supply_type} disabled={generated || cancelled} onChange={(e) => set("supply_type", e.target.value)}>
+                <select className={field} value={form.supply_type} disabled={generated || cancelled}
+                        onChange={(e) => { const st = e.target.value; setForm((f) => ({ ...f, supply_type: st,
+                          sub_supply_type: (SUB_TYPES[f.doc_type]?.[st] || []).includes(f.sub_supply_type) ? f.sub_supply_type : (SUB_TYPES[f.doc_type]?.[st] || ["Supply"])[0] })); }}>
                   <option>Outward</option><option>Inward</option>
                 </select>
               </label>
               <label className={lbl}>Sub-type
-                <select className={field} value={form.sub_supply_type} disabled={generated || cancelled} onChange={(e) => set("sub_supply_type", e.target.value)}>
-                  {SUB_TYPES.map((s) => <option key={s}>{s}</option>)}
+                <select className={field} value={form.sub_supply_type} disabled={generated || cancelled} onChange={(e) => set("sub_supply_type", e.target.value)} data-testid="eway-subtype">
+                  {!subTypes.includes(form.sub_supply_type) && <option>{form.sub_supply_type}</option>}
+                  {subTypes.map((s) => <option key={s}>{s}</option>)}
                 </select>
               </label>
+              {form.sub_supply_type === "Others" && (
+                <label className={lbl}>Describe the supply
+                  <input className={field} maxLength={20} placeholder="Delivery to buyer" value={form.sub_supply_desc || ""} disabled={generated || cancelled}
+                         onChange={(e) => set("sub_supply_desc", e.target.value)} data-testid="eway-subdesc" />
+                </label>
+              )}
               <label className={lbl}>Dispatch from
                 <select className={field} value={form.dispatch_place_id || ""} disabled={generated || cancelled}
                         onChange={(e) => set("dispatch_place_id", e.target.value)} data-testid="eway-dispatch">
@@ -198,6 +248,12 @@ export default function EWayBillDialog({ invoice, onClose, onChanged }) {
               <label className={lbl}>Distance (km)
                 <input type="number" min="1" max="4000" className={field} value={form.distance_km || ""} disabled={cancelled}
                        onChange={(e) => set("distance_km", e.target.value)} data-testid="eway-distance" />
+                {view.distance_hint && !cancelled && Number(form.distance_km) !== view.distance_hint && (
+                  <button type="button" className="mt-1 text-[11px] normal-case tracking-normal font-normal text-[var(--brand)] underline"
+                          onClick={() => set("distance_km", view.distance_hint)} data-testid="eway-distance-hint">
+                    Last time between these PIN codes: {view.distance_hint} km
+                  </button>
+                )}
               </label>
               <label className={lbl}>Vehicle type
                 <select className={field} value={form.vehicle_type} disabled={cancelled} onChange={(e) => set("vehicle_type", e.target.value)}>
@@ -279,7 +335,7 @@ function EWaySlip({ view, onClose }) {
     return () => document.body.classList.remove("printing");
   }, []);
   const e = view.eway_bill;
-  const inv = view.invoice;
+  const inv = view.document || view.invoice;
   const place = (view.places || []).find((p) => p.id === e.dispatch_place_id) || {};
   const ship = e.ship_to || {};
   const row = (l, v) => <tr><td className="py-1 pr-4 text-[var(--ink-3)] align-top">{l}</td><td className="py-1 font-medium">{v || "—"}</td></tr>;
@@ -297,6 +353,7 @@ function EWaySlip({ view, onClose }) {
             {row("Recipient", `${inv.customer} · GSTIN ${inv.gstin || "URP"}`)}
             {row("Ship to", [ship.name, ship.address1 || inv.billing_address, ship.address2, ship.place, ship.pincode, ship.state || inv.place_of_supply].filter(Boolean).join(", "))}
             {row("Document", `${e.doc_type} ${inv.invoice_no} dated ${fmtDate(inv.date)}`)}
+            {row("Supply", [e.supply_type, e.sub_supply_type, e.sub_supply_type === "Others" ? e.sub_supply_desc : ""].filter(Boolean).join(" · "))}
             {row("Value", `${inrFull(inv.total)} (taxable ${inrFull(inv.subtotal)})`)}
             {row("Transport", [e.trans_mode, e.distance_km ? `${e.distance_km} km` : "", e.vehicle_no, e.vehicle_type === "ODC" ? "ODC" : ""].filter(Boolean).join(" · "))}
             {row("Transporter", [e.transporter_name, e.transporter_id].filter(Boolean).join(" · "))}
