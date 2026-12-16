@@ -19075,6 +19075,30 @@ async def analytics_pulse(division: str = "", user: dict = Depends(get_current_u
     return out
 
 
+@api.get("/analytics/division-metrics")
+async def analytics_division_metrics(user: dict = Depends(get_current_user)):
+    """Walk-ins, leads, quotations and sales by division for this week, last week, this month, last month and this
+    financial year, plus month by month (business_pulse.division_metrics). Quotation and sale values are before GST;
+    no receipts, so no cash component. Within the caller's Role scope on `analytics`."""
+    roles = await _require_permission("analytics", "view", user)
+    owners = await _scope_owners(user, roles, "analytics")
+    mine = lambda field: None if owners is None else {field: {"$in": owners}}      # noqa: E731
+
+    async def fetch(coll: str, query: dict = None, projection: dict = None) -> list:
+        return await db[coll].find(tenancy.scope(query or {}, coll, user), projection).to_list(50000)
+
+    sales, quotes, leads, visitors = await asyncio.gather(
+        fetch("sales", mine("by_user"), {"_id": 0, "date": 1, "division": 1, "value": 1, "tax_total": 1,
+                                         "status": 1, "stage": 1}),
+        fetch("quotes", mine("by_user"), {"_id": 0, "date": 1, "division": 1, "grand_total": 1, "tax_total": 1,
+                                          "before_tax": 1, "value": 1}),
+        fetch("leads", mine("assigned_to"), {"_id": 0, "date": 1, "division": 1, "divisions": 1}),
+        fetch("visitors", mine("attend_person"), {"_id": 0, "date": 1, "division": 1, "divisions": 1}))
+    out = pulse.division_metrics(sales, quotes, leads, visitors, today=_ist_today())
+    out["scope"] = "all" if owners is None else ("mine" if len(owners) == 1 else "team")
+    return out
+
+
 @api.get("/analytics/tracker")
 async def analytics_tracker(division: str = "MAP", start: str = "", end: str = "",
                             user: dict = Depends(get_current_user)):
