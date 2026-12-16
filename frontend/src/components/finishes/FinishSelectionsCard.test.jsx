@@ -36,3 +36,16 @@ test("lists finishes, adds one and records the customer's approval", async () =>
   await flush();
   expect(api.post).toHaveBeenCalledWith("/finish-selections/s1/approve", { approved_by_customer: "ZZ Client" });
 });
+
+test("on a walk-in's plaster quotation, finishes are chosen on the quotation and put on its lines", async () => {
+  api.get.mockResolvedValue({ data: [{ id: "s2", shade: "ZZ Ivory", status: "Approved", approved_by_customer: "Ravi" }] });
+  api.post.mockResolvedValue({ data: { updated: 2, lines: 2 } });
+  const onApplied = jest.fn();
+  await act(async () => root.render(<FinishSelectionsCard quoteId="Q1" canApply onApplied={onApplied} testid="qf" />));
+  await flush();
+  expect(api.get).toHaveBeenCalledWith("/finish-selections?quote_id=Q1", { skipCache: true });
+  await act(async () => el.querySelector("[data-testid=qf-apply]").click());
+  await flush();
+  expect(api.post).toHaveBeenCalledWith("/quotes/Q1/finishes/apply", { finish_selection_id: "s2" });
+  expect(onApplied).toHaveBeenCalled();
+});

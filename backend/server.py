@@ -20378,17 +20378,38 @@ async def _check_finishes_for_order(quote: dict, user: dict) -> None:
             "finish: " + "; ".join(problems[:10])))
 
 
-async def _finish_or_404(sel_id: str, user: dict) -> dict:
+async def _finish_or_404(sel_id: str, user: dict, action: str = "") -> dict:
+    """A finish chosen on a project rides the projects grant. One chosen while quoting, before there is a project
+    (a walk-in's Madio Architectural Plasters quotation), rides the quotation's grant instead."""
     sel = await db.finish_selections.find_one(tenancy.scope({"id": sel_id}, "finish_selections", user), {"_id": 0})
     if not sel:
         raise HTTPException(status_code=404, detail="Finish selection not found")
-    await _project_or_404(sel.get("project_id", ""), user)
+    if sel.get("project_id"):
+        if action:
+            await _require_permission("projects", action, user)
+        await _project_or_404(sel.get("project_id", ""), user)
+    else:
+        if action:
+            await _require_permission("quotes", "edit" if action in ("edit", "create") else action, user)
+        await _quote_or_404(sel.get("quote_id", ""), user)
     return sel
 
 
 @api.get("/finish-selections")
 async def list_finish_selections(project_id: str = "", quote_id: str = "", status: str = "",
                                  user: dict = Depends(get_current_user)):
+    if quote_id and not project_id:
+        # A quotation's finishes: its own, and its project's if it has one. Rides the quotation's grant.
+        await _require_permission("quotes", "view", user)
+        quote = await _quote_or_404(quote_id, user)
+        ors: list = [{"quote_id": quote_id}]
+        if quote.get("project_id"):
+            ors.append({"project_id": quote["project_id"]})
+        q2: dict = {"$or": ors}
+        if status:
+            q2["status"] = status
+        return await db.finish_selections.find(tenancy.scope(q2, "finish_selections", user), {"_id": 0}) \
+            .sort("created_at", 1).to_list(2000)
     await _require_permission("projects", "view", user)
     q: dict = {k: v for k, v in (("project_id", project_id), ("quote_id", quote_id), ("status", status)) if v}
     visible = await _visible_project_ids(user)
@@ -20400,8 +20421,10 @@ async def list_finish_selections(project_id: str = "", quote_id: str = "", statu
 
 @api.post("/finish-selections")
 async def create_finish_selection(body: dict, user: dict = Depends(get_current_user)):
-    await _require_permission("projects", "create", user)
     body = body or {}
+    if not body.get("project_id") and body.get("quote_id"):
+        return await _create_quote_finish(body, user)
+    await _require_permission("projects", "create", user)
     project = await _project_or_404(str(body.get("project_id") or ""), user)
     if not fin.is_map(project.get("division")):
         raise HTTPException(status_code=400, detail="Finish selections are for Madio Architectural Plasters projects")
@@ -20431,10 +20454,59 @@ async def create_finish_selection(body: dict, user: dict = Depends(get_current_u
     return doc
 
 
+async def _create_quote_finish(body: dict, user: dict) -> dict:
+    """A finish proposed while quoting a Madio Architectural Plasters job that has no project yet (a walk-in). Convert
+    to Sale moves it onto the order's project."""
+    await _require_permission("quotes", "edit", user)
+    quote = await _quote_or_404(str(body.get("quote_id") or ""), user)
+    if not fin.is_map(quote.get("division")):
+        raise HTTPException(status_code=400, detail="Finish selections are for Madio Architectural Plasters quotations")
+    sample_id = str(body.get("sample_id") or "")
+    if sample_id and not await db.samples.find_one(tenancy.scope({"id": sample_id}, "samples", user), {"_id": 1}):
+        raise HTTPException(status_code=400, detail="That sample isn't in the Sample Library")
+    try:
+        fields = fin.clean(body)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    now = now_iso()
+    doc = {"id": new_id(), "created_at": now, "updated_at": now, "created_by_id": user.get("id", ""),
+           "project_id": quote.get("project_id", "") or "", "quote_id": quote["id"], "sample_id": sample_id,
+           "customer_id": quote.get("customer_id", ""), "division": ops.normalize_division(quote.get("division")),
+           "shade": "", "code": "", "texture": "", "sheen": "", "area_name": "", "area_sqft": 0.0, "notes": "",
+           **fields, "status": fin.PROPOSED, "approved_by_customer": "", "approved_at": "", "approved_by_id": "",
+           "approval_photo": "", "rejected_reason": ""}
+    tenancy.stamp(doc, "finish_selections", user)
+    await db.finish_selections.insert_one(dict(doc))
+    doc.pop("_id", None)
+    return doc
+
+
+@api.post("/quotes/{quote_id}/finishes/apply")
+async def apply_finish_to_quote_lines(quote_id: str, body: dict, user: dict = Depends(get_current_user)):
+    """{finish_selection_id, all?}: put this finish on the quotation's current lines that have none (all: every line),
+    so the customer's approved finish covers the order. Only a finish of this quotation or its project."""
+    await _require_permission("quotes", "edit", user)
+    quote = await _quote_or_404(quote_id, user)
+    if await db.sales.find_one(tenancy.scope({"quote_id": quote_id}, "sales", user), {"_id": 1}):
+        raise HTTPException(status_code=409, detail="This quotation is already an order")
+    fid = str((body or {}).get("finish_selection_id") or "")
+    ors: list = [{"quote_id": quote_id}] + ([{"project_id": quote["project_id"]}] if quote.get("project_id") else [])
+    sel = await db.finish_selections.find_one(tenancy.scope({"id": fid, "$or": ors}, "finish_selections", user),
+                                              {"_id": 0})
+    if not sel:
+        raise HTTPException(status_code=404, detail="That finish isn't on this quotation or its project")
+    version = int(quote.get("version") or 1)
+    lines = [l for l in await _quote_lines(quote_id, user) if int(l.get("version") or 1) == version]
+    ids = [l["id"] for l in lines if (body or {}).get("all") or not l.get("finish_selection_id")]
+    if ids:
+        await db.quote_lines.update_many(tenancy.scope({"id": {"$in": ids}}, "quote_lines", user),
+                                         {"$set": {"finish_selection_id": fid, "updated_at": now_iso()}})
+    return {"updated": len(ids), "lines": len(lines)}
+
+
 @api.put("/finish-selections/{sel_id}")
 async def update_finish_selection(sel_id: str, body: dict, user: dict = Depends(get_current_user)):
-    await _require_permission("projects", "edit", user)
-    sel = await _finish_or_404(sel_id, user)
+    sel = await _finish_or_404(sel_id, user, "edit")
     try:
         patch = fin.clean(body or {}, sel)
     except ValueError as e:
@@ -20449,8 +20521,7 @@ async def update_finish_selection(sel_id: str, body: dict, user: dict = Depends(
 @api.post("/finish-selections/{sel_id}/approve")
 async def approve_finish_selection(sel_id: str, body: dict, user: dict = Depends(get_current_user)):
     """The customer approved this finish: their name, and a photo of the signed board (a document id) if there is one."""
-    await _require_permission("projects", "edit", user)
-    sel = await _finish_or_404(sel_id, user)
+    sel = await _finish_or_404(sel_id, user, "edit")
     who = str((body or {}).get("approved_by_customer") or "").strip()[:120]
     if not who:
         raise HTTPException(status_code=400, detail="Who approved it? Give the customer's name")
@@ -20458,15 +20529,14 @@ async def approve_finish_selection(sel_id: str, body: dict, user: dict = Depends
              "approved_by_id": user.get("id", ""), "rejected_reason": "",
              "approval_photo": str((body or {}).get("approval_photo") or "")[:300], "updated_at": now_iso()}
     await db.finish_selections.update_one(tenancy.scope({"id": sel_id}, "finish_selections", user), {"$set": patch})
-    await record_activity("project", sel.get("project_id", ""), "update", user,
-                          note=f"Finish {sel.get('shade') or sel.get('code')} approved by {who}")
+    await record_activity("project" if sel.get("project_id") else "quote", sel.get("project_id") or sel.get("quote_id", ""),
+                          "update", user, note=f"Finish {sel.get('shade') or sel.get('code')} approved by {who}")
     return {**sel, **patch}
 
 
 @api.post("/finish-selections/{sel_id}/reject")
 async def reject_finish_selection(sel_id: str, body: Optional[dict] = None, user: dict = Depends(get_current_user)):
-    await _require_permission("projects", "edit", user)
-    sel = await _finish_or_404(sel_id, user)
+    sel = await _finish_or_404(sel_id, user, "edit")
     patch = {"status": fin.REJECTED, "approved_by_customer": "", "approved_at": "", "approved_by_id": "",
              "rejected_reason": str((body or {}).get("reason") or "").strip()[:300], "updated_at": now_iso()}
     await db.finish_selections.update_one(tenancy.scope({"id": sel_id}, "finish_selections", user), {"$set": patch})
@@ -20479,8 +20549,7 @@ FINISH_CHILDREN = (("quote_lines", "finish_selection_id", "quotation lines"),
 
 @api.delete("/finish-selections/{sel_id}")
 async def delete_finish_selection(sel_id: str, user: dict = Depends(get_current_user)):
-    await _require_permission("projects", "delete", user)
-    sel = await _finish_or_404(sel_id, user)
+    sel = await _finish_or_404(sel_id, user, "delete")
     found = await _child_blockers(sel_id, FINISH_CHILDREN, user)
     if found:
         raise HTTPException(status_code=409, detail=f"This finish is on {', '.join(found)}, so it can't be deleted.")
@@ -26391,6 +26460,10 @@ async def _create_sales_order_and_project(quote: dict, user: dict) -> tuple[dict
     tenancy.stamp(project, "projects", user)
     await db.projects.insert_one(dict(project))
     project.pop("_id", None)
+    # Finishes the customer approved while quoting (no project yet) now belong to the order's project.
+    await db.finish_selections.update_many(
+        tenancy.scope({"quote_id": quote_id, "project_id": {"$in": [None, ""]}}, "finish_selections", user),
+        {"$set": {"project_id": project["id"], "updated_at": now_iso()}})
     await _link_sale_project(sale, quote_id, project["id"], user)
     await run_stage_automation("projects", None, project, user, created=True)
     project = await _ensure_project_artifacts(project, user)
@@ -27458,11 +27531,10 @@ async def _apply_referral_payout(sale: dict, pct, architect: Optional[dict], use
                 f"({psplit.inr(payout.get('commission_amount'))}), "
                 "so it can't be changed here. Settle the difference on the Incentives page."))
         return payout
-    owned = tenancy.scope({"id": payout["id"]}, "commission_payouts", user) if payout else None
     if not pct or not architect:
         if payout:
             await _to_recycle_bin("commission_payouts", payout, user)
-            await db.commission_payouts.delete_one(owned)
+            await db.commission_payouts.delete_one(tenancy.scope({"id": payout["id"]}, "commission_payouts", user))
             await _project_incentive_total(payout.get("project_id") or sale.get("project_id", ""), user)
         return None
     fields = {
@@ -27473,7 +27545,8 @@ async def _apply_referral_payout(sale: dict, pct, architect: Optional[dict], use
         "quote_id": sale.get("quote_id", ""), "referral": True, "updated_at": now_iso(),
     }
     if payout:
-        await db.commission_payouts.update_one(owned, {"$set": fields})
+        await db.commission_payouts.update_one(tenancy.scope({"id": payout["id"]}, "commission_payouts", user),
+                                               {"$set": fields})
         payout = {**payout, **fields}
     else:
         payout = {"id": new_id(), "created_at": now_iso(), "period": now_iso()[:7], "status": "Earned", **fields}

@@ -74,7 +74,22 @@ def _flow(c, db, division, n, who="boss", architect=None):
         "quote_id": quote["id"], "description": f"{division} item", "qty": 2, "rate": 50000, "unit": "Nos"}))
     quote = ok(c.post(f"/api/quotes/{quote['id']}/save-total", headers=h, json={}))
     assert quote.get("grand_total", 0) > 0, quote
+    if division == "MAP":
+        _approve_finish(c, quote, h)
     return visitor, lead, quote
+
+
+def _approve_finish(c, quote, h):
+    """A Madio Architectural Plasters order needs the customer's approved finish on every line. A walk-in's quotation
+    has no project yet, so the finish is chosen on the quotation itself."""
+    sel = ok(c.post("/api/finish-selections", headers=h, json={
+        "quote_id": quote["id"], "shade": "Venetian Ivory", "code": "MAP-VI-02", "texture": "Marmorino", "area_name": "Living"}))
+    assert sel["status"] == "Proposed" and sel["project_id"] == ""
+    ok(c.post(f"/api/finish-selections/{sel['id']}/approve", headers=h, json={"approved_by_customer": "Flow Buyer"}))
+    applied = ok(c.post(f"/api/quotes/{quote['id']}/finishes/apply", headers=h, json={"finish_selection_id": sel["id"]}))
+    assert applied["updated"] == applied["lines"] >= 1
+    assert [x["id"] for x in ok(c.get(f"/api/finish-selections?quote_id={quote['id']}", headers=h))] == [sel["id"]]
+    return sel
 
 
 @pytest.mark.parametrize("division", DIVISIONS)
@@ -120,7 +135,7 @@ def test_a_sales_rep_runs_the_flow_up_to_the_order(world, division):
 def test_referral_share_is_ten_percent_of_the_value_before_gst_and_due_as_money_comes_in(world):
     c, db = world
     arch = ok(c.post("/api/architects", headers=H["boss"], json={
-        "name": "Ar. Meera Rao", "type": "Interior Designer", "phone": "9876500011", "firm": "Studio M"}))
+        "name": "Ar. Meera Rao", "type": "Designer", "phone": "9876500011", "firm": "Studio M"}))
     _, _, quote = _flow(c, db, "Furniture", 21, architect=arch)
     view = ok(c.get(f"/api/quotes/{quote['id']}/referral", headers=H["boss"]))
     assert view["architect_id"] == arch["id"] and view["pct"] is None
@@ -140,7 +155,7 @@ def test_referral_share_is_ten_percent_of_the_value_before_gst_and_due_as_money_
         "against_sale_id": sale["id"], "direction": "In"}))
     view = ok(c.get(f"/api/sales/{sale['id']}/referral", headers=H["boss"]))
     assert view["pct"] == 10 and abs(view["due_so_far"] - view["share"] / 2) < 0.02
-    assert view["architect_type"] == "Interior Designer"
+    assert view["architect_type"] == "Designer"
 
     # Changed on the order while Earned: the payout follows. Approved: refused.
     view = ok(c.put(f"/api/sales/{sale['id']}/referral", headers=H["boss"], json={"pct": 8}))
@@ -178,3 +193,31 @@ def test_the_referral_share_is_kept_from_people_without_incentives_access(world)
     assert c.get("/api/referral-payouts", headers=H["ravi"]).status_code == 403
     q = ok(c.get(f"/api/quotes/{quote['id']}", headers=H["ravi"]))
     assert "referral_pct" not in q and "pct" not in q
+
+
+def test_a_walk_in_plaster_quotation_needs_the_customers_finish_before_it_becomes_an_order(world):
+    """The break this fixes: a walk-in's Madio Architectural Plasters quotation has no project, and finishes could only
+    be chosen on a project, so it could never be converted. Now the finish is chosen and approved on the quotation."""
+    c, db = world
+    visitor = ok(c.post("/api/visitors", headers=H["boss"], json={
+        "date": "2026-12-16", "name": "Plaster Buyer", "phone": "9000000299", "division": "MAP", "divisions": ["MAP"]}))
+    lead = ok(c.post(f"/api/convert/visitor-to-lead/{visitor['id']}", headers=H["boss"]))
+    quote = ok(c.post(f"/api/convert/lead-to-quote/{lead['id']}", headers=H["boss"]))
+    ok(c.post("/api/quote-lines", headers=H["boss"], json={"quote_id": quote["id"], "description": "Wall A", "qty": 300,
+                                                           "rate": 180, "unit": "Sqft"}))
+    quote = ok(c.post(f"/api/quotes/{quote['id']}/save-total", headers=H["boss"], json={}))
+    r = c.post(f"/api/convert/quote-to-sale/{quote['id']}", headers=H["boss"])
+    assert r.status_code == 409 and "no finish chosen" in r.json()["detail"]
+    sel = _approve_finish(c, quote, H["ravi"])           # a rep with the quotation grant can do it, no projects grant
+    sale = ok(c.post(f"/api/convert/quote-to-sale/{quote['id']}", headers=H["boss"]))
+    project = _one(db, "projects", sale_id=sale["id"])
+    assert _one(db, "finish_selections", id=sel["id"])["project_id"] == project["id"]
+    assert sale["line_items"][0]["finish_selection_id"] == sel["id"]
+    assert c.post(f"/api/quotes/{quote['id']}/finishes/apply", headers=H["boss"],
+                  json={"finish_selection_id": sel["id"]}).status_code == 409
+
+
+def test_finishes_on_a_furniture_quotation_are_refused(world):
+    c, db = world
+    _, _, quote = _flow(c, db, "Furniture", 31)
+    assert c.post("/api/finish-selections", headers=H["boss"], json={"quote_id": quote["id"], "shade": "x"}).status_code == 400
