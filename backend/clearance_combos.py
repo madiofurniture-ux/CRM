@@ -392,28 +392,51 @@ SAVED_FIELDS = ("recipe", "name", "title", "parts", "pieces", "list_total", "pri
                 "sets_free", "age_days", "stretched")
 
 
-def reconcile(saved: list, fresh: list, free: dict, now: str) -> dict:
+# What the offer catalogue and offer sheets print: a change to any of these makes the catalogue again.
+VISIBLE_FIELDS = ("title", "name", "parts", "list_total", "price", "band", "saving_pct", "status")
+
+
+
+def _shown(combo: dict, key: str):
+    """A field as the offer pages print it (a piece's age in days is not printed, so it changing daily is no change)."""
+    v = combo.get(key)
+    if key == "parts":
+        return [{k: p.get(k) for k in ("sku", "name", "qty", "unit_price")} for p in v or []]
+    return v
+
+
+def reconcile(saved: list, fresh: list, free: dict, now: str, bands: Iterable[float] = ()) -> dict:
     """What a rebuild changes. `saved` are the stored combos, `fresh` today's `build` (cost stripped), `free`
     {sku: pieces free now}. Returns {insert: [combo], update: [(id, fields)], counts}. A saved combo:
     * still made today: updated (price, sets, age), status Active unless someone Hid it; a typed price
-      (`price_override`) is kept;
+      (`price_override`) is kept while it is still below today's list total, else it is cleared and today's worked-out
+      price used (it would no longer be a saving);
     * not made today because a piece is no longer free: Sold out; otherwise (a rule or a price moved it out): Dropped.
     Nothing is deleted, so a link or quotation that names a combo still finds it."""
     by_key = {c["key"]: c for c in fresh}
     inserts, updates = [], []
-    counts = {"new": 0, "updated": 0, "sold_out": 0, "dropped": 0, "active": 0}
+    counts = {"new": 0, "updated": 0, "sold_out": 0, "dropped": 0, "active": 0, "changed": 0}
+    bands = sorted(float(b) for b in bands or ())
     for s in saved:
         f = by_key.pop(s.get("key"), None)
         if f:
             fields = {k: f[k] for k in SAVED_FIELDS}
-            if s.get("price_override"):
+            override = bool(s.get("price_override"))
+            if override and f["list_total"] and float(s.get("price") or 0) < f["list_total"]:
                 fields["price"] = s["price"]
-                fields["saving_pct"] = round((1 - s["price"] / f["list_total"]) * 100, 1) if f["list_total"] else 0
+                fields["saving_pct"] = round((1 - s["price"] / f["list_total"]) * 100, 1)
+                band = next((b for b in bands if fields["price"] < b), None)
+                if band:
+                    fields.update(band=band, band_label=band_label(band))
+            elif override:                                       # list total fell to or under the typed price
+                override = False
+                fields["price_override"] = False
             status = "Hidden" if s.get("status") == "Hidden" else "Active"
-            if s.get("price") != fields["price"] and not s.get("price_override"):
+            if s.get("price") != fields["price"] and not override:
                 fields["price_history"] = (list(s.get("price_history") or []) + [{"at": now, "from": s.get("price"),
                                                                                   "to": fields["price"]}])[-20:]
             fields.update(status=status, refreshed_at=now)
+            counts["changed"] += any(_shown(s, k) != _shown(fields, k) for k in VISIBLE_FIELDS)
             updates.append((s["id"], fields))
             counts["updated"] += 1
             counts["active"] += status == "Active"

@@ -115,3 +115,20 @@ def test_share_text_has_no_cost():
     c = clr.strip_cost(clr.build(stock, costs, S)[0])
     text = clr.share_text(c, "MADIO")
     assert "Under ₹1 lakh" in text and "+ GST" in text and "30000" not in text and "30,000" not in text
+
+
+def test_a_typed_price_is_cleared_when_it_is_no_longer_a_saving_and_visible_changes_are_counted():
+    saved = [{"id": "a", "key": "k", "name": "T", "price": 95000, "price_override": True, "status": "Active", "list_total": 114000,
+              "title": "T", "parts": [{"sku": "T1", "name": "Table", "qty": 1, "unit_price": 60000, "age_days": 10}]}]
+    fresh = [{"key": "k", "recipe": "dining", "name": "T", "title": "T", "pieces": 1, "list_total": 90000, "price": 79999,
+              "band": 100000, "band_label": "Under ₹1 lakh", "saving_pct": 11.1, "sets_free": 1, "age_days": 11,
+              "stretched": False,
+              "parts": [{"sku": "T1", "name": "Table", "qty": 1, "unit_price": 60000, "age_days": 11}]}]
+    plan = clr.reconcile(saved, fresh, {"T1": 1}, "now", (100000, 150000))
+    _, fields = plan["update"][0]
+    assert fields["price"] == 79999 and fields["price_override"] is False and plan["counts"]["changed"] == 1
+    # Only the age moved: nothing the offer pages print changed.
+    same = [{**fresh[0], "list_total": 114000, "price": 95000, "saving_pct": 16.7}]
+    kept = [{**saved[0], "band": 100000, "saving_pct": 16.7}]
+    plan = clr.reconcile(kept, same, {"T1": 1}, "now", (100000, 150000))
+    assert plan["update"][0][1]["price"] == 95000 and plan["counts"]["changed"] == 0

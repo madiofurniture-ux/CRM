@@ -39624,7 +39624,7 @@ async def _rebuild_clearance(user: dict, *, force: bool = False) -> dict:
         saved = await db.clearance_combos.find(tenancy.scope({}, "clearance_combos", user), {"_id": 0}).to_list(5000)
         free = {s: lc.money(p.get("available")) for s, p in positions.items()}
         now = now_iso()
-        plan = clr.reconcile(saved, fresh, free, now)
+        plan = clr.reconcile(saved, fresh, free, now, settings.get("bands") or ())
         codes = [s.get("code") for s in saved]
         for doc in plan["insert"]:
             code = clr.next_code(codes)
@@ -39638,7 +39638,7 @@ async def _rebuild_clearance(user: dict, *, force: bool = False) -> dict:
         await db.settings.update_one(tenancy.scope({"key": "clearance_combos_state"}, "settings", user),
                                      {"$set": tenancy.stamp(dict(st), "settings", user)}, upsert=True)
         n = plan["counts"]
-        changed = bool(n["new"] or n["sold_out"] or n["dropped"]) or any("price_history" in f for _, f in plan["update"])
+        changed = bool(n["new"] or n["sold_out"] or n["dropped"] or n.get("changed"))
         if changed and settings.get("auto"):
             await _refresh_clearance_catalogue(user)
         return {"skipped": False, "refreshed_at": now, "counts": plan["counts"]}
