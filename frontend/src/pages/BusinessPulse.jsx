@@ -10,6 +10,19 @@ import ErrorState from "@/components/ErrorState";
 import api from "@/lib/api";
 import { inr, inrFull, fmtDate } from "@/lib/format";
 import usePersistedState from "@/hooks/usePersistedState";
+import { useAuth } from "@/context/AuthContext";
+
+// Drill-down links go only where the person can open the page: Analytics access alone doesn't open Payments or
+// Outstanding (their own permissions), and a link that ends on "No access" is worse than no link. Same idea as
+// Salesforce dashboard components, which open a report only for someone who can see it.
+const PAGE_FOR = { sales: "sales", payments: "finance-payments", outstanding: "outstanding", quotes: "quotes" };
+function useCanOpen() {
+  const canAccess = useAuth()?.canAccess;
+  return (to) => {
+    const page = PAGE_FOR[String(to || "").split("/")[1]];
+    return !!page && typeof canAccess === "function" && canAccess(page);
+  };
+}
 
 /**
  * Sales & collections pulse (docs/BUSINESS_PULSE.md): how the three divisions book orders and get paid, from
@@ -46,6 +59,7 @@ function Change({ value }) {
 }
 
 function Tile({ k }) {
+  const canOpen = useCanOpen();
   const body = (
     <>
       <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--color-text-muted)]">{k.label}</span>
@@ -61,7 +75,7 @@ function Tile({ k }) {
     </>
   );
   const cls = `${card} pulse-tile p-4 flex flex-col gap-1.5 transition hover:-translate-y-0.5 hover:shadow-lg focus-visible:outline-2`;
-  return k.link
+  return k.link && canOpen(k.link)
     ? <Link to={k.link} className={cls} data-testid={`pulse-kpi-${k.key}`}>{body}</Link>
     : <div className={cls} data-testid={`pulse-kpi-${k.key}`}>{body}</div>;
 }
@@ -291,6 +305,8 @@ function Skeleton() {
 }
 
 export default function BusinessPulse({ tabs } = {}) {
+  const canOpen = useCanOpen();
+  const canOpenSales = canOpen("/sales");
   const [division, setDivision] = usePersistedState("pulse.division", "");
   const [d, setD] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -382,14 +398,19 @@ export default function BusinessPulse({ tabs } = {}) {
                 <ul className="flex flex-col divide-y divide-[var(--color-border)]">
                   {d.top_owing.map((r) => (
                     <li key={r.id}>
-                      <Link to={`/sales/${r.id}`} className="flex items-center gap-3 py-2 hover:bg-[var(--color-surface-muted)] rounded-md px-1 -mx-1">
+                      {(() => {
+                        const row = (<>
                         <span className="w-1.5 h-8 rounded-full shrink-0" style={{ background: DIVISION_COLORS[r.division] }} aria-hidden="true" />
                         <span className="min-w-0 flex-1">
                           <span className="block text-sm font-semibold text-[var(--color-text)] truncate">{r.customer}</span>
                           <span className="block text-[11px] text-[var(--color-text-muted)]">{r.order_no || "Order"} · {r.division} · {r.days} days</span>
                         </span>
                         <span className="text-sm font-bold tabular-nums text-[var(--color-text)]">{inr(r.balance)}</span>
-                      </Link>
+                      </>);
+                        return canOpenSales
+                          ? <Link to={`/sales/${r.id}`} className="flex items-center gap-3 py-2 hover:bg-[var(--color-surface-muted)] rounded-md px-1 -mx-1">{row}</Link>
+                          : <div className="flex items-center gap-3 py-2">{row}</div>;
+                      })()}
                     </li>
                   ))}
                 </ul>
@@ -413,7 +434,7 @@ export default function BusinessPulse({ tabs } = {}) {
                     );
                     return (
                       <li key={r.id}>
-                        {r.sale_id
+                        {r.sale_id && canOpenSales
                           ? <Link to={`/sales/${r.sale_id}`} className="flex items-center gap-3 py-2 hover:bg-[var(--color-surface-muted)] rounded-md px-1 -mx-1">{row}</Link>
                           : <div className="flex items-center gap-3 py-2">{row}</div>}
                       </li>
