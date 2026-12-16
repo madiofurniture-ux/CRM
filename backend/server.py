@@ -32570,6 +32570,26 @@ async def whatsapp_compose_templates_save(payload: dict, user: dict = Depends(re
     return {"templates": rows or wac.DEFAULT_TEMPLATES, "custom": bool(rows)}
 
 
+async def _wa_sale_lines(sale: dict, user: dict) -> list:
+    """The order's own lines, else (an order made without copying them) its quotation's current version, as
+    _dc_order_lines reads them. Only names and quantities are used."""
+    lines = sale.get("line_items") or []
+    if not lines and sale.get("quote_id"):
+        quote = await db.quotes.find_one(tenancy.scope({"id": sale["quote_id"]}, "quotes", user),
+                                         {"_id": 0, "version": 1, "sections": 1})
+        if quote:
+            version = int(quote.get("version") or 1)
+            lines = [ln for ln in await _quote_lines(sale["quote_id"], user)
+                     if int(ln.get("version") or 1) == version] or _wa_builder_items(quote)
+    return lines
+
+
+def _wa_builder_items(quote: dict) -> list:
+    """A Quote Builder quotation's products live in its ITEM_GRID sections, not in quote lines."""
+    return [item for sec in quote.get("sections") or [] if sec.get("type") == "ITEM_GRID"
+            for item in sec.get("items") or []]
+
+
 async def _wa_sale_phone(sale: dict, user: dict) -> dict:
     """{phone, phone_country_code} for a sales order, which keeps no number of its own: its customer's, else the
     quotation's it came from, else its lead's. Read with the company's scope only to find the number; the order
@@ -32613,14 +32633,14 @@ async def whatsapp_compose(payload: WhatsAppCompose, user: dict = Depends(get_cu
         values.update({"quote_no": _quote_display_no(record),
                        "amount": wac.money_text(record.get("grand_total") or record.get("value")),
                        "valid_until": wac.valid_until(record), "link": share["url"],
-                       "items": wac.items_text(lines)})
+                       "items": wac.items_text(lines or _wa_builder_items(record))})
     phone = wac.phone_parts(record)
     if payload.record_type == "sale":
         # Order number, the order's value and what it's for. Never the balance: what was paid may include a cash
         # part that only the owner and promoters may see (view_cash), and the products never carry prices here.
         values.update({"order_no": record.get("sale_no") or "", "quote_no": record.get("quote_ref") or "",
                        "amount": wac.money_text(record.get("value")),
-                       "items": wac.items_text(record.get("line_items")), "delivery": wac.delivery_text(record)})
+                       "items": wac.items_text(await _wa_sale_lines(record, user)), "delivery": wac.delivery_text(record)})
         phone = await _wa_sale_phone(record, user)
     templates = [{**t, "filled": wac.fill(t["text"], values)}
                  for t in wac.templates_for(await _wa_saved_templates(user), payload.record_type)]
