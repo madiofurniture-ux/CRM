@@ -38,6 +38,8 @@ def _route(path, method):
 
 
 get_e = _route("/api/invoices/{invoice_id}/eway-bill", "GET")
+extend_e = _route("/api/invoices/{invoice_id}/eway-bill/extend", "POST")
+renew_e = _route("/api/invoices/{invoice_id}/eway-bill/renew", "POST")
 put_e = _route("/api/invoices/{invoice_id}/eway-bill", "PUT")
 export_e = _route("/api/invoices/{invoice_id}/eway-bill/export", "POST")
 gen_e = _route("/api/invoices/{invoice_id}/eway-bill/generated", "POST")
@@ -134,7 +136,8 @@ def test_dispatch_places_are_checked():
 
 # ── routes ────────────────────────────────────────────────────────
 
-def test_draft_then_export_then_generated_then_cancelled():
+def test_draft_then_export_then_generated_then_cancelled(monkeypatch):
+    monkeypatch.setattr(server, "_ist_now", lambda: datetime(2026, 12, 10, 12, 0, tzinfo=IST))   # 2 hours after it
     run(_seed())
     view = run(get_e("I1", user=ADMIN))
     assert view["eway_bill"]["status"] == "Draft" and view["requirement"]["required"]
@@ -335,3 +338,82 @@ def test_invoice_view_never_shows_landing_price():
     run(_seed(inv))
     text = repr(run(get_e("I1", user=ADMIN)))
     assert "31000" not in text and "'margin" not in text and "'cost" not in text
+
+
+# ── cancel window, extension, a new bill after cancelling, the register ──
+
+def _generated(at="2026-12-10T10:00:00+05:30"):
+    run(_seed())
+    run(put_e("I1", server.EwayBillIn(**EWAY), user=ADMIN))
+    run(export_e("I1", user=ADMIN))
+    return run(gen_e("I1", server.EwayGeneratedIn(ewb_no="181234567890", ewb_date=at), user=ADMIN))
+
+
+def test_generated_bill_cannot_be_cancelled_after_24_hours(monkeypatch):
+    _generated()
+    monkeypatch.setattr(server, "_ist_now", lambda: datetime(2026, 12, 11, 10, 30, tzinfo=IST))    # 24.5 hours on
+    with pytest.raises(HTTPException) as e:
+        run(cancel_e("I1", server.EwayCancelIn(reason="Order cancelled"), user=ADMIN))
+    assert e.value.status_code == 409 and "24 hours" in e.value.detail
+    monkeypatch.setattr(server, "_ist_now", lambda: datetime(2026, 12, 11, 9, 0, tzinfo=IST))      # 23 hours on
+    assert run(cancel_e("I1", server.EwayCancelIn(reason="Order cancelled"), user=ADMIN))["eway_bill"]["status"] == \
+        "Cancelled"
+
+
+def test_downloaded_file_can_be_dropped_any_time(monkeypatch):
+    run(_seed())
+    run(put_e("I1", server.EwayBillIn(**EWAY), user=ADMIN))
+    run(export_e("I1", user=ADMIN))
+    monkeypatch.setattr(server, "_ist_now", lambda: datetime(2027, 1, 30, 10, 0, tzinfo=IST))
+    assert run(cancel_e("I1", server.EwayCancelIn(reason="Wrong vehicle"), user=ADMIN))["eway_bill"]["status"] == \
+        "Cancelled"
+
+
+def test_extension_records_new_validity_reason_and_vehicle():
+    view = _generated()
+    old_until = view["eway_bill"]["valid_until"]
+    with pytest.raises(HTTPException) as e:                     # not later than now
+        run(extend_e("I1", server.EwayExtendIn(valid_until="2026-12-12T23:59:59+05:30", reason="Accident"), user=ADMIN))
+    assert e.value.status_code == 422
+    with pytest.raises(HTTPException) as e:                     # "Others" needs a remark
+        run(extend_e("I1", server.EwayExtendIn(valid_until="2026-12-14T23:59:59+05:30", reason="Others"), user=ADMIN))
+    assert e.value.status_code == 422
+    view = run(extend_e("I1", server.EwayExtendIn(valid_until="2026-12-14T23:59:59", reason="Accident",
+                                                  remaining_km=150, vehicle_no="ts10 cd 4321"), user=ADMIN))
+    bill = view["eway_bill"]
+    assert bill["valid_until"].startswith("2026-12-14T23:59:59") and bill["vehicle_no"] == "TS10CD4321"
+    assert bill["extensions"][0]["previous_valid_until"] == old_until and bill["extensions"][0]["remaining_km"] == 150
+    assert bill["log"][-1]["event"] == "extended"
+    rows = run(list_e(user=ADMIN))
+    assert rows[0]["extended"] == 1 and "extensions" not in rows[0]
+
+
+def test_extension_needs_a_generated_bill():
+    run(_seed())
+    run(put_e("I1", server.EwayBillIn(**EWAY), user=ADMIN))
+    with pytest.raises(HTTPException) as e:
+        run(extend_e("I1", server.EwayExtendIn(valid_until="2026-12-14T23:59:59+05:30"), user=ADMIN))
+    assert e.value.status_code == 409
+
+
+def test_new_bill_after_cancel_keeps_details_and_the_old_number_in_history(monkeypatch):
+    monkeypatch.setattr(server, "_ist_now", lambda: datetime(2026, 12, 10, 12, 0, tzinfo=IST))
+    _generated()
+    with pytest.raises(HTTPException) as e:                     # only after a cancellation
+        run(renew_e("I1", user=ADMIN))
+    assert e.value.status_code == 409
+    run(cancel_e("I1", server.EwayCancelIn(reason="Wrong vehicle"), user=ADMIN))
+    view = run(renew_e("I1", user=ADMIN))
+    bill = view["eway_bill"]
+    assert bill["status"] == "Draft" and "ewb_no" not in bill and bill["vehicle_no"] == "TS09AB1234"
+    assert bill["previous_bills"][0]["ewb_no"] == "181234567890"
+    assert bill["previous_bills"][0]["cancel_reason"] == "Wrong vehicle"
+    saved = run(server.db.eway_bills.find_one({"invoice_id": "I1"}, {"_id": 0}))
+    assert "ewb_no" not in saved and "valid_until" not in saved and saved["status"] == "Draft"
+    run(export_e("I1", user=ADMIN))
+    view = run(gen_e("I1", server.EwayGeneratedIn(ewb_no="181234567891", ewb_date="2026-12-10T11:30:00+05:30"),
+                     user=ADMIN))
+    assert view["eway_bill"]["status"] == "Generated" and view["eway_bill"]["ewb_no"] == "181234567891"
+    rows = run(list_e(user=ADMIN))
+    assert rows[0]["earlier_bills"] == 1 and rows[0]["customer"] == "Anita Interiors"
+    assert rows[0]["doc_no"] == "MAD/26-27/0007" and rows[0]["doc_date"] == "2026-12-10"

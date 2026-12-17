@@ -14673,6 +14673,20 @@ class EwayCancelIn(BaseModel):
     reason: str = ""
 
 
+# Reasons the portal offers when a bill's validity is extended (Part B → Extend validity).
+_EWAY_EXTEND_REASONS = ("Natural Calamity", "Law and Order Situation", "Transshipment", "Accident", "Others")
+_EWAY_CANCEL_HOURS = 24        # the portal lets a generated bill be cancelled only within 24 hours
+
+
+class EwayExtendIn(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    valid_until: str                     # the new validity the portal shows (ISO date-time)
+    reason: _Literal["Natural Calamity", "Law and Order Situation", "Transshipment", "Accident", "Others"] = "Others"
+    remarks: str = ""
+    remaining_km: Optional[float] = None
+    vehicle_no: Optional[str] = None
+
+
 def _eway_key(kind: str, doc_id: str) -> dict:
     return {_EWAY_KINDS[kind][0]: doc_id}
 
@@ -14825,7 +14839,8 @@ async def _eway_rows(kind: str, user: dict) -> list:
     q = {field: {"$exists": True}} if kind == "challan" else {"challan_id": {"$exists": False}}
     rows = await db.eway_bills.find(tenancy.scope(q, "eway_bills", user),
                                     {"_id": 0, field: 1, "doc_kind": 1, "doc_no": 1, "status": 1, "ewb_no": 1,
-                                     "valid_until": 1}).to_list(5000)
+                                     "valid_until": 1, "ewb_date": 1, "vehicle_no": 1, "distance_km": 1,
+                                     "updated_at": 1, "extensions": 1, "previous_bills": 1}).to_list(5000)
     if not rows:
         return rows
     ids = [r[field] for r in rows if r.get(field)]
@@ -14836,7 +14851,9 @@ async def _eway_rows(kind: str, user: dict) -> list:
     if owners is not None:
         q["by_user"] = {"$in": owners}
     docs = {d["id"]: d for d in await coll.find(tenancy.scope(q, name, user),
-                                                 {"_id": 0, "id": 1, "status": 1, "sale_id": 1}).to_list(5000)}
+                                                 {"_id": 0, "id": 1, "status": 1, "sale_id": 1, "customer": 1,
+                                                  "date": 1, "division": 1, "dc_no": 1, "invoice_no": 1}
+                                                 ).to_list(5000)}
     delivered = set()
     if kind == "invoice":
         sale_ids = sorted({d.get("sale_id") for d in docs.values() if d.get("sale_id")})
@@ -14851,6 +14868,12 @@ async def _eway_rows(kind: str, user: dict) -> list:
         if d is None:
             continue
         r["doc_kind"] = kind
+        # For the register: who and when, and how many times it was extended or re-made (not the full history).
+        r["customer"], r["doc_date"], r["division"] = d.get("customer", ""), d.get("date", ""), d.get("division", "")
+        r["doc_no"] = r.get("doc_no") or d.get("dc_no") or d.get("invoice_no") or ""
+        r["doc_status"] = d.get("status", "")
+        r["extended"] = len(r.pop("extensions", None) or [])
+        r["earlier_bills"] = len(r.pop("previous_bills", None) or [])
         if r.get("status") == "Generated":
             done = d.get("status") == "Delivered" if kind == "challan" else d.get("sale_id") in delivered
             r["expiry"] = eway_bill.expiry(r.get("valid_until"), now, done=done)
@@ -14978,18 +15001,89 @@ async def _eway_generated(kind: str, doc_id: str, payload: EwayGeneratedIn, user
     return await _eway_view(doc, office, ewb, kind, user, problems, notes)
 
 
+def _eway_parse_time(value) -> Optional[_ewb_dt]:
+    """An ISO date-time as IST; a bare date or time without zone is read as IST, the portal's clock."""
+    try:
+        at = _ewb_dt.fromisoformat(str(value or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    ist = _ewb_tz(_ewb_td(hours=5, minutes=30))
+    return (at.replace(tzinfo=ist) if at.tzinfo is None else at).astimezone(ist)
+
+
 async def _eway_cancel(kind: str, doc_id: str, payload: EwayCancelIn, user: dict) -> dict:
-    """Records a cancellation done on the portal (allowed there within 24 hours of generation)."""
+    """Records a cancellation done on the portal. The portal allows it only within 24 hours of generation, so a
+    generated bill older than that is refused here too (a file that was only downloaded can be dropped any time)."""
     doc, office, ewb, existed, problems, notes = await _eway_context(kind, doc_id, user, "edit")
     if not existed or ewb.get("status") == "Cancelled":
         raise HTTPException(status_code=409, detail="There is no live e-way bill to cancel.")
     reason = (payload.reason or "").strip()
     if not reason:
         raise HTTPException(status_code=422, detail="Say why it was cancelled.")
+    if ewb.get("status") == "Generated":
+        made = _eway_parse_time(ewb.get("ewb_date"))
+        if made and _ist_now() - made > _ewb_td(hours=_EWAY_CANCEL_HOURS):
+            raise HTTPException(status_code=409, detail=(
+                f"E-way bill {ewb.get('ewb_no', '')} was generated on {made.strftime('%d %b %Y, %I:%M %p')}. The portal "
+                f"allows cancelling only within {_EWAY_CANCEL_HOURS} hours, so it can't be cancelled now. If the goods "
+                "won't move, let it expire, or ask the buyer to reject it on the portal within 72 hours."))
     ewb["status"] = "Cancelled"
     ewb["cancel_reason"] = reason[:200]
     await _eway_save(ewb, user, "cancelled", kind, office, reason[:200])
     await _audit("eway_cancelled", user, f"{doc.get('invoice_no', '')}: {reason[:200]}")
+    return await _eway_view(doc, office, ewb, kind, user, problems, notes)
+
+
+async def _eway_extend(kind: str, doc_id: str, payload: EwayExtendIn, user: dict) -> dict:
+    """Records an extension done on the portal: the new validity, the reason and the distance left. The portal opens
+    extension from 8 hours before to 8 hours after the bill expires; the earlier validity stays in the bill's log."""
+    doc, office, ewb, _, problems, notes = await _eway_context(kind, doc_id, user, "edit")
+    if ewb.get("status") != "Generated":
+        raise HTTPException(status_code=409, detail="Only a generated e-way bill can be extended.")
+    new_until = _eway_parse_time(payload.valid_until)
+    if not new_until:
+        raise HTTPException(status_code=422, detail="Give the new valid-until date and time as shown on the portal.")
+    old_until = _eway_parse_time(ewb.get("valid_until"))
+    if old_until and new_until <= old_until:
+        raise HTTPException(status_code=422, detail="The new validity has to be later than the current one.")
+    remarks = (payload.remarks or "").strip()[:100]
+    if payload.reason == "Others" and not remarks:
+        raise HTTPException(status_code=422, detail="Say why it was extended.")
+    entry = {"at": now_iso(), "by": user.get("name") or user.get("username", ""), "reason": payload.reason,
+             "remarks": remarks, "previous_valid_until": ewb.get("valid_until", ""), "valid_until": new_until.isoformat()}
+    if payload.remaining_km is not None:
+        entry["remaining_km"] = max(0, min(eway_bill.MAX_DISTANCE_KM, int(round(payload.remaining_km))))
+    if payload.vehicle_no:
+        ewb["vehicle_no"] = eway_bill.clean_vehicle(payload.vehicle_no)
+        entry["vehicle_no"] = ewb["vehicle_no"]
+    ewb["extensions"] = (ewb.get("extensions") or [])[-19:] + [entry]
+    ewb["valid_until"] = entry["valid_until"]
+    ewb["doc_no"] = doc.get("invoice_no") or ""
+    await _eway_save(ewb, user, "extended", kind, office, f"{payload.reason} → {new_until.strftime('%d %b %Y %H:%M')}")
+    await _audit("eway_extended", user, f"{doc.get('invoice_no', '')} {ewb.get('ewb_no', '')}: {payload.reason}")
+    return await _eway_view(doc, office, ewb, kind, user, problems, notes)
+
+
+async def _eway_renew(kind: str, doc_id: str, user: dict) -> dict:
+    """After a cancellation, starts a fresh bill for the same document (the portal gives a new number). Part A and
+    Part B are kept so only what was wrong needs fixing; the cancelled bill moves to the document's earlier bills."""
+    doc, office, ewb, existed, problems, notes = await _eway_context(kind, doc_id, user, "edit")
+    if not existed or ewb.get("status") != "Cancelled":
+        raise HTTPException(status_code=409, detail="A new e-way bill can be started only after the last one was cancelled.")
+    earlier = {k: ewb.get(k) for k in ("ewb_no", "ewb_date", "valid_until", "cancel_reason", "status") if ewb.get(k)}
+    earlier["cancelled_at"] = next((e.get("at") for e in reversed(ewb.get("log") or []) if e.get("event") == "cancelled"),
+                                   ewb.get("updated_at", ""))
+    ewb["previous_bills"] = (ewb.get("previous_bills") or [])[-9:] + [earlier]
+    for k in ("ewb_no", "ewb_date", "valid_until", "cancel_reason", "exported_at", "extensions"):
+        ewb.pop(k, None)
+    ewb["status"] = "Draft"
+    ewb["doc_no"] = doc.get("invoice_no") or ""
+    await _eway_save(ewb, user, "new_bill", kind, office, earlier.get("ewb_no", ""))
+    # $set can't drop fields, so clear the cancelled bill's number and dates explicitly.
+    await db.eway_bills.update_one(tenancy.scope(_eway_key(kind, doc_id), "eway_bills", user),
+                                   {"$unset": {k: "" for k in ("ewb_no", "ewb_date", "valid_until", "cancel_reason",
+                                                               "exported_at", "extensions")}})
+    await _audit("eway_new_bill", user, f"{doc.get('invoice_no', '')} after {earlier.get('ewb_no', 'a cancelled bill')}")
     return await _eway_view(doc, office, ewb, kind, user, problems, notes)
 
 
@@ -15018,6 +15112,16 @@ async def cancel_eway_bill(invoice_id: str, payload: EwayCancelIn, user: dict = 
     return await _eway_cancel("invoice", invoice_id, payload, user)
 
 
+@api.post("/invoices/{invoice_id}/eway-bill/extend")
+async def extend_eway_bill(invoice_id: str, payload: EwayExtendIn, user: dict = Depends(get_current_user)):
+    return await _eway_extend("invoice", invoice_id, payload, user)
+
+
+@api.post("/invoices/{invoice_id}/eway-bill/renew")
+async def renew_eway_bill(invoice_id: str, user: dict = Depends(get_current_user)):
+    return await _eway_renew("invoice", invoice_id, user)
+
+
 @api.get("/delivery-challans/{dc_id}/eway-bill")
 async def get_challan_eway_bill(dc_id: str, user: dict = Depends(get_current_user)):
     return await _eway_get("challan", dc_id, user)
@@ -15041,6 +15145,16 @@ async def mark_challan_eway_bill_generated(dc_id: str, payload: EwayGeneratedIn,
 @api.post("/delivery-challans/{dc_id}/eway-bill/cancel")
 async def cancel_challan_eway_bill(dc_id: str, payload: EwayCancelIn, user: dict = Depends(get_current_user)):
     return await _eway_cancel("challan", dc_id, payload, user)
+
+
+@api.post("/delivery-challans/{dc_id}/eway-bill/extend")
+async def extend_challan_eway_bill(dc_id: str, payload: EwayExtendIn, user: dict = Depends(get_current_user)):
+    return await _eway_extend("challan", dc_id, payload, user)
+
+
+@api.post("/delivery-challans/{dc_id}/eway-bill/renew")
+async def renew_challan_eway_bill(dc_id: str, user: dict = Depends(get_current_user)):
+    return await _eway_renew("challan", dc_id, user)
 
 
 # ══════════════════════════════════════════════════════════════════

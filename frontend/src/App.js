@@ -36,6 +36,7 @@ const Deals = lazyRetry(() => import("@/pages/Deals"));
 const Quotes = lazyRetry(() => import("@/pages/Quotes"));
 const Sales = lazyRetry(() => import("@/pages/Sales"));
 const DeliveryChallans = lazyRetry(() => import("@/pages/DeliveryChallans"));
+const EWayBills = lazyRetry(() => import("@/pages/EWayBills"));
 const Visitors = lazyRetry(() => import("@/pages/Visitors"));
 const Calls = lazyRetry(() => import("@/pages/Calls"));
 const WhatsAppInbox = lazyRetry(() => import("@/pages/WhatsAppInbox"));
@@ -321,6 +322,7 @@ function App() {
           {/* Previously orphaned — sidebar linked here but no route existed */}
           <Route path="/outstanding" element={<ProtectedRoute page="outstanding"><Layout><Outstanding /></Layout></ProtectedRoute>} />
           <Route path="/invoices" element={<ProtectedRoute page="invoice-gen"><Layout><Invoices /></Layout></ProtectedRoute>} />
+          <Route path="/eway-bills" element={<ProtectedRoute page={["invoice-gen", "sales"]}><Layout><EWayBills /></Layout></ProtectedRoute>} />
           <Route path="/petty-cash" element={<ProtectedRoute page="petty"><Layout><PettyCash /></Layout></ProtectedRoute>} />
           <Route path="/money-requests" element={<ProtectedRoute page="expenses"><Layout><MoneyRequests /></Layout></ProtectedRoute>} />
           <Route path="/approvals" element={<ProtectedRoute page="expenses"><Layout><MoneyRequests /></Layout></ProtectedRoute>} />
