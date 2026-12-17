@@ -330,7 +330,7 @@ export default function Invoices() {
                 <ProductPicker onPick={addProduct} className="w-64" testId="invoice-product-picker" />
               </div>
               <div className="overflow-x-auto">
-                <table className="w-full text-sm">
+                <table className="w-full text-sm" data-no-stack>
                   <thead className="bg-[var(--surface-2)]">
                     <tr className="text-[10px] uppercase tracking-wider text-[var(--ink-3)]">
                       <th className="text-left px-2 py-2">Description</th>
@@ -785,7 +785,7 @@ function CreditNoteDialog({ invoice, office, onClose, onChanged }) {
                   <div>
                     <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] mb-1">What is coming back</div>
                     <div className="overflow-x-auto">
-                      <table className="w-full text-sm">
+                      <table className="w-full text-sm" data-no-stack>
                         <thead className="bg-[var(--surface-2)]">
                           <tr className="text-[10px] uppercase tracking-wider text-[var(--ink-3)]">
                             <th className="text-left px-2 py-2">Item</th>

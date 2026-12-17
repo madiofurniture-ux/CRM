@@ -190,10 +190,10 @@ export default function StockLedger() {
               <h3 className="font-heading font-semibold text-lg">New Stock Movement</h3>
               <button onClick={() => setShow(false)} className="p-1.5 rounded-md hover:bg-[var(--surface-hover)]"><X size={16} /></button>
             </div>
-            <div className="p-5 grid grid-cols-2 gap-4">
+            <div className="p-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
               <Sel l="Type" v={form.type} opts={TYPES} oc={(v) => setForm({ ...form, type: v })} />
               <F l="Date" t="date" v={form.date} oc={(v) => setForm({ ...form, date: v })} />
-              <div className="col-span-2">
+              <div className="sm:col-span-2">
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Product</label>
                 <select value={form.product_id} onChange={(e) => setForm({ ...form, product_id: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm">
                   <option value="">Select a SKU…</option>
@@ -219,7 +219,7 @@ export default function StockLedger() {
                 </div>
               )}
               <F l="Source doc" v={form.source_doc} oc={(v) => setForm({ ...form, source_doc: v })} />
-              <F l="Reason" v={form.reason} oc={(v) => setForm({ ...form, reason: v })} cls="col-span-2" />
+              <F l="Reason" v={form.reason} oc={(v) => setForm({ ...form, reason: v })} cls="sm:col-span-2" />
             </div>
             <div className="px-5 py-4 border-t flex justify-end gap-2">
               <button className="btn-ghost" onClick={() => setShow(false)}>Cancel</button>

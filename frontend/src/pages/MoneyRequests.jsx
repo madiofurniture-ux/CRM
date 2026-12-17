@@ -338,12 +338,12 @@ function RequestDrawer({ req, onClose, onChanged, onEdit, onReviewNext, onOpenDe
               </ol>
             </section>
 
-            <section className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
+            <section className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-3 text-sm">
               <Detail label="Category" value={req.category} />
               <Detail label="Spend date" value={fmtDate(req.date)} />
               <Detail label="Raised by" value={req.raised_by} />
               <Detail label="Pay to" value={[req.payee_name, req.payee_upi].filter(Boolean).join(" · ")} />
-              <div className="col-span-2">
+              <div className="sm:col-span-2">
                 <div className={labelCls}>For</div>
                 {linked ? (
                   <button type="button" onClick={() => onOpenDeal(req)} className="inline-flex items-center gap-1 text-[var(--color-primary)] hover:underline">
@@ -351,9 +351,9 @@ function RequestDrawer({ req, onClose, onChanged, onEdit, onReviewNext, onOpenDe
                   </button>
                 ) : <span>Overhead (not linked to a deal)</span>}
               </div>
-              {req.description && <div className="col-span-2"><div className={labelCls}>Notes</div><p className="whitespace-pre-line">{req.description}</p></div>}
+              {req.description && <div className="sm:col-span-2"><div className={labelCls}>Notes</div><p className="whitespace-pre-line">{req.description}</p></div>}
               {req.transfer?.at && (
-                <div className="col-span-2 rounded-[var(--radius-sm)] bg-[var(--moss-soft)] p-3">
+                <div className="sm:col-span-2 rounded-[var(--radius-sm)] bg-[var(--moss-soft)] p-3">
                   Paid from <b>{req.transfer.cashbook_name}</b> on {fmtDate(req.transfer.date)} by {req.transfer.by}
                   {req.transfer.utr ? <> · UTR <span className="tabular-nums">{req.transfer.utr}</span></> : " · direct settlement"}
                 </div>

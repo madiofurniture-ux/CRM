@@ -213,6 +213,15 @@ export default function ManufacturerOrders() {
                         <div className="text-xs text-[var(--ink-3)] truncate">{vendorLabel(o)}{o.client_name ? ` · ${o.client_name}` : ""}</div>
                         <div className="text-xs mt-1 flex justify-between"><span className="font-mono">{money(o.final_total)}</span>
                           {o.total_balance_due ? <span className="text-[var(--danger)]">due {money(o.total_balance_due)}</span> : null}</div>
+                        {canEdit && (
+                          // Touch screens can't drag a card between columns: a Move to list does the same (Salesforce mobile Kanban).
+                          <select className="touch-only mt-2 w-full min-h-[36px] px-2 rounded-md border border-[var(--border)] bg-white text-xs"
+                                  value={s} aria-label={`Move ${o.order_code} to`} data-testid={`vo-move-${o.id}`}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={(e) => { e.stopPropagation(); if (e.target.value !== s) moveStage(o, e.target.value); }}>
+                            {boardStages.map((st) => <option key={st} value={st}>{st === s ? `In ${st}` : `Move to ${st}`}</option>)}
+                          </select>
+                        )}
                       </div>
                     ))}
                   </div>

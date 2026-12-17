@@ -538,7 +538,7 @@ export default function Inventory() {
       <div className="p-6" data-testid="inventory-page">
         <TallyStockCompare onChanged={load} />
         <div className="flex flex-wrap gap-2 mb-4">
-          <input placeholder="Search SKU, name, model no, vendor, vendor code…" value={search} onChange={(e) => setSearch(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm outline-none focus:border-[var(--brand)] w-72" data-testid="inv-search" />
+          <input placeholder="Search SKU, name, model no, vendor, vendor code…" value={search} onChange={(e) => setSearch(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm outline-none focus:border-[var(--brand)] w-full sm:w-72" data-testid="inv-search" />
           {divisions.length > 1 && (
             <select aria-label="Filter by division" value={fDiv} onChange={(e) => setFDiv(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm" data-testid="inv-division-filter">
               <option value="All">All divisions</option>

@@ -195,7 +195,7 @@ export default function Payments() {
                   testid="pay-cpp" />
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="border border-blue-100 rounded-xl p-3">
                   <div className="text-xs font-semibold text-blue-700 mb-2">Bank Transfer + GST</div>
                   <label htmlFor="pay-taxable" className="text-[10px] uppercase text-[var(--ink-3)] block mb-1">Taxable Amount</label>

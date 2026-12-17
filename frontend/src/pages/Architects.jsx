@@ -113,7 +113,7 @@ export default function Architects() {
       <SectionTabs group="contacts" />
       <div className="p-6" data-testid="architects-page">
         <div className="flex flex-wrap gap-2 mb-4">
-          <input placeholder="Search name, firm, location or phone…" value={search} onChange={(e) => setSearch(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm outline-none focus:border-[var(--brand)] w-72" />
+          <input placeholder="Search name, firm, location or phone…" value={search} onChange={(e) => setSearch(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm outline-none focus:border-[var(--brand)] w-full sm:w-72" />
           <select value={fType} onChange={(e) => setFType(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm">
             <option>All</option>
             {pick("architect_types").map((t) => <option key={t}>{t}</option>)}
