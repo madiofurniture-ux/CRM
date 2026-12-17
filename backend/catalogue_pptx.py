@@ -1,7 +1,8 @@
 """The same MADIO catalogue as catalogue_pdf.render, as a PowerPoint deck (16:9) that staff can present or edit.
 
-Same content and the same rules as the PDF: a cover (logo, title, month, product count, the first pictures), an
-"About <company>" slide when there is an introduction, one product a slide (pictures with the logo as a faint
+Same content and the same rules as the PDF: a cover (logo, title, month, product count) that carries the "About
+<company>" introduction and the "In this catalogue" lines when there are any (else the first pictures), one product a
+slide (pictures with the logo as a faint
 watermark, In stock / Arriving label, code, name, specification, description, price before GST), a shade-card grid
 for swatches, and a back slide with how to order and the showroom's address. Only MADIO's fields are handed in;
 the vendor's name, code and landing price never are. Pure rendering (python-pptx + Pillow); see
@@ -68,7 +69,7 @@ def _mark(logo):
 def render(*, title: str, items: list, preset: dict, tenant_id: str, office: Optional[dict] = None,
            subtitle: str = "", show_prices: bool = True, valid_from: str = "", note: str = "",
            layout: str = "products", steps: Optional[list] = None, count_line: str = "",
-           intro: str = "", watermark: bool = True) -> bytes:
+           intro: str = "", watermark: bool = True, summary: Optional[list] = None) -> bytes:
     """The arguments of catalogue_pdf.render; returns the .pptx bytes."""
     from pptx import Presentation
     from pptx.dml.color import RGBColor
@@ -185,38 +186,39 @@ def render(*, title: str, items: list, preset: dict, tenant_id: str, office: Opt
     sub = " · ".join(x for x in (subtitle, cpdf._month(valid_from), count_line or (
         f"{len(items)} products" if items else "")) if x)
     text(s, M, Inches(2.75), W - 2 * M, Inches(0.4), sub, size=14, colour=grey, align=PP_ALIGN.CENTER)
-    tiles = [it for it in items if it.get("images")][:4]
-    if tiles:
-        gap, th = Inches(0.2), Inches(2.6)
-        tw = int((W - 2 * M - gap * (len(tiles) - 1)) / len(tiles)) if len(tiles) > 1 else Inches(4)
-        x0 = int((W - (tw * len(tiles) + gap * (len(tiles) - 1))) / 2)
-        for k, it in enumerate(tiles):
-            x = x0 + k * (tw + gap)
-            box(s, x, Inches(3.35), tw, th, pale)
-            fit(s, it["images"][0], x + Inches(0.12), Inches(3.47), tw - Inches(0.24), th - Inches(0.24))
+    paras = [p.strip() for p in re.split(r"\n\s*\n", str(intro or "")) if p.strip()][:6]
+    summary = [str(x).strip()[:160] for x in (summary or []) if str(x or "").strip()][:5]
+    if paras or summary:
+        # The first slide introduces the company and the stock; the product pictures follow.
+        if paras:
+            text(s, Inches(1), Inches(3.35), Inches(7.2), Inches(0.45), f"About {company}", size=20, colour=navy,
+                 bold=True)
+            text(s, Inches(1), Inches(3.85), Inches(7.2), Inches(2.4), [(p, {"space": 8}) for p in paras],
+                 size=12 if sum(len(p) for p in paras) <= 700 else 10,
+                 colour=RGBColor.from_string("33344F"))
+        if summary:
+            bx = Inches(8.7) if paras else Inches(3.4)
+            bw = Inches(3.9) if paras else Inches(6.5)
+            b = box(s, bx, Inches(3.35), bw, Inches(2.85), cream, MSO_SHAPE.ROUNDED_RECTANGLE)
+            b.adjustments[0] = 0.06
+            text(s, bx + Inches(0.25), Inches(3.5), bw - Inches(0.5), Inches(2.6),
+                 [("In this catalogue", {"size": 15, "bold": True, "colour": navy, "space": 8})] +
+                 [(f"•  {x}", {"size": 12, "space": 4}) for x in summary])
+    else:
+        tiles = [it for it in items if it.get("images")][:4]
+        if tiles:
+            gap, th = Inches(0.2), Inches(2.6)
+            tw = int((W - 2 * M - gap * (len(tiles) - 1)) / len(tiles)) if len(tiles) > 1 else Inches(4)
+            x0 = int((W - (tw * len(tiles) + gap * (len(tiles) - 1))) / 2)
+            for k, it in enumerate(tiles):
+                x = x0 + k * (tw + gap)
+                box(s, x, Inches(3.35), tw, th, pale)
+                fit(s, it["images"][0], x + Inches(0.12), Inches(3.47), tw - Inches(0.24), th - Inches(0.24))
     box(s, 0, H - Inches(1.05), W, Inches(1.05), navy)
     text(s, M, H - Inches(0.95), W - 2 * M, Inches(0.9),
          [(company, {"size": 14, "bold": True, "colour": RGBColor.from_string("E9D9A6"), "space": 2})] +
          [(x, {"size": 11, "colour": white, "space": 0}) for x in (address, phone) if x], align=PP_ALIGN.CENTER)
     page = 2
-
-    # ── about ──
-    paras = [p.strip() for p in re.split(r"\n\s*\n", str(intro or "")) if p.strip()][:6]
-    if paras:
-        s = prs.slides.add_slide(blank)
-        head(s)
-        text(s, Inches(1), Inches(1.35), Inches(11), Inches(0.7), f"About {company}", size=30, colour=navy, bold=True)
-        ln = s.shapes.add_connector(1, Inches(1), Inches(2.1), Inches(3.2), Inches(2.1))
-        ln.line.color.rgb, ln.line.width = gold, Pt(1.5)
-        text(s, Inches(1), Inches(2.35), Inches(7.2), Inches(4.3), [(p, {"space": 12}) for p in paras], size=15,
-             colour=RGBColor.from_string("33344F"))
-        b = box(s, Inches(8.7), Inches(2.35), Inches(3.9), Inches(2.4), cream, MSO_SHAPE.ROUNDED_RECTANGLE)
-        b.adjustments[0] = 0.06
-        text(s, Inches(8.95), Inches(2.55), Inches(3.45), Inches(2.1),
-             [(f"Visit {company}", {"size": 16, "bold": True, "colour": navy, "space": 8})] +
-             [(x, {"size": 12, "space": 4}) for x in (address, phone) if x])
-        foot(s, page)
-        page += 1
 
     # ── products ──
     if layout == "swatches" and items:

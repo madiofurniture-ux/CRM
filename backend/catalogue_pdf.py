@@ -147,7 +147,7 @@ def common_features(items: list) -> list:
 def render(*, title: str, items: list, preset: dict, tenant_id: str, office: Optional[dict] = None,
            subtitle: str = "", show_prices: bool = True, valid_from: str = "", note: str = "",
            layout: str = "products", steps: Optional[list] = None, count_line: str = "",
-           intro: str = "", watermark: bool = True) -> bytes:
+           intro: str = "", watermark: bool = True, summary: Optional[list] = None) -> bytes:
     """items: [{code, name, subtitle, category, features[], description,
     price, unit, images[data URL], badge?}] — MADIO's fields only. layout
     "swatches" prints a shade card: twelve to a page, with the
@@ -156,8 +156,13 @@ def render(*, title: str, items: list, preset: dict, tenant_id: str, office: Opt
     stock & incoming catalogue, stock_catalogue.py); `steps` replaces the
     back page's "How to order" lines and `count_line` the cover's product
     count. `intro` (a few short paragraphs, blank lines between them) is
-    printed as an "About <company>" page after the cover; `watermark` puts
-    the company's logo, faint, over every product picture."""
+    printed on the first page under the title, with `summary` (a few short
+    lines about what is in the catalogue: what is ready, what is arriving,
+    the kinds of products) in a box below it; with either one the first page
+    carries no product pictures, so the catalogue opens with the company and
+    the stock and the pictures follow. With neither, the cover shows the
+    first pictures. `watermark` puts the company's logo, faint, over every
+    product picture."""
     from reportlab.lib import colors
     from reportlab.lib.enums import TA_CENTER
     from reportlab.lib.pagesizes import A4
@@ -251,31 +256,64 @@ def render(*, title: str, items: list, preset: dict, tenant_id: str, office: Opt
     top -= put(para(f"{e(_month(valid_from))} · " + (e(count_line) if count_line else
                     f"{len(items)} product{'s' if len(items) != 1 else ''}"),
                     10, 13, font, grey, TA_CENTER), M, top, W - 2 * M)
-    pics = [r for r in (_reader((i.get("images") or [""])[0]) for i in items[:12]) if r][:4]
-    box_top, box_bottom = top - 10 * mm, 42 * mm
-    if pics:
-        cols = 1 if len(pics) == 1 else 2
-        rows = 1 if len(pics) <= 2 else 2
-        gap = 5 * mm
-        cw = (W - 2 * M - gap * (cols - 1)) / cols
-        ch = (box_top - box_bottom - gap * (rows - 1)) / rows
-        for k, r in enumerate(pics):
-            col, row = k % cols, k // cols
-            x, y = M + col * (cw + gap), box_top - (row + 1) * ch - row * gap
-            c.setFillColor(pale)
-            c.rect(x, y, cw, ch, stroke=0, fill=1)
-            if layout == "swatches":                    # textures fill their tile
-                iw, ih = r.getSize()
-                sc = max(cw / iw, ch / ih)
-                c.saveState()
-                clip = c.beginPath()
-                clip.rect(x, y, cw, ch)
-                c.clipPath(clip, stroke=0, fill=0)
-                c.drawImage(r, x + (cw - iw * sc) / 2, y + (ch - ih * sc) / 2, width=iw * sc, height=ih * sc, mask="auto")
-                c.restoreState()
-                stamp(x, y, cw, ch)
-            else:
-                stamp(*_fit(c, r, x + 4 * mm, y + 4 * mm, cw - 8 * mm, ch - 8 * mm))
+    paras = [p.strip() for p in re.split(r"\n\s*\n", str(intro or "")) if p.strip()][:6]
+    summary = [str(x).strip()[:160] for x in (summary or []) if str(x or "").strip()][:5]
+    if paras or summary:
+        # ── the first page introduces the company and the stock; the pictures follow ──
+        text_w = W - 2 * M - 20 * mm
+        x0 = M + 10 * mm
+        top -= 12 * mm
+        sum_h = 0.0
+        if summary:
+            sp = para("<br/>".join(f"•&nbsp;&nbsp;{e(t)}" for t in summary), 10.5, 15.5, font, ink)
+            _, sh = sp.wrapOn(c, text_w - 12 * mm, H)
+            sum_h = sh + 17 * mm
+        floor = 30 * mm + 8 * mm + (sum_h + 6 * mm if summary else 0)
+        if paras:
+            top -= put(para(f"<b>About {e(company)}</b>", 17, 22, bold, navy), x0, top, text_w) + 2.5 * mm
+            c.setStrokeColor(gold)
+            c.setLineWidth(1)
+            c.line(x0, top, x0 + 30 * mm, top)
+            top -= 6 * mm
+            for ptxt in paras:
+                p = para(e(ptxt).replace("\n", "<br/>"), 10.5, 15.5, font, colors.HexColor("#33344F"))
+                _, h = p.wrapOn(c, text_w, H)
+                if top - h < floor:
+                    break
+                p.drawOn(c, x0, top - h)
+                top -= h + 4 * mm
+        if summary:
+            box_top = max(top - 4 * mm, 30 * mm + 8 * mm + sum_h)
+            c.setFillColor(colors.HexColor("#F7F3E8"))
+            c.roundRect(x0, box_top - sum_h, text_w, sum_h, 2 * mm, stroke=0, fill=1)
+            put(para("<b>In this catalogue</b>", 11.5, 15, bold, navy), x0 + 6 * mm, box_top - 5 * mm, text_w)
+            sp.drawOn(c, x0 + 6 * mm, box_top - 12 * mm - sh)
+    else:
+        pics = [r for r in (_reader((i.get("images") or [""])[0]) for i in items[:12]) if r][:4]
+        box_top, box_bottom = top - 10 * mm, 42 * mm
+        if pics:
+            cols = 1 if len(pics) == 1 else 2
+            rows = 1 if len(pics) <= 2 else 2
+            gap = 5 * mm
+            cw = (W - 2 * M - gap * (cols - 1)) / cols
+            ch = (box_top - box_bottom - gap * (rows - 1)) / rows
+            for k, r in enumerate(pics):
+                col, row = k % cols, k // cols
+                x, y = M + col * (cw + gap), box_top - (row + 1) * ch - row * gap
+                c.setFillColor(pale)
+                c.rect(x, y, cw, ch, stroke=0, fill=1)
+                if layout == "swatches":                    # textures fill their tile
+                    iw, ih = r.getSize()
+                    sc = max(cw / iw, ch / ih)
+                    c.saveState()
+                    clip = c.beginPath()
+                    clip.rect(x, y, cw, ch)
+                    c.clipPath(clip, stroke=0, fill=0)
+                    c.drawImage(r, x + (cw - iw * sc) / 2, y + (ch - ih * sc) / 2, width=iw * sc, height=ih * sc, mask="auto")
+                    c.restoreState()
+                    stamp(x, y, cw, ch)
+                else:
+                    stamp(*_fit(c, r, x + 4 * mm, y + 4 * mm, cw - 8 * mm, ch - 8 * mm))
     c.setFillColor(navy)
     c.rect(0, 0, W, 30 * mm, stroke=0, fill=1)
     strip = [x for x in (preset.get("tagline"), address, phone) if x]
@@ -335,38 +373,6 @@ def render(*, title: str, items: list, preset: dict, tenant_id: str, office: Opt
 
     head_h, foot_h = 22 * mm, 16 * mm
     page = 2
-    paras = [p.strip() for p in re.split(r"\n\s*\n", str(intro or "")) if p.strip()][:6]
-    if paras:
-        # ── about the company ──
-        page_head()
-        top = H - head_h - 14 * mm
-        top -= put(para(f"<b>About {e(company)}</b>", 20, 25, bold, navy), M + 10 * mm, top, W - 2 * M - 20 * mm) + 3 * mm
-        c.setStrokeColor(gold)
-        c.setLineWidth(1)
-        c.line(M + 10 * mm, top, M + 50 * mm, top)
-        top -= 8 * mm
-        for ptxt in paras:
-            p = para(e(ptxt).replace("\n", "<br/>"), 11, 16.5, font, colors.HexColor("#33344F"))
-            _, h = p.wrapOn(c, W - 2 * M - 20 * mm, H)
-            if top - h < foot_h + 40 * mm:
-                break
-            p.drawOn(c, M + 10 * mm, top - h)
-            top -= h + 5 * mm
-        c.setFillColor(colors.HexColor("#F7F3E8"))
-        c.roundRect(M + 10 * mm, foot_h + 10 * mm, W - 2 * M - 20 * mm, 26 * mm, 2 * mm, stroke=0, fill=1)
-        c.setFillColor(navy)
-        c.setFont(bold, 11)
-        c.drawString(M + 16 * mm, foot_h + 28 * mm, f"Visit {company}"[:80])
-        c.setFont(font, 9)
-        c.setFillColor(ink)
-        yy = foot_h + 22 * mm
-        for line in [address, phone]:
-            if line:
-                c.drawString(M + 16 * mm, yy, str(line)[:110])
-                yy -= 5.5 * mm
-        footer(page)
-        c.showPage()
-        page += 1
     if layout == "swatches" and items:
         # ── a shade card: the shared specification once, then the shades ──
         shared = common_features(items)
