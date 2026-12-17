@@ -450,6 +450,9 @@ function Row({ label, val, bold, muted, danger }) {
 }
 
 function RecordPayment({ invoice, onClose, onSaved }) {
+  const { hasSpecial } = useAuth();
+  // Cash ("Other") receipts are the admin's and promoters' alone (owner, Dec 17 2026); the server refuses them otherwise.
+  const payModes = hasSpecial?.("view_cash") ? ["Bank", "UPI", "Cheque", "Other"] : ["Bank", "UPI", "Cheque"];
   const [amount, setAmount] = useState(invoice.balance || 0);
   const [date, setDate] = useState(todayIST());
   const [mode, setMode] = useState("Bank");
@@ -481,7 +484,7 @@ function RecordPayment({ invoice, onClose, onSaved }) {
           <div>
             <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Mode</label>
             <select value={mode} onChange={(e) => setMode(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm">
-              {["Bank", "UPI", "Cheque", "Other"].map((m) => <option key={m}>{m}</option>)}
+              {payModes.map((m) => <option key={m}>{m}</option>)}
             </select>
           </div>
         </div>

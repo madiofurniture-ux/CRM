@@ -9,6 +9,8 @@ import CurrencyInput from "@/components/CurrencyInput";
 
 const MODES = ["Other", "Bank", "UPI", "Cheque"];
 const MODE_LABEL = { Other: "Other (cash)" };
+// Cash ("Other") receipts are the admin's and promoters' alone (owner, Dec 17 2026); the server refuses them otherwise.
+export const receiptModes = (canSeeCash) => (canSeeCash ? MODES : MODES.filter((m) => m !== "Other"));
 
 /**
  * A customer payment against a sale or an invoice (POST /payments). The
@@ -16,8 +18,9 @@ const MODE_LABEL = { Other: "Other (cash)" };
  * Used by Outstanding and the Sales Register.
  */
 export default function RecordPaymentModal({ target, onClose, onSaved }) {
-  const { user } = useAuth();
-  const [form, setForm] = useState({ date: todayIST(), amount: target.record.balance || 0, mode: "Other", utr: "", remarks: "" });
+  const { user, hasSpecial } = useAuth();
+  const modes = receiptModes(!!hasSpecial?.("view_cash"));
+  const [form, setForm] = useState({ date: todayIST(), amount: target.record.balance || 0, mode: modes[0], utr: "", remarks: "" });
   const [saving, setSaving] = useState(false);
   const requestId = useRef(newRequestId());   // same id if this save is retried, so the payment is recorded once
   const [wallets, setWallets] = useState([]);
@@ -123,7 +126,7 @@ export default function RecordPaymentModal({ target, onClose, onSaved }) {
                     onChange={(e) => setForm({ ...form, mode: e.target.value })}
                     className="w-full px-3 py-2 text-sm rounded-lg border border-[var(--border)] outline-none focus:border-[var(--brand)] bg-white"
                   >
-                    {MODES.map((m) => <option key={m} value={m}>{MODE_LABEL[m] || m}</option>)}
+                    {modes.map((m) => <option key={m} value={m}>{MODE_LABEL[m] || m}</option>)}
                   </select>
                 </div>
               </div>

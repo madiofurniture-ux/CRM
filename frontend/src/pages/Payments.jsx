@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import Topbar from "@/components/Topbar";
 import EmptyState from "@/components/EmptyState";
 import { usePrivacyMode } from "@/context/PrivacyModeContext";
+import { useAuth } from "@/context/AuthContext";
 import api, { formatApiError } from "@/lib/api";
 import { inrFull, fmtDate, todayIST } from "@/lib/format";
 import { toast } from "sonner";
@@ -24,6 +25,9 @@ const emptyForm = {
 
 export default function Payments() {
   const { isOtherHidden, requestUnlock } = usePrivacyMode();
+  const { hasSpecial } = useAuth();
+  // Cash ("Other") receipts are the admin's and promoters' alone (owner, Dec 17 2026); the server refuses them otherwise.
+  const canRecordCash = !!hasSpecial?.("view_cash");
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [modeFilter, setModeFilter] = useState("All");
@@ -208,7 +212,7 @@ export default function Payments() {
                   <input id="pay-utr" value={form.utr_reference} onChange={(e) => setForm({ ...form, utr_reference: e.target.value })}
                     className="w-full px-2 py-1.5 rounded-lg border border-[var(--border)] text-sm" />
                 </div>
-                <div className="border border-[var(--border)] rounded-xl p-3">
+                {canRecordCash && <div className="border border-[var(--border)] rounded-xl p-3">
                   <div className="text-xs font-semibold text-[var(--ink-2)] mb-2">Other (Direct Settlement)</div>
                   <label htmlFor="pay-other" className="text-[10px] uppercase text-[var(--ink-3)] block mb-1">Other Amount</label>
                   <CurrencyInput id="pay-other" value={form.other_amount} onChange={(n) => setForm({ ...form, other_amount: n })}
@@ -217,7 +221,7 @@ export default function Payments() {
                   <input id="pay-wallet" value={form.wallet_id} onChange={(e) => setForm({ ...form, wallet_id: e.target.value })}
                     placeholder="Cashbook wallet id"
                     className="w-full px-2 py-1.5 rounded-lg border border-[var(--border)] text-sm" />
-                </div>
+                </div>}
               </div>
 
               <div className="bg-[var(--surface-2)] rounded-xl p-3 text-sm space-y-1" data-testid="pay-breakdown">

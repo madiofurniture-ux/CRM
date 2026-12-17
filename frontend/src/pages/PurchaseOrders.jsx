@@ -14,6 +14,7 @@ import ReceiveGoodsDialog from "@/components/purchasing/ReceiveGoodsDialog";
 import PoInvoiceDialog from "@/components/purchasing/PoInvoiceDialog";
 import PoImportDialog from "@/components/purchasing/PoImportDialog";
 import VendorPaymentsDialog from "@/components/purchasing/VendorPaymentsDialog";
+import AllBuying from "@/components/purchasing/AllBuying";
 import ApprovalBar from "@/components/ApprovalBar";
 import { toast } from "sonner";
 import ColumnFilters from "@/components/ColumnFilters";
@@ -84,6 +85,7 @@ export default function PurchaseOrders() {
   const [fStatus, setFStatus] = useState("All");
   // Ctrl K opens a PO as /purchase-orders?q=PO-…, as Invoices does.
   const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get("q") || "");
+  const [view, setView] = useState(() => (new URLSearchParams(window.location.search).get("view") === "all" ? "all" : "pos"));
   const [show, setShow] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -295,6 +297,18 @@ export default function PurchaseOrders() {
       />
 
       <div className="p-6" data-testid="purchase-orders-page">
+        {/* All buying (owner's choice, Dec 17 2026): vendor orders and vendor quote requests listed with the POs. */}
+        <div className="inline-flex items-center gap-1 bg-[var(--surface-2)] rounded-lg p-0.5 mb-4" role="tablist" data-testid="po-view">
+          {[["pos", "Purchase orders"], ["all", "All buying"]].map(([id, label]) => (
+            <button key={id} type="button" role="tab" aria-selected={view === id} onClick={() => setView(id)}
+              data-testid={`po-view-${id}`}
+              className={`px-3 py-1.5 text-sm rounded-md font-medium whitespace-nowrap ${view === id
+                ? "bg-white shadow-sm text-[var(--ink)]" : "text-[var(--ink-2)]"}`}>
+              {label}
+            </button>
+          ))}
+        </div>
+        {view === "all" ? <AllBuying pos={rows} /> : (<>
         <div className="flex flex-wrap gap-2 mb-4">
           <input
             placeholder="Search PO number or vendor…"
@@ -380,6 +394,7 @@ export default function PurchaseOrders() {
             </table>
           </div>
         </div>
+        </>)}
       </div>
 
       {showImport && <PoImportDialog onClose={() => setShowImport(false)} onDone={load} />}

@@ -88,6 +88,8 @@ export const NAV = [
   { app: "money", id: "accounts-home", perm: ["invoice-gen", "cashbook"], to: "/accounts", label: "Accounts Desk", icon: Landmark },
   { app: "money", id: "expenses", to: "/money-requests", label: "Money Requests", icon: HandCoins },
   { app: "money", id: "cashbook", to: "/cashbook", label: "Wallets & Cashbooks", icon: Wallet },
+  // Petty Cash sits next to the Cashbook it fed (owner's choice, Dec 17 2026).
+  { app: "money", id: "petty", to: "/petty-cash", label: "Petty Cash (history)", icon: IndianRupee },
   // Tally link: connector status and setup, bank & cash ledgers -> wallets, CRM -> Tally queue (docs/TALLY_CONNECTOR.md).
   { app: "money", id: "tally", perm: "cashbook", to: "/finance/tally", label: "Tally Sync", icon: RefreshCw },
   { app: "money", id: "pnl", to: "/finance/pnl", label: "Profit & Loss", icon: TrendingUp },
@@ -95,7 +97,6 @@ export const NAV = [
   { app: "money", id: "invoice-gen", to: "/invoices", label: "Tax Invoices", icon: FileSpreadsheet },
   // Every e-way bill on invoices and challans, opening on what needs doing (docs/EWAY_BILL.md).
   { app: "money", id: "eway-bills", perm: ["invoice-gen", "sales"], to: "/eway-bills", label: "E-way Bills", icon: Truck },
-  { app: "money", id: "petty", to: "/petty-cash", label: "Petty Cash (history)", icon: IndianRupee },
   { app: "money", id: "incentives", to: "/incentives", label: "Incentives", icon: HandCoins },
   { app: "money", id: "finance-payments", to: "/payments", label: "Payments & Tax Invoices", icon: Landmark },
 

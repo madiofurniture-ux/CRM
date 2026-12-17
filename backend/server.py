@@ -1356,6 +1356,18 @@ def cash_masked(mask_other: bool, user: dict) -> bool:
     return bool(mask_other) or not perm.has_special(user, "view_cash")
 
 
+# Cash ("Other" / Direct Settlement) customer receipts are the administrator's and the promoters' alone (owner, Dec 17
+# 2026: "Make all three", following his Dec 16 audit rule). Without view_cash a person neither sees them in the
+# receipt list nor records, opens or deletes one; bank, UPI and cheque receipts are unchanged. Salesforce: a
+# restriction rule on the Payment object by type; Dynamics 365: a security role that leaves out one payment method.
+CASH_RECEIPT_ONLY = "Cash receipts are recorded by the admin and promoters. Record this one by bank, UPI or cheque."
+
+
+def cash_receipt_hidden(p: dict, user: dict) -> bool:
+    """True when `p` is a cash receipt and `user` may not see cash."""
+    return psplit.leg_of((p or {}).get("mode")) == "cash" and not perm.has_special(user, "view_cash")
+
+
 async def _attach_special_access(user: dict) -> None:
     """Every signed-in request: the person's special access from their account type, Role and permission sets,
     so the field rules (landing price, supplier names, project money, payroll, attendance) can read it."""
@@ -28027,6 +28039,8 @@ async def list_leads(user: dict = Depends(get_current_user)):
 async def list_payments(user: dict = Depends(get_current_user)):
     await _require_any_permission(RECEIPT_MODULES, "view", user, company_wide=True)
     q = await fy_query("payments", user=user)
+    if not perm.has_special(user, "view_cash"):
+        q = {"$and": [q, {"mode": {"$nin": list(psplit.CASH_MODES)}}]}   # cash receipts: admin and promoters only
     return await db.payments.find(q, {"_id": 0}).sort(lc.list_order("payments")).to_list(5000)
 
 
@@ -28195,7 +28209,7 @@ async def _bank_receipt(doc: dict, book: dict | None, user: dict) -> None:
 # ── Payment allocations (docs/DATA_MODEL_FIXES.md "Payment allocations") ──
 # `payment_allocations` place each receipt on invoices (allocations.py). A receipt with none stored counts as its default
 # one (on its order, else on the invoice it names), so balances only move when someone splits a receipt.
-_ALLOC_PAY_FIELDS = {"_id": 0, "id": 1, "amount": 1, "direction": 1, "against_sale_id": 1, "against_invoice_id": 1,
+_ALLOC_PAY_FIELDS = {"_id": 0, "id": 1, "amount": 1, "mode": 1, "direction": 1, "against_sale_id": 1, "against_invoice_id": 1,
                      "customer_id": 1, "date": 1, "division": 1}
 
 
@@ -28309,6 +28323,8 @@ async def _set_payment_allocations_now(payment: dict, rows: list, user: dict) ->
 @api.post("/payments")
 async def create_payment(payload: PaymentCreate, user: dict = Depends(get_current_user)):
     await _require_receipt_access("create", user, payload.against_sale_id or "")
+    if cash_receipt_hidden(payload.model_dump(), user):
+        raise HTTPException(status_code=403, detail=CASH_RECEIPT_ONLY)
     await _check_payment_links(payload.model_dump(), user)
     doc = payload.model_dump()
     split = doc.pop("allocations", None) or []
@@ -28344,7 +28360,7 @@ async def get_payment_allocations(payment_id: str, user: dict = Depends(get_curr
     """Where this receipt is placed: its stored allocations, or the default one it counts as."""
     await _require_any_permission(RECEIPT_MODULES, "view", user)
     payment = await db.payments.find_one(tenancy.scope({"id": payment_id}, "payments", user), _ALLOC_PAY_FIELDS)
-    if not payment:
+    if not payment or cash_receipt_hidden(payment, user):
         raise HTTPException(status_code=404, detail="Payment not found")
     stored = await db.payment_allocations.find(
         tenancy.scope({"payment_id": payment_id}, "payment_allocations", user), {"_id": 0}).to_list(200)
@@ -28362,7 +28378,7 @@ async def put_payment_allocations(payment_id: str, body: dict, user: dict = Depe
     / named invoice). Invoices of the receipt's order only (else the customer's invoices with no order); the parts
     can't add up to more than the receipt, nor put more on an invoice than it still owes."""
     payment = await db.payments.find_one(tenancy.scope({"id": payment_id}, "payments", user), {"_id": 0})
-    if not payment:
+    if not payment or cash_receipt_hidden(payment, user):
         raise HTTPException(status_code=404, detail="Payment not found")
     await _require_receipt_access("create", user, payment.get("against_sale_id") or "")
     written = await _set_payment_allocations(payment, (body or {}).get("allocations") or [], user)
@@ -28481,7 +28497,7 @@ async def delete_payment(item_id: str, user: dict = Depends(get_current_user)):
     await _require_receipt_access("delete", user)
     owned = tenancy.scope({"id": item_id}, "payments", user)
     payment = await db.payments.find_one(owned, {"_id": 0})
-    if not payment:
+    if not payment or cash_receipt_hidden(payment, user):
         raise HTTPException(status_code=404, detail="Not found")
     await _require_receipt_access("delete", user, payment.get("against_sale_id") or "")
     if payment.get("cashbook_entry_id"):
@@ -28886,6 +28902,9 @@ async def list_referral_payouts(status: str = "", architect_id: str = "", user: 
 @api.post("/finance/payments")
 async def create_split_payment(payload: SplitPaymentCreate, user: dict = Depends(get_current_user)):
     await _require_any_permission(FINANCE_MODULES, "create", user)
+    other_in = payload.model_dump().get("other_component") or {}
+    if lc.money(other_in.get("other_amount")) > 0 and not perm.has_special(user, "view_cash"):
+        raise HTTPException(status_code=403, detail=CASH_RECEIPT_ONLY)
     doc = payload.model_dump()
     doc["id"] = new_id()
     doc["created_at"] = now_iso()
@@ -29151,6 +29170,8 @@ async def create_order_payment(payload: PaymentCreate, user: dict = Depends(get_
     order and always returns its PENDING/PARTIAL/PAID status.
     """
     await _require_receipt_access("create", user, payload.against_sale_id or "")
+    if cash_receipt_hidden(payload.model_dump(), user):
+        raise HTTPException(status_code=403, detail=CASH_RECEIPT_ONLY)
     if not payload.against_sale_id:
         raise HTTPException(status_code=400, detail="against_sale_id is required")
     await _check_payment_links(payload.model_dump(), user)        # a missing order is a 404 before anything is saved

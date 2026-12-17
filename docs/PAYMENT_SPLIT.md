@@ -56,3 +56,18 @@ cash. Refunds take their amount back off the part they were paid in.
 The older Finance split settlement (`finance_payments`, `SplitPayment`) records GST only on its bank-transfer part and
 can hide its "Other" part. This split is separate and doesn't use it: both parts here are part of the full GST order
 value.
+
+## Cash receipts are the admin's and promoters' (Dec 17 2026)
+
+The owner's audit rule covers money coming in too. Without "view_cash":
+
+- the receipts list (`GET /payments`) leaves out every receipt whose mode is Other or Cash;
+- recording one (`POST /payments`, `POST /v1/payments`) or the Other part of a split payment (`POST /finance/payments`) is refused with "Cash receipts are recorded by the admin and promoters. Record this one by bank, UPI or cheque.";
+- a cash receipt can't be opened, re-split or deleted by id (404, as if it weren't there);
+- the Record payment boxes (orders, invoices, Payments & Tax Invoices) don't offer cash at all, and default to Bank.
+
+The customer statement still lists cash receipts, because leaving them out would show those amounts as unpaid.
+
+Salesforce does this with a restriction rule on the Payment object (the rows simply aren't returned to the user);
+Dynamics 365 with a security role that has no read on that record type. We borrowed the "the row isn't there for
+you" behaviour, rather than showing a locked row, so nothing hints at the cash part.

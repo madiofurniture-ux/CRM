@@ -85,3 +85,14 @@ orders) and for Manager / Sales Manager / Management (view). Only widens, never 
 - Dialogs: `components/vendorOrders/` (form, payments, sheet import, access).
 
 Tests: `backend/tests/test_vendor_orders_tracking.py`.
+
+## All buying in one list (Dec 17 2026)
+
+Purchase Orders has a switch: "Purchase orders" (as before) or "All buying", which lists purchase orders, vendor
+orders and vendor quote requests together, newest first, with one search box and a type filter. Each record keeps
+its own page and its own numbers; nothing was moved or merged in the database. A vendor order's total shows only to
+people with "view_cash" with the privacy switch off, because it can hold the cash part. Purchase orders show their
+bill value only.
+
+Salesforce does this with related lists and a list view across objects; the Dynamics procurement workspace shows
+purchase requisitions, RFQs and purchase orders side by side. We borrowed the one-workspace view, not a merge.
