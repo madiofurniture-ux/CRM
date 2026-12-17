@@ -1,14 +1,12 @@
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
-import { DivisionPacks } from "./Flows";
+import DivisionPacks from "./DivisionPacks";
 import api from "@/lib/api";
 import { toast } from "sonner";
 
 jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn(), post: jest.fn() },
   formatApiError: (d) => (typeof d === "string" ? d : "") }));
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
-jest.mock("@/components/Topbar", () => ({ __esModule: true, default: () => null }));
-jest.mock("@/components/ApprovalProcesses", () => ({ __esModule: true, default: () => null }));
 global.IS_REACT_ACT_ENVIRONMENT = true;
 
 const PACKS = [
