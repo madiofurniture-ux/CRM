@@ -185,3 +185,14 @@ the "Brochure rebrand" block in `server.py`:
 Limits: PDFs up to 50 MB and 80 pages. Scanned brochures (one picture per
 page) have no text to rework: use covers. Text drawn as outlines (shapes,
 not text) can't be read either: cover it.
+
+When a brochure can't be read, the screen says why, in words staff can act on:
+too big (its size and the 50 MB limit, and how to make a smaller copy), too
+many pages (its count and the 80-page limit: split it), locked with a password,
+not a PDF, or damaged. The browser checks the size, the page count and the lock
+before uploading (`brochureProblem` in `frontend/src/lib/rebrandPages.js`), so a
+brochure that would be refused isn't sent first; the server checks the same
+again (`check_upload` / `open_pdf` in `brochure_rebrand.py`) and logs each
+refusal ("Brochure rebrand refused …") so it can be traced on Render. A PDF
+locked only against editing (no password to open) is read like any other, and
+a few stray bytes before `%PDF` are accepted, as PDF readers do.

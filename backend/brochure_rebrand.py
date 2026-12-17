@@ -569,6 +569,59 @@ def _contact_run(text: str) -> bool:
     return False
 
 
+class Refused(ValueError):
+    """A brochure this tool won't read, with the reason in words staff can act on."""
+
+
+def mb(n: int) -> str:
+    """Bytes as megabytes for a person: 74.3 MB."""
+    return f"{n / (1024 * 1024):.1f} MB"
+
+
+def pdf_start(data: bytes) -> int:
+    """Where the PDF begins: '%PDF' may follow a few stray bytes (PDF readers look in the first 1 KB). -1 if it isn't a PDF."""
+    return data.find(b"%PDF", 0, 1024)
+
+
+def check_upload(name: str, data: bytes) -> bytes:
+    """The PDF part of an upload, or Refused with why. Size is checked by the caller before the bytes are kept."""
+    if not (name or "").lower().endswith(".pdf"):
+        raise Refused("Upload the partner's brochure as a PDF")
+    start = pdf_start(data)
+    if start < 0:
+        raise Refused("That file isn't a PDF. Save or export the brochure as a PDF and try again.")
+    return data[start:] if start else data
+
+
+def open_pdf(data: bytes):
+    """pypdf's reader for the brochure, or Refused: locked with a password, too many pages, or not readable."""
+    from pypdf import PdfReader
+    try:
+        reader = PdfReader(io.BytesIO(data))
+        if reader.is_encrypted:
+            # Many brochures are "locked" only against editing, with an empty password to open: that opens here.
+            try:
+                ok = reader.decrypt("")
+            except Exception:
+                ok = 0
+            if not ok:
+                raise Refused("This brochure is locked with a password. Ask the partner for an unlocked copy, "
+                              "or open it and save a copy without the password, then try again.")
+        pages = len(reader.pages)
+    except Refused:
+        raise
+    except Exception as e:
+        logger.info(f"Brochure open failed: {type(e).__name__}: {e}")
+        raise Refused("Couldn't open that PDF. It may be damaged or still downloading; "
+                      "open it on the computer, save a fresh copy as PDF and try again.") from e
+    if pages > MAX_PAGES:
+        raise Refused(f"This brochure has {pages} pages; up to {MAX_PAGES} can be rebranded at once. "
+                      f"Split it into parts of {MAX_PAGES} pages or fewer and rebrand each part.")
+    if pages == 0:
+        raise Refused("That PDF has no pages.")
+    return reader
+
+
 def analyse(data: bytes, terms, replacement: str = "", company: Optional[dict] = None,
             known_marks: Iterable[str] = (), covers: Iterable[dict] = (), logo_aspect: float = 3.0,
             look: bool = True, photo_sink: Optional[list] = None) -> dict:
@@ -576,13 +629,9 @@ def analyse(data: bytes, terms, replacement: str = "", company: Optional[dict] =
     part. Nothing is changed. `company` = {name, address, phone, email,
     website} for the contact block; `known_marks` = hashes of pictures taken
     out of this partner's earlier brochures."""
-    from pypdf import PdfReader
-
     terms = term_list(terms)
     replacement = re.sub(r"\s+", " ", str(replacement or "")).strip()[:60]
-    reader = PdfReader(io.BytesIO(data))
-    if len(reader.pages) > MAX_PAGES:
-        raise ValueError(f"The brochure has {len(reader.pages)} pages; up to {MAX_PAGES} can be rebranded at once.")
+    reader = open_pdf(data)
     owners, runs, images, fonts = {}, [], [], {}
     sizes = []
     for n, page in enumerate(reader.pages):
@@ -895,10 +944,10 @@ def build(data: bytes, decisions: dict, logos: dict, title: str = "", known_term
         links:  bool, take out links to web / e-mail (default True)
         drop_pages: [page numbers from 0]
     `logos` = {"dark": png bytes, "light": png bytes}."""
-    from pypdf import PdfReader, PdfWriter
+    from pypdf import PdfWriter
     from pypdf.generic import ArrayObject, ContentStream, NameObject
 
-    reader = PdfReader(io.BytesIO(data))
+    reader = open_pdf(data)
     writer = PdfWriter(clone_from=reader)
     owners, runs, images, fonts = {}, [], [], {}
     sizes = []

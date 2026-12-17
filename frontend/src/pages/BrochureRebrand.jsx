@@ -6,10 +6,10 @@ import Topbar from "@/components/Topbar";
 import SectionTabs from "@/components/SectionTabs";
 import PicklistSelect from "@/components/PicklistSelect";
 import { useTenantConfig } from "@/context/TenantConfigContext";
-import api, { formatApiError } from "@/lib/api";
+import api from "@/lib/api";
 import { loadPdfJs } from "@/lib/pdfjs";
 import { healPatch, blurPatch, edgeColour } from "@/lib/patches";
-import { resultOrder } from "@/lib/rebrandPages";
+import { MAX_BROCHURE_BYTES, brochureProblem, rebrandError, resultOrder } from "@/lib/rebrandPages";
 
 const field = "w-full px-3 py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-sm";
 const WHY = { contact: "Contact", name: "Partner name", jurisdiction: "Jurisdiction", logo: "Logo", remembered: "Seen before" };
@@ -55,12 +55,14 @@ export default function BrochureRebrand() {
   const read = async () => {
     if (!form.file) { toast.error("Choose the partner's brochure PDF"); return; }
     if (!form.terms.trim()) { toast.error("Type the partner's names to take out"); return; }
+    setReading(true);
+    const problem = brochureProblem({ name: form.file.name, size: form.file.size, ...(await countPages(form.file)) });
+    if (problem) { setReading(false); toast.error(problem, { duration: 12000 }); return; }
     const fd = new FormData();
     fd.append("file", form.file);
     fd.append("division", form.division);
     fd.append("terms", form.terms);
     fd.append("replacement", form.replacement);
-    setReading(true);
     try {
       const { data } = await api.post("/catalogues/rebrand", fd, { timeout: 180000 });
       setJob(data);
@@ -86,7 +88,7 @@ export default function BrochureRebrand() {
       else if (f.on && f.found) toast.success(`Their logo or name found ${f.found} times inside the photos: covered with ours (check each one)`);
       if (f.on && f.buckets) toast.success(`${f.buckets} paint bucket${f.buckets > 1 ? "s" : ""} found: made black when you make the brochure`);
     } catch (e) {
-      toast.error(formatApiError(e, "Couldn't read the brochure"));
+      toast.error(rebrandError(e, "Couldn't read the brochure"), { duration: 12000 });
     } finally {
       setReading(false);
     }
@@ -111,7 +113,7 @@ export default function BrochureRebrand() {
       if (left.length) toast.warning(`Made. ${left.length} line${left.length > 1 ? "s" : ""} still look like the partner's — check them.`);
       else toast.success("Rebranded PDF made. Check each page, then save it.");
     } catch (e) {
-      toast.error(formatApiError(e, "Couldn't make the PDF"));
+      toast.error(rebrandError(e, "Couldn't make the PDF"));
     } finally {
       setBuilding(false);
     }
@@ -124,7 +126,7 @@ export default function BrochureRebrand() {
       toast.success("Saved to Catalogues");
       navigate("/catalogues");
     } catch (e) {
-      toast.error(formatApiError(e, "Couldn't save it"));
+      toast.error(rebrandError(e, "Couldn't save it"));
     } finally {
       setSaving(false);
     }
@@ -267,6 +269,22 @@ function PageStrip({ count, page, setPage, drop }) {
       ))}
     </div>
   );
+}
+
+/** The brochure's page count and whether it is password-locked, read in the browser before it is uploaded
+ * ({pages: null} when PDF.js can't tell: the server then decides). Too big a file isn't opened here. */
+async function countPages(file) {
+  if (!file || file.size > MAX_BROCHURE_BYTES) return { pages: null };
+  let d = null;
+  try {
+    const lib = await loadPdfJs();
+    d = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+    return { pages: d.numPages };
+  } catch (e) {
+    return { pages: null, locked: e?.name === "PasswordException" };
+  } finally {
+    d?.destroy?.();
+  }
 }
 
 /** Opens a PDF (as bytes from the server) with PDF.js. */
@@ -604,7 +622,7 @@ function Report({ built, order, setPage, jobId }) {
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 5000);
     } catch (e) {
-      toast.error(formatApiError(e, "Couldn't make the print copy"));
+      toast.error(rebrandError(e, "Couldn't make the print copy"));
     } finally {
       setBusy(false);
     }
