@@ -2,10 +2,12 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ChevronDown, LogOut, Search, X, Grip, Settings2 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
-import { APPS, NAV_BY_ID, OBJECT_COLOR, activeTabId, appForPage, navItemForPath, splitTabs, tabsFor } from "@/lib/apps";
 import {
-  SHOW_DELIVERY, SHOW_INVENTORY, SHOW_FINANCE, SHOW_REPORTS, SHOW_RECORD_CHAIN, SHOW_INCENTIVES,
-} from "@/lib/featureFlags";
+  APPS, NAV_BY_ID, OBJECT_COLOR, PAGE_MOUNTED_GROUPS, activeTabId, appForPage, groupOf, launcherSections, matchPages,
+  navItemForPath, splitTabs, tabsFor,
+} from "@/lib/apps";
+import { ITEM_FLAG } from "@/lib/navModel";
+import SectionTabs from "@/components/SectionTabs";
 import GlobalSearch from "@/components/lightning/GlobalSearch";
 import ReminderCenter from "@/components/lightning/ReminderCenter";
 import TeamPanel from "@/components/team/TeamPanel";
@@ -14,15 +16,7 @@ import MenuLayoutSwitch from "@/components/MenuLayoutSwitch";
 import SkinSwitch from "@/components/SkinSwitch";
 import MobileTabBar, { showsTabBar } from "@/components/modern/MobileTabBar";
 
-// Same reversible module gating as the sidebar shell (featureFlags.js).
-const ITEM_FLAG = {
-  projects: SHOW_DELIVERY, dwsurvey: SHOW_DELIVERY, outstanding: SHOW_DELIVERY, service: SHOW_DELIVERY,
-  inventory: SHOW_INVENTORY, "stock-ledger": SHOW_INVENTORY, "purchase-orders": SHOW_INVENTORY,
-  "manufacturer-orders": SHOW_INVENTORY, "inv-analytics": SHOW_INVENTORY,
-  "invoice-gen": SHOW_FINANCE, petty: SHOW_FINANCE, cashbook: SHOW_FINANCE, "project-pnl": SHOW_FINANCE,
-  "finance-payments": SHOW_FINANCE, expenses: SHOW_FINANCE, pnl: SHOW_FINANCE,
-  incentives: SHOW_INCENTIVES, reports: SHOW_REPORTS, executive: SHOW_REPORTS, "record-chain": SHOW_RECORD_CHAIN,
-};
+// Same reversible module gating as the sidebar shell (lib/navModel.js ITEM_FLAG, from featureFlags.js).
 const APP_KEY = "madio.app";
 
 export function ObjectTile({ id, size = 32, icon: IconOverride }) {
@@ -56,6 +50,12 @@ export default function LightningShell({ children }) {
   };
   const apps = useMemo(() => APPS.map((a) => ({ ...a, items: tabsFor(a, visible).map((id) => NAV_BY_ID[id]) }))
     .filter((a) => a.items.length), [user]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Every page the person can open, grouped by app (tabs and the pages on their strips): the launcher and the
+  // page matches in the header search.
+  const sections = useMemo(() => launcherSections(APPS, visible)
+    .map((sec) => ({ app: apps.find((a) => a.id === sec.app.id) || sec.app, items: sec.ids.map((id) => NAV_BY_ID[id]) })),
+  [apps]); // eslint-disable-line react-hooks/exhaustive-deps
+  const pages = useMemo(() => sections.flatMap((sec) => sec.items), [sections]);
 
   const current = navItemForPath(pathname);
   // The app stays what the person chose while its tabs cover this page;
@@ -66,7 +66,7 @@ export default function LightningShell({ children }) {
     setAppId(a.id);
     try { window.localStorage.setItem(APP_KEY, a.id); } catch { /* per-browser convenience only */ }
     setLauncher(false);
-    nav(a.items[0].to);
+    nav(a.items?.[0]?.to || "/");
   };
 
   useEffect(() => {
@@ -74,6 +74,9 @@ export default function LightningShell({ children }) {
     document.addEventListener("mousedown", onDoc);
     return () => document.removeEventListener("mousedown", onDoc);
   }, []);
+
+  const strip = groupOf(current?.id);
+  const shellStrip = strip && !PAGE_MOUNTED_GROUPS.includes(strip) ? strip : null;
 
   const initials = (user?.name || "?").split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
 
@@ -89,7 +92,7 @@ export default function LightningShell({ children }) {
           </Link>
           <OrgSwitcher />
           <div className="flex-1 flex justify-center min-w-0">
-            <div className="hidden sm:flex w-full justify-center"><GlobalSearch /></div>
+            <div className="hidden sm:flex w-full justify-center"><GlobalSearch pages={pages} /></div>
           </div>
           <button type="button" className="sm:hidden lx-icon-btn" aria-label="Search" onClick={() => setMobileSearch(true)} data-testid="mobile-search-btn"><Search size={18} /></button>
           <TeamPanel />
@@ -120,7 +123,7 @@ export default function LightningShell({ children }) {
 
         {mobileSearch && (
           <div className="sm:hidden absolute inset-x-0 top-0 z-50 bg-[var(--color-surface)] p-3 flex gap-2 shadow-lg">
-            <GlobalSearch />
+            <GlobalSearch pages={pages} autoFocus onPicked={() => setMobileSearch(false)} />
             <button type="button" className="lx-icon-btn" aria-label="Close search" onClick={() => setMobileSearch(false)}><X size={18} /></button>
           </div>
         )}
@@ -134,6 +137,8 @@ export default function LightningShell({ children }) {
       </header>
 
       <main id="main-content" tabIndex={-1} className="flex-1 min-w-0 outline-none overflow-x-hidden">
+        {/* The strip for groups no page draws itself (lib/apps.js TAB_GROUPS / PAGE_MOUNTED_GROUPS). */}
+        {shellStrip && <SectionTabs group={shellStrip} placement="shell" />}
         {children}
       </main>
 
@@ -141,7 +146,7 @@ export default function LightningShell({ children }) {
           Dynamics 365 mobile apps; Menu opens the App Launcher with everything else. */}
       <MobileTabBar onMenu={() => setLauncher(true)} />
 
-      {launcher && <AppLauncher apps={apps} onClose={() => setLauncher(false)} onApp={chooseApp}
+      {launcher && <AppLauncher apps={apps} sections={sections} currentId={current?.id} onClose={() => setLauncher(false)} onApp={chooseApp}
                                  onItem={(i) => { setLauncher(false); nav(i.to); }} />}
     </div>
   );
@@ -232,21 +237,28 @@ function AppTabs({ items, currentId }) {
   );
 }
 
-/** App Launcher: the apps, and every page you can open, searchable. */
-function AppLauncher({ apps, onClose, onApp, onItem }) {
+/** App Launcher: the apps, then every page you can open grouped under its app (strip pages included), searchable.
+ * On a phone it fills the screen; the search box doesn't grab focus there, so the keyboard doesn't cover the menu. */
+function AppLauncher({ apps, sections, currentId, onClose, onApp, onItem }) {
   const [q, setQ] = useState("");
   useEffect(() => {
     const onKey = (e) => e.key === "Escape" && onClose();
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [onClose]);
-  const all = useMemo(() => {
-    const seen = new Set();
-    return apps.flatMap((a) => a.items).filter((i) => (seen.has(i.id) ? false : seen.add(i.id)));
-  }, [apps]);
+  const wide = typeof window !== "undefined" && window.matchMedia ? window.matchMedia("(min-width: 640px)").matches : true;
   const term = q.trim().toLowerCase();
-  const items = term ? all.filter((i) => i.label.toLowerCase().includes(term)) : all;
+  const all = useMemo(() => sections.flatMap((sec) => sec.items), [sections]);
+  const hits = term ? matchPages(all, term, 40) : [];
   const shownApps = term ? apps.filter((a) => a.label.toLowerCase().includes(term) || a.blurb.toLowerCase().includes(term)) : apps;
+  const pageButton = (i) => (
+    <button key={i.id} type="button" onClick={() => onItem(i)} data-testid={`launcher-page-${i.id}`}
+            aria-current={i.id === currentId ? "page" : undefined}
+            className={`flex items-center gap-2 px-2 py-2.5 sm:py-2 rounded text-sm text-left hover:bg-[var(--color-surface-muted)] ${
+              i.id === currentId ? "bg-[var(--color-primary-soft)] font-semibold" : ""}`}>
+      <ObjectTile id={i.id} size={24} /> <span className="truncate">{i.label}</span>
+    </button>
+  );
   return (
     <div className="lx-launcher-wrap fixed inset-0 z-[70] bg-black/40 flex items-start justify-center p-0 sm:p-8" onClick={onClose}>
       <div role="dialog" aria-modal="true" aria-label="App Launcher" onClick={(e) => e.stopPropagation()}
@@ -254,43 +266,48 @@ function AppLauncher({ apps, onClose, onApp, onItem }) {
         {/* On a phone the launcher fills the screen and the search drops to its own line, so Close stays in reach. */}
         <div className="sticky top-0 z-10 bg-[var(--color-surface)] flex flex-wrap items-center gap-3 px-4 sm:px-5 py-3 sm:py-4 border-b border-[var(--color-border)]"
              style={{ paddingTop: "max(12px, env(safe-area-inset-top, 0px))" }}>
-          <h2 className="font-heading font-bold text-lg whitespace-nowrap">App Launcher</h2>
+          <h2 className="font-heading font-bold text-lg whitespace-nowrap">Menu</h2>
           <div className="lx-search order-last sm:order-none basis-full sm:basis-auto flex-1 sm:max-w-sm sm:ml-auto">
             <Search size={15} className="text-[var(--color-text-muted)]" />
-            <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search apps and pages"
-                   className="bg-transparent outline-none text-sm flex-1" aria-label="Search apps and pages" />
+            <input autoFocus={wide} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a page, e.g. e-way, GRN, wallet"
+                   className="bg-transparent outline-none text-sm flex-1" aria-label="Search apps and pages" data-testid="launcher-search" />
           </div>
-          <button type="button" onClick={onClose} aria-label="Close" className="lx-icon-btn ml-auto sm:ml-0"><X size={18} /></button>
+          <button type="button" onClick={onClose} aria-label="Close" className="lx-icon-btn ml-auto sm:ml-0 w-11 h-11"><X size={20} /></button>
         </div>
-        {shownApps.length > 0 && (
-          <section className="p-5">
-            <h3 className="text-sm font-semibold mb-3">Apps</h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {shownApps.map((a) => (
-                <button key={a.id} type="button" onClick={() => onApp(a)} data-testid={`app-${a.id}`}
-                        className="flex items-center gap-3 p-3 rounded-[var(--radius-lg)] border border-[var(--color-border)] text-left hover:border-[var(--color-primary)] hover:bg-[var(--color-primary-soft)]">
-                  <span className="lx-app-tile" style={{ background: a.color }}>{a.label.slice(0, 2)}</span>
-                  <span>
-                    <span className="block font-semibold text-sm">{a.label}</span>
-                    <span className="block text-xs text-[var(--color-text-muted)]">{a.blurb}</span>
-                  </span>
-                </button>
-              ))}
+        {term ? (
+          <section className="p-4 sm:p-5">
+            {shownApps.length > 0 && (
+              <div className="flex flex-wrap gap-2 mb-3">
+                {shownApps.map((a) => (
+                  <button key={a.id} type="button" onClick={() => onApp(a)} data-testid={`app-${a.id}`}
+                          className="flex items-center gap-2 px-3 py-1.5 rounded-full border border-[var(--color-border)] text-sm hover:border-[var(--color-primary)]">
+                    <span className="lx-app-tile !w-5 !h-5 !text-[9px]" style={{ background: a.color }}>{a.label.slice(0, 2)}</span> {a.label}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1" data-testid="launcher-hits">
+              {hits.map(pageButton)}
+              {!hits.length && <div className="text-sm text-[var(--color-text-muted)]">No page matches “{q}”.</div>}
             </div>
           </section>
-        )}
-        <section className="px-5 pb-5">
-          <h3 className="text-sm font-semibold mb-3">All pages</h3>
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-1">
-            {items.map((i) => (
-              <button key={i.id} type="button" onClick={() => onItem(i)}
-                      className="flex items-center gap-2 px-2 py-2 rounded text-sm text-left hover:bg-[var(--color-surface-muted)]">
-                <ObjectTile id={i.id} size={24} /> <span className="truncate">{i.label}</span>
-              </button>
+        ) : (
+          <div className="p-4 sm:p-5 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+            {sections.map(({ app: a, items }) => (
+              <section key={a.id} data-testid={`launcher-section-${a.id}`}>
+                <button type="button" onClick={() => onApp(a)} data-testid={`app-${a.id}`}
+                        className="w-full flex items-center gap-2 mb-1.5 text-left group">
+                  <span className="lx-app-tile !w-7 !h-7 !text-[11px]" style={{ background: a.color }}>{a.label.slice(0, 2)}</span>
+                  <span className="min-w-0">
+                    <span className="block font-semibold text-sm group-hover:underline">{a.label}</span>
+                    <span className="block text-[11px] text-[var(--color-text-muted)] truncate">{a.blurb}</span>
+                  </span>
+                </button>
+                <div className="grid grid-cols-2 sm:grid-cols-1 gap-0.5">{items.map(pageButton)}</div>
+              </section>
             ))}
-            {!items.length && <div className="text-sm text-[var(--color-text-muted)]">No page matches “{q}”.</div>}
           </div>
-        </section>
+        )}
       </div>
     </div>
   );

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Search, X } from "lucide-react";
 import api from "@/lib/api";
+import { matchPages } from "@/lib/apps";
 
 // Where a search hit opens. Functions deep-link to the record itself.
 const RESULT_ROUTE = {
@@ -14,13 +15,14 @@ const RESULT_ROUTE = {
 };
 const TYPE_LABEL = { service_ticket: "Service", quotation: "Quotation", customer: "Customer", lead: "Lead",
                      project: "Project", architect: "Architect", inventory: "Stock", virtual_item: "Catalogue product",
-                     employee: "Staff", contact: "Contact", visitor: "Walk-in" };
+                     employee: "Staff", contact: "Contact", visitor: "Walk-in", page: "Page" };
 
 // Mac keyboards say ⌘, Windows and Linux say Ctrl; the shortcut takes either.
 const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || "");
 
-/** One search box for every record, in the global header (Ctrl/⌘ K). */
-export default function GlobalSearch() {
+/** One search box for every record, in the global header (Ctrl/⌘ K). `pages` (the pages the person can open) are
+ * matched as they type, so "e-way" or "GRN" finds the page too, not only records. */
+export default function GlobalSearch({ pages = [], autoFocus = false, onPicked }) {
   const nav = useNavigate();
   const [q, setQ] = useState("");
   const [results, setResults] = useState([]);
@@ -40,21 +42,25 @@ export default function GlobalSearch() {
     return () => { document.removeEventListener("keydown", onKey); document.removeEventListener("mousedown", onDoc); };
   }, []);
 
+  const pageHits = (v) => matchPages(pages, v, 4).map((p) => ({ type: "page", id: p.id, title: p.label, subtitle: "Open page", to: p.to }));
   const onSearch = (v) => {
     setQ(v);
     clearTimeout(timer.current);
     if (v.trim().length < 2) { setResults([]); setOpen(false); return; }
+    const hits = pageHits(v);
+    setResults(hits); setActive(0); setOpen(hits.length > 0);
     timer.current = setTimeout(async () => {
       try {
         const { data } = await api.get(`/search?q=${encodeURIComponent(v.trim())}`);
-        setResults(data || []); setActive(0); setOpen(true);
-      } catch { setResults([]); }
+        setResults([...hits, ...(data || [])]); setActive(0); setOpen(true);
+      } catch { setResults(hits); setOpen(true); }
     }, 250);
   };
   const go = (r) => {
     setOpen(false); setQ("");
     inputRef.current?.blur();
-    nav(RESULT_ROUTE[r.type] ? RESULT_ROUTE[r.type](r) : "/");
+    onPicked?.();
+    nav(r.type === "page" ? r.to : RESULT_ROUTE[r.type] ? RESULT_ROUTE[r.type](r) : "/");
   };
   const onKeyDown = (e) => {
     if (!open || !results.length) return;
@@ -69,9 +75,9 @@ export default function GlobalSearch() {
       <div className="lx-search">
         <Search size={15} className="text-[var(--color-text-muted)] shrink-0" aria-hidden="true" />
         <input
-          ref={inputRef} value={q} onChange={(e) => onSearch(e.target.value)} onKeyDown={onKeyDown}
+          ref={inputRef} value={q} autoFocus={autoFocus} onChange={(e) => onSearch(e.target.value)} onKeyDown={onKeyDown}
           onFocus={() => results.length && setOpen(true)}
-          placeholder="Search customers, leads, quotations, projects…"
+          placeholder="Search pages, customers, leads, quotations…"
           aria-label="Search every record"
           className="bg-transparent outline-none text-sm flex-1 min-w-0 placeholder:text-[var(--color-text-muted)]"
           data-testid="global-search-input"

@@ -90,7 +90,7 @@ export default function WhatsAppCampaigns() {
   return (
     <>
       <Topbar title="WhatsApp Campaigns" subtitle="Templates, broadcasts, auto-replies, chat links and reports" />
-      <SectionTabs group="whatsapp" />
+      <SectionTabs group="leads" />
       <div className="p-4 sm:p-6 space-y-4" data-testid="wa-campaigns-page">
         {tplData && !tplData.connected && (
           <div className="rounded border border-amber-300 bg-amber-50 text-amber-800 text-sm px-3 py-2">

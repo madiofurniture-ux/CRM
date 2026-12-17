@@ -3,26 +3,25 @@
 // list of pages, routes and permissions); this only groups and colours them.
 import { NAV } from "@/lib/nav";
 
+// Seven apps, each a short row of tabs for one person's daily job (revamp, Dec 2026). A tab also stands for the
+// screens on its strip (TAB_GROUPS below), so about 35 tabs reach all ~75 pages and nothing hides under "More" on a
+// laptop. Ids stay as they were (people's saved app choice keeps working); the labels say what each app is for.
 export const APPS = [
-  { id: "sales", label: "Sales", blurb: "Leads, deals and orders", color: "#0B827C",
-    // Most-used pages first (production usage, Oct 2026), so on a narrow screen it's the occasional ones
-    // (catalogues, the builder) that go under "More". Same order as the sidebar (lib/navModel.js).
-    // Ten tabs, along the way a sale goes. Each of Leads, Quotes, Customers, Catalogues and Daily Planner also
-    // stands for the screens on its strip (TAB_GROUPS below), so nothing sits under "More".
-    tabs: ["dashboard", "visitors", "leads", "store-walk", "quotes", "sales", "contacts", "catalogues", "daily-planner",
-           "start-here"] },
-  { id: "finance", label: "Finance", blurb: "Money, invoices and P&L", color: "#2E6E73",
-    tabs: ["outstanding", "invoice-gen", "finance-payments", "expenses", "cashbook", "tally", "pnl", "project-pnl", "incentives", "petty"] },
-  { id: "service", label: "Delivery", blurb: "Projects, surveys and service", color: "#3BA755",
-    tabs: ["sales", "delivery-challans", "projects", "dwsurvey", "service", "feedback", "outstanding", "daily-planner", "contacts"] },
-  { id: "stock", label: "Stock", blurb: "Inventory and purchasing", color: "#8A5A3B",
-    tabs: ["inventory", "product-sets", "samples", "map-materials", "stock-ledger", "purchase-orders", "goods-receipts", "stock-counts", "stock-transfers", "procurement", "manufacturer-orders", "inv-analytics"] },
-  { id: "people", label: "People", blurb: "Your day, attendance and payroll", color: "#C98A1B",
-    tabs: ["daily-planner", "approvals", "attendance", "payroll", "discussions", "promoter-meetings"] },
-  { id: "insights", label: "Insights", blurb: "Analytics and reports", color: "#5867E8",
-    tabs: ["dashboard", "pulse", "sales-dashboard", "sales-charts", "analytics", "sales-tracker", "alerts", "reports", "executive", "record-chain"] },
-  { id: "admin", label: "Setup", blurb: "Users, workflows and data", color: "#706E6B",
-    tabs: ["roles", "workflows", "flows", "forms", "data-centre", "audit-trail", "go-live", "staff-import", "data-check", "recycle-bin"] },
+  { id: "sales", label: "Sales", blurb: "Visitors, leads, quotes and orders", color: "#0B827C",
+    // Along the way a sale goes, most-used first, so on a narrow screen it's the occasional ones that go under "More".
+    tabs: ["dashboard", "visitors", "leads", "quotes", "store-walk", "sales", "contacts", "catalogues", "daily-planner"] },
+  { id: "service", label: "Delivery", blurb: "Orders, challans, projects and service", color: "#3BA755",
+    tabs: ["sales", "delivery-challans", "projects", "dwsurvey", "service"] },
+  { id: "stock", label: "Stock & Buying", blurb: "Stock, receiving, purchase orders and transfers", color: "#8A5A3B",
+    tabs: ["inventory", "goods-receipts", "purchase-orders", "stock-transfers"] },
+  { id: "finance", label: "Money", blurb: "Receivables, invoices, cash and P&L", color: "#2E6E73",
+    tabs: ["accounts-home", "outstanding", "invoice-gen", "cashbook", "pnl"] },
+  { id: "people", label: "Team", blurb: "Your day, approvals and attendance", color: "#C98A1B",
+    tabs: ["daily-planner", "approvals", "attendance", "discussions", "promoter-meetings"] },
+  { id: "insights", label: "Insights", blurb: "Dashboards, collections and reports", color: "#5867E8",
+    tabs: ["sales-charts", "pulse", "sales-tracker", "analytics"] },
+  { id: "admin", label: "Setup", blurb: "Users, workflows, forms and data", color: "#706E6B",
+    tabs: ["roles", "workflows", "forms", "data-centre"] },
 ];
 
 // Object icon tiles, as Lightning colours each object type.
@@ -40,7 +39,7 @@ export const OBJECT_COLOR = {
   attendance: "#C98A1B", payroll: "#C98A1B", discussions: "#C98A1B", "promoter-meetings": "#C98A1B",
   roles: "#706E6B", workflows: "#706E6B", flows: "#706E6B", forms: "#706E6B", "data-centre": "#706E6B", "audit-trail": "#706E6B",
   "go-live": "#706E6B",
-  "data-check": "#706E6B", "recycle-bin": "#706E6B", "start-here": "#0B827C",
+  "data-check": "#706E6B", "recycle-bin": "#706E6B", "start-here": "#0B827C", "accounts-home": "#2E6E73", greetings: "#706E6B",
   whatsapp: "#25D366", "whatsapp-campaigns": "#25D366",
 };
 
@@ -51,17 +50,85 @@ export const NAV_BY_ID = Object.fromEntries(NAV.map((n) => [n.id, n]));
 // of their own. Before this the Sales app had 19 tabs, 8 of them under "More", and People showed Tasks, Meet Planner
 // and Work Scheduler in two rows, one above the other.
 export const TAB_GROUPS = {
+  dashboard: ["start-here"],
   "daily-planner": ["tasks", "meetplan", "work-schedule"],
-  leads: ["followups", "calls"],
+  // WhatsApp joined Leads' strip (revamp, Dec 2026): it is where leads are worked.
+  leads: ["followups", "calls", "whatsapp", "whatsapp-campaigns"],
   quotes: ["deals", "pipeline", "quote-followups", "quote-builder"],
   // Contacts (docs/CONTACTS.md step 2b) is the one place for people; the Customers and Architects lists (export,
   // column filters, custom fields) stay one click away on its strip.
   contacts: ["customers", "architects"],
   catalogues: ["virtual-catalogue", "architect-studio", "vendor-brochures", "samples"],
-  whatsapp: ["whatsapp-campaigns"],
+  service: ["feedback"],
+  inventory: ["product-sets", "map-materials", "inv-analytics"],
+  "purchase-orders": ["manufacturer-orders", "procurement"],
+  "stock-transfers": ["stock-counts", "stock-ledger"],
+  "invoice-gen": ["finance-payments"],
+  cashbook: ["expenses", "tally", "petty"],
+  pnl: ["project-pnl", "incentives"],
+  attendance: ["payroll"],
+  "sales-charts": ["sales-dashboard"],
+  analytics: ["reports", "executive", "record-chain", "alerts"],
+  workflows: ["flows"],
+  "data-centre": ["go-live", "staff-import", "data-check", "recycle-bin", "audit-trail", "greetings"],
 };
+// Groups whose pages draw the strip themselves (each page mounts <SectionTabs group=… /> or PlannerTabs under its own
+// header). The shell draws the strip for every other group, above the page, so a new group needs no page edits.
+export const PAGE_MOUNTED_GROUPS = ["daily-planner", "leads", "quotes", "contacts", "catalogues"];
+
+/** The strip group the page `pageId` belongs to (as its first page or one on it), or null. */
+export function groupOf(pageId) {
+  if (TAB_GROUPS[pageId]) return pageId;
+  return LEAD_OF_PAGE[pageId] || null;
+}
+
+/** An app's pages for the launcher: each tab, then the pages on its strip, all the person can open, in order. */
+export function pagesFor(app, visible) {
+  const out = [];
+  app.tabs.forEach((id) => [id, ...(TAB_GROUPS[id] || [])].forEach((p) => {
+    if (visible(p) && !out.includes(p)) out.push(p);
+  }));
+  return out;
+}
+
+/** The launcher's sections: each app with its pages, every page under the first app that has it. */
+export function launcherSections(apps, visible) {
+  const seen = new Set();
+  return apps.map((a) => ({ app: a, ids: pagesFor(a, visible).filter((id) => (seen.has(id) ? false : seen.add(id))) }))
+    .filter((s) => s.ids.length);
+}
+
+// Words people search by that aren't in a page's name, so "e-way", "GRN" or "wallet" find the right page.
+export const PAGE_KEYWORDS = {
+  "invoice-gen": "e-way eway bill gst tax invoice", "delivery-challans": "e-way eway bill dispatch challan dc",
+  "goods-receipts": "grn receive receiving inward vendor bill", "purchase-orders": "po buy buying vendor supplier",
+  "manufacturer-orders": "vendor supplier factory", procurement: "rfq vendor supplier quote",
+  "stock-transfers": "transfer move godown bollaram kondapur site", inventory: "stock items product godown",
+  cashbook: "wallet cash bank", expenses: "money request reimbursement advance", petty: "cash petty",
+  outstanding: "receivable dues owed collection", "accounts-home": "accounts finance", pnl: "profit loss margin",
+  "finance-payments": "payment receipt split", tally: "tally sync voucher", roles: "users staff access permission",
+  workflows: "stages process approval", flows: "automation trigger", "data-centre": "master data import settings",
+  approvals: "approve pending", attendance: "leave check in", payroll: "salary pay", dashboard: "home today",
+  sales: "orders sales order register", visitors: "walk-in walkin footfall", dwsurvey: "survey measurement site",
+  service: "warranty complaint ticket", "store-walk": "showroom scan qr",
+};
+
+/** Pages whose name or search words match `term` (whole words or name prefix), best first. */
+export function matchPages(items, term, limit = 5) {
+  const t = (term || "").trim().toLowerCase();
+  if (t.length < 2) return [];
+  const score = (i) => {
+    const label = i.label.toLowerCase();
+    if (label.startsWith(t)) return 0;
+    if (label.split(/[^a-z0-9&]+/).some((w) => w.startsWith(t))) return 1;
+    if (label.includes(t)) return 2;
+    if ((PAGE_KEYWORDS[i.id] || "").split(" ").some((w) => w.startsWith(t) || t.startsWith(w) && w.length > 2)) return 3;
+    return -1;
+  };
+  return items.map((i) => [i, score(i)]).filter(([, s]) => s >= 0).sort((a, b) => a[1] - b[1]).slice(0, limit).map(([i]) => i);
+}
 export const PLANNER_FOLDED = TAB_GROUPS["daily-planner"];
-const LEAD_OF = Object.fromEntries(Object.entries(TAB_GROUPS).flatMap(([lead, pages]) => pages.map((p) => [p, lead])));
+const LEAD_OF_PAGE = Object.fromEntries(Object.entries(TAB_GROUPS).flatMap(([lead, pages]) => pages.map((p) => [p, lead])));
 
 /** The ids of an app's tabs for this person. Someone who can't open a group's first page has no strip to reach the
  * others from, so they get those pages as tabs in its place. */
@@ -76,7 +143,7 @@ export function tabsFor(app, visible) {
  * else none. */
 export function activeTabId(pageId, items) {
   if (items.some((i) => i.id === pageId)) return pageId;
-  const lead = LEAD_OF[pageId];
+  const lead = LEAD_OF_PAGE[pageId];
   return lead && items.some((i) => i.id === lead) ? lead : null;
 }
 

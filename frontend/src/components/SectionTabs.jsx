@@ -11,15 +11,27 @@ import { useAuth } from "@/context/AuthContext";
  * A screen the person can't open is left out, and with fewer than two the strip isn't drawn.
  */
 const LABELS = {
-  leads: { followups: "Follow-ups" },
+  dashboard: { dashboard: "Home", "start-here": "Start here" },
+  leads: { followups: "Follow-ups", whatsapp: "WhatsApp", "whatsapp-campaigns": "Campaigns" },
   quotes: { quotes: "Quotes", deals: "Deals board", pipeline: "Quotation board", "quote-followups": "Follow-ups" },
-  whatsapp: { whatsapp: "Inbox", "whatsapp-campaigns": "Campaigns" },
+  service: { service: "Service & Warranty", feedback: "Feedback" },
+  inventory: { inventory: "Stock", "inv-analytics": "Analytics" },
+  "purchase-orders": { "purchase-orders": "Purchase orders", "manufacturer-orders": "Vendor orders" },
+  "stock-transfers": { "stock-transfers": "Transfers", "stock-counts": "Counts", "stock-ledger": "Ledger" },
+  "invoice-gen": { "invoice-gen": "Tax invoices", "finance-payments": "Payments" },
+  cashbook: { cashbook: "Wallets & cashbooks", expenses: "Money requests", tally: "Tally", petty: "Petty cash (old)" },
+  pnl: { pnl: "Company P&L", "project-pnl": "Project P&L" },
+  "sales-charts": { "sales-charts": "Dashboards", "sales-dashboard": "Sales dashboard" },
+  analytics: { alerts: "Alerts", executive: "Executive", "record-chain": "Record chain" },
+  "data-centre": { "data-centre": "Data Centre", "go-live": "Go-live", "staff-import": "Staff import", "audit-trail": "Audit trail" },
 };
 
 // Screens whose own record pages (/contacts/:id) should keep their tab lit.
 const SUB_PAGES = ["contacts"];
 
-export default function SectionTabs({ group }) {
+/** `placement="shell"`: drawn by the app shell above the page (groups no page mounts itself, lib/apps.js
+ * PAGE_MOUNTED_GROUPS), so it keeps clear of the page's own header. */
+export default function SectionTabs({ group, placement }) {
   const { user, canAccess, canOpen, canSeeCost } = useAuth();
   const tabs = [group, ...(TAB_GROUPS[group] || [])]
     .map((id) => NAV.find((n) => n.id === id))
@@ -29,7 +41,7 @@ export default function SectionTabs({ group }) {
       && (canOpen ? canOpen(item) : canAccess(item.perm || item.id)));
   if (tabs.length < 2) return null;
   return (
-    <div className="px-4 sm:px-6 -mt-1 mb-4">
+    <div className={placement === "shell" ? "px-4 sm:px-6 pt-3" : "px-4 sm:px-6 -mt-1 mb-4"} data-placement={placement || "page"}>
       <div className="inline-flex items-center gap-1 bg-[var(--surface-2)] rounded-lg p-0.5 max-w-full overflow-x-auto" data-testid={`section-tabs-${group}`}>
         {tabs.map((item) => (
           <NavLink key={item.id} to={item.to} end={!SUB_PAGES.includes(item.id)} data-testid={`section-tab-${item.id}`}
