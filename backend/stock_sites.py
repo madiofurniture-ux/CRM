@@ -210,3 +210,23 @@ def next_transfer_no(existing: Iterable[dict], fy: str) -> str:
             if m:
                 top = max(top, int(m.group(1)))
     return f"{stem}{top + 1:04d}"
+
+
+def site_or_default(sites: list, site_id) -> dict:
+    """The site a document names, else the default site (a blank or a removed site takes from the default)."""
+    return site_named(sites, str(site_id or "")) or default_site(sites)
+
+
+def order_shortfall(held: dict, items: dict, sites: list, site_id: str) -> list:
+    """Pieces an order still holds that the site it takes from doesn't have: [{sku, name, wanted, there}].
+    `held` is {sku: pieces still held for the order}, `items` {sku: item}. Never blocks: a note for the order page."""
+    short = []
+    for sku, wanted in (held or {}).items():
+        it = items.get(sku)
+        if not it or _num(wanted) <= 0:
+            continue
+        there = qty_at(it, sites, site_id)
+        if there + 0.0005 < _num(wanted):
+            short.append({"sku": sku, "name": it.get("name", ""), "wanted": round(_num(wanted), 3),
+                          "there": round(there, 3)})
+    return short

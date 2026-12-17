@@ -46,5 +46,30 @@ places. Floors and shelves inside a site stay as they were (`location` and `plac
   answers 409.
 - Screen: `/stock-transfers` (`pages/StockTransfers.jsx`), Stock app, inventory grant.
 
-## Not yet (step 2b of docs/INVENTORY_REVAMP_PLAN.md)
-- Orders taking stock from a chosen site; goods received into a chosen site; low stock and counts per site.
+## Orders and goods received
+Step 2b of docs/INVENTORY_REVAMP_PLAN.md. Nothing here shows for a company with one site.
+
+**How Salesforce and Dynamics do it.** Dynamics 365 puts a site / warehouse on the sales order and on the purchase order
+(header, copied to each line); the order ships from it and the purchase is received into it. Salesforce Field Service
+draws consumed products from a Product Item at a Location and receives Product Transfers / shipments at a Location; a
+plain Salesforce Order has no warehouse at all. We follow Dynamics, at the order header only: one order, one site.
+
+- **Sales order**: `sales.site_id` (blank = the main site; a removed site also falls back to the main one). Picked on the
+  order page's **Stock from** card (`components/stock/StockSiteCard.jsx`, `PUT /sales/{id}/site`, Sales edit; logged
+  on the order's activity). `GET /sales/{id}/context` returns `stock_site` {site_id, name, sites, short}: `short` lists
+  the pieces still held for the order that the site doesn't have (`stock_sites.order_shortfall`), so they can be moved
+  across with a transfer first. A form save of the order never clears the site.
+- **Invoice**: its Issue moves take the pieces out of the invoice's own `site_id`, else its order's, else the main site
+  (`_invoice_site`); the ledger line carries `site_id` and the site's name as `warehouse`. A cancelled invoice and a
+  credit note put the pieces back at the site they left (`_credit_stock`), and cancelling a credit note takes them out
+  there again.
+- **Goods received**: Receive goods has a **Receive at** picker (`receive-plan` returns `sites` and the `site_id` it
+  starts on: the PO's last site, else the main one). `POST /purchase-orders/{id}/receive` takes `site_id`; the Receipt
+  lands at that site and the PO remembers it as `receive_site_id`, so the next receipt goes there unless changed. An
+  unknown site answers 400.
+- **Pieces held for orders stay one company-wide hold.** Reservations don't move between sites; only real movements do
+  (`_post_stock_move` moves the site split for any line that names a `site_id`: out of that site first, the rest off
+  the main site; in to it after the total rises, `_move_site_stock`).
+
+## Not yet
+- Low stock and stock counts per site.

@@ -569,7 +569,10 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - Stock sites and transfers (`docs/STOCK_SITES.md`, Stock → Stock Transfers `/stock-transfers`, `backend/stock_sites.py`): settings
   `stock_sites` (admin, one main site); item `site_stock` [{site_id, qty}] + server-owned `in_transit`, the main site holds the rest
   (`qty` stays the stock of record; `_bump_item_qty` trims other sites when qty falls); `stock_transfers` TR/YY-YY/NNNN Draft →
-  Dispatched (in transit) → Received, each step a Transfer + Receipt pair on the ledger (`apply_qty=False`). Orders / receipts per site: not yet.
+  Dispatched (in transit) → Received, each step a Transfer + Receipt pair on the ledger (`apply_qty=False`). Orders and goods received
+  pick a site (STOCK_SITES.md "Orders and goods received"): `sales.site_id` (`PUT /sales/{id}/site`, context `stock_site`), invoices
+  issue there (`_invoice_site`), returns go back where they left; PO receipt `site_id` → `receive_site_id`; a ledger line with
+  `site_id` moves that site's split (`_move_site_stock`); reservations stay company-wide. Low stock / counts per site: not yet.
 - Reorder levels (`docs/STOCK_REORDER.md`): items carry `reorder_level` / `reorder_qty` (None = not watched); low = on hand −
   order reservations ≤ level (`lc.low_stock`, `GET /inventory/low-stock`); Inventory "Low stock" filter + "Reorder N".
 - Vendor invoice on a PO (`docs/PO_INVOICES.md`): `POST /purchase-orders/{id}/invoice` reads it (same reader) into a

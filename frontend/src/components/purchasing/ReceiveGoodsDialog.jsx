@@ -20,11 +20,13 @@ export default function ReceiveGoodsDialog({ poId, onClose, onDone }) {
   const [stock, setStock] = useState([]);
   const [busy, setBusy] = useState(false);
   const [markup, setMarkup] = useState("");
+  const [siteId, setSiteId] = useState("");
 
   useEffect(() => {
     api.get(`/purchase-orders/${poId}/receive-plan`, { skipCache: true }).then(({ data }) => {
       setPlan(data);
       setMarkup(data.markup || "");
+      setSiteId(data.site_id || "");
       setRows(data.lines.map((l) => ({
         qty: l.remaining,
         mode: l.linked ? "linked" : l.match ? "existing" : "new",
@@ -73,7 +75,7 @@ export default function ReceiveGoodsDialog({ poId, onClose, onDone }) {
     if (markupBad) { toast.error("The multiplier must be between 1 and 20"); return; }
     setBusy(true);
     try {
-      const { data } = await api.post(`/purchase-orders/${poId}/receive`, { lines, markup: +markup || null }, { timeout: 180000 });
+      const { data } = await api.post(`/purchase-orders/${poId}/receive`, { lines, markup: +markup || null, ...((plan.sites || []).length > 1 && siteId ? { site_id: siteId } : {}) }, { timeout: 180000 });
       const made = data.created_items?.length || 0;
       toast.success(`Received into stock${made ? `: ${made} new item${made === 1 ? "" : "s"} added` : ""}`);
       onDone?.(data);
@@ -98,6 +100,17 @@ export default function ReceiveGoodsDialog({ poId, onClose, onDone }) {
           {plan?.spread_total > 0 ? ` It also carries its share of ${inrFull(plan.spread_total)} in charges and other costs, spread by ${
             { value: "value", qty: "quantity", equal: "line" }[plan.cost_split] || "value"}.` : ""}
         </p>
+        {plan && open.length > 0 && (plan.sites || []).length > 1 && (
+          // Stock sites (docs/STOCK_SITES.md "Orders and goods received"): received at the site picked here, the one
+          // this PO was last received at to start with. With one site there is nothing to pick.
+          <label className="mx-5 mt-3 text-xs text-[var(--ink-3)] flex flex-wrap items-center gap-2" data-testid="receive-site-row">
+            Receive at
+            <select value={siteId} onChange={(e) => setSiteId(e.target.value)} disabled={busy}
+                    className="px-2 py-1 rounded border border-[var(--border)] text-sm text-[var(--ink)]" data-testid="receive-site">
+              {plan.sites.map((x) => <option key={x.id} value={x.id}>{x.name}{x.default ? " (main)" : ""}</option>)}
+            </select>
+          </label>
+        )}
         {plan && open.length > 0 && (
           <label className="mx-5 mt-3 text-xs text-[var(--ink-3)] flex flex-wrap items-center gap-2" data-testid="receive-markup-row">
             MRP = landing price ×

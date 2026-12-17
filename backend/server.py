@@ -7869,7 +7869,15 @@ async def purchase_order_receive_plan(po_id: str, user: dict = Depends(get_curre
             "billing_pct": po.get("billing_pct") or 100 if see_cost else None, "markup": markup,
             "spread_total": lc.po_spread_pool(po) if see_cost else None,
             "cost_split": (po.get("cost_split") or "value") if see_cost else None,
-            "categories": cats, "lines": out}
+            "categories": cats, "lines": out, **(await _receive_sites(po, user))}
+
+
+async def _receive_sites(po: dict, user: dict) -> dict:
+    """The sites goods can be received at, and the one the dialog starts on (the PO's last, else the default)."""
+    sites = await _stock_sites(user)
+    start = stsites.site_or_default(sites, po.get("receive_site_id"))
+    return {"sites": [{"id": x["id"], "name": x["name"], "default": bool(x.get("default"))} for x in sites],
+            "site_id": start["id"]}
 
 
 STOCK_MARKUP_MIN, STOCK_MARKUP_MAX = 1.0, 20.0
@@ -7965,7 +7973,11 @@ async def purchase_order_receive(po_id: str, payload: dict, user: dict = Depends
     received = _po_received(po)
     units = lc.po_landing_units(po)
 
-    warehouse = str(payload.get("warehouse") or "Main")
+    # Received at which site (docs/STOCK_SITES.md "Orders and goods received"): the one picked, else the one the PO
+    # was last received at, else the default site. With one site nothing changes.
+    sites = await _stock_sites(user)
+    site = await _named_site(payload.get("site_id") or po.get("receive_site_id"), user, sites)
+    warehouse = str(payload.get("warehouse") or (site["name"] if len(sites) > 1 else "Main"))
     typed_markup = _stock_markup(payload.get("markup"))
     # GRN (docs/HYBRID_FULFILMENT.md): the vendor's invoice number and, per line, the real unit price (cost viewers).
     vendor_invoice_no = str(payload.get("vendor_invoice_no") or "").strip()[:60]
@@ -8033,7 +8045,7 @@ async def purchase_order_receive(po_id: str, payload: dict, user: dict = Depends
             "movement_no": lc.next_movement_id(existing_moves),
             "date": lc.today_iso(), "type": "Receipt",
             "product_id": line.get("sku") or "", "qty": qty, "unit": line.get("unit") or "pc",
-            "warehouse": warehouse, "to_warehouse": "",
+            "warehouse": warehouse, "to_warehouse": "", "site_id": site["id"],
             "source_doc": po.get("po_no", ""), "reason": f"GRN against {po.get('po_no', '')}",
             "by_user": user.get("name", ""),
             "purchase_order_id": po_id, "sale_id": po.get("sale_id", ""),
@@ -8051,7 +8063,7 @@ async def purchase_order_receive(po_id: str, payload: dict, user: dict = Depends
 
     fully_received = all(received[i] >= lc.money(lines[i].get("qty")) - 0.005 for i in range(len(lines)))
     upd = {"received_qty": received, "status": "Received" if fully_received else po.get("status"),
-           "line_items": lines}
+           "line_items": lines, **({"receive_site_id": site["id"]} if len(sites) > 1 else {})}
     await db.purchase_orders.update_one(owned, {"$set": upd})
     out = await db.purchase_orders.find_one(owned, {"_id": 0})
     await record_activity("purchase_order", po_id, "receive", user,
@@ -9815,6 +9827,43 @@ async def _stock_sites(user: dict) -> list:
     return stsites.sites_of(saved)
 
 
+async def _named_site(site_id, user: dict, sites: list | None = None) -> dict:
+    """The site a sales order or a goods receipt names: one of the company's sites (400 otherwise); blank = default."""
+    sites = sites if sites is not None else await _stock_sites(user)
+    sid = str(site_id or "").strip()
+    if sid and not stsites.site_named(sites, sid):
+        raise HTTPException(status_code=400, detail="That site isn't one of your stock sites. Pick Kondapur, Bollaram "
+                                                    "or another site from the list.")
+    return stsites.site_or_default(sites, sid)
+
+
+async def _move_site_stock(sku: str, site_id: str, delta: float, user: dict) -> None:
+    """A movement that names a site other than the default (a sale invoiced from Bollaram, goods received at Bollaram)
+    moves that site's pieces too; the default site is the rest and needs nothing. Taking more than the site has takes
+    what it has, and the rest comes off the default site (the count was off; `qty` stays right either way)."""
+    if not sku or not delta or not site_id:
+        return
+    sites = await _stock_sites(user)
+    if site_id == stsites.default_site(sites)["id"] or not stsites.site_named(sites, site_id):
+        return
+    for _ in range(5):                       # written only if nobody moved the split meanwhile
+        item = await db.inventory.find_one(tenancy.scope({"sku": sku}, "inventory", user),
+                                           {"_id": 0, "id": 1, "qty": 1, "site_stock": 1, "in_transit": 1})
+        if not item:
+            return
+        change = stsites.after_move(item, sites, site_id, delta)
+        if delta > 0:                        # never more at the sites than the item has
+            change["site_stock"] = stsites.trim_site_stock(change["site_stock"], item.get("qty"),
+                                                           item.get("in_transit"))
+        cond = {"id": item["id"], "site_stock": item.get("site_stock")} if item.get("site_stock") \
+            else {"id": item["id"], "site_stock": {"$in": [None, []]}}
+        res = await db.inventory.update_one(tenancy.scope(cond, "inventory", user),
+                                            {"$set": {"site_stock": change["site_stock"]}})
+        if res.matched_count:
+            return
+    logger.warning("Site stock for %s at %s not moved: the item kept changing", sku, site_id)
+
+
 @api.get("/stock-sites")
 async def stock_sites_get(user: dict = Depends(get_current_user)):
     await _require_permission("inventory", "view", user)
@@ -11295,7 +11344,13 @@ async def _post_stock_move(move: dict, user: dict, *, apply_qty: bool = True) ->
     await db.stock_movements.insert_one(dict(move))
     move.pop("_id", None)
     if apply_qty:
-        await _bump_item_qty(move.get("product_id"), lc.signed_qty(move), user)
+        delta = lc.signed_qty(move)
+        site_id = str(move.get("site_id") or "")
+        if delta < 0:                       # out of a site: that site's pieces first, then the total
+            await _move_site_stock(move.get("product_id"), site_id, delta, user)
+        await _bump_item_qty(move.get("product_id"), delta, user)
+        if delta > 0:                       # into a site: the total first, then the site's pieces
+            await _move_site_stock(move.get("product_id"), site_id, delta, user)
     return move
 
 
@@ -12486,6 +12541,16 @@ def _invoice_issues(inv: dict) -> dict:
     return out
 
 
+async def _invoice_site(inv: dict, user: dict) -> dict:
+    """The site an invoice takes its stock from: its own `site_id`, else its sales order's, else the default site."""
+    sites = await _stock_sites(user)
+    sid = inv.get("site_id")
+    if not sid and inv.get("sale_id"):
+        sid = ((await db.sales.find_one(tenancy.scope({"id": inv["sale_id"]}, "sales", user),
+                                        {"_id": 0, "site_id": 1})) or {}).get("site_id")
+    return stsites.site_or_default(sites, sid)
+
+
 async def _sync_invoice_stock(inv: dict, user: dict) -> None:
     """An invoice that is issued (Sent/Paid) takes its stock out once; a
     cancelled one puts it back. Tally-imported invoices never touch stock
@@ -12498,9 +12563,11 @@ async def _sync_invoice_stock(inv: dict, user: dict) -> None:
         issues = await _expand_sets(_invoice_issues(inv), user)
         known = {i["sku"] for i in await db.inventory.find(
             tenancy.scope({"sku": {"$in": list(issues)}}, "inventory", user), {"_id": 0, "sku": 1}).to_list(500)}
+        site = await _invoice_site(inv, user)        # docs/STOCK_SITES.md "Orders and goods received"
         for sku, qty in issues.items():
             if sku in known:
-                await _post_stock_move({"type": "Issue", "product_id": sku, "qty": qty, "warehouse": "Main",
+                await _post_stock_move({"type": "Issue", "product_id": sku, "qty": qty, "warehouse": site["name"],
+                                        "site_id": site["id"],
                                         "source_doc": inv.get("invoice_no", ""), "ref_invoice_id": inv["id"],
                                         "reason": f"Invoice {inv.get('invoice_no', '')}"}, user)
         if inv.get("sale_id"):
@@ -12513,7 +12580,7 @@ async def _sync_invoice_stock(inv: dict, user: dict) -> None:
         for m in issued_moves:
             await _post_stock_move({"type": "Return", "product_id": m["product_id"], "qty": abs(lc.money(m.get("qty"))),
                                     "warehouse": m.get("warehouse") or "Main", "source_doc": inv.get("invoice_no", ""),
-                                    "ref_invoice_id": inv["id"],
+                                    "ref_invoice_id": inv["id"], "site_id": m.get("site_id") or "",
                                     "reason": f"Invoice {inv.get('invoice_no', '')} cancelled"}, user)
         await db.invoices.update_one(owned, {"$set": {"stock_posted": False}})
 
@@ -13221,23 +13288,29 @@ async def _credit_stock(inv: dict, note: dict, sign: int, user: dict) -> bool:
             await _post_stock_move({"type": "Issue", "product_id": m["product_id"], "qty": abs(lc.money(m.get("qty"))),
                                     "warehouse": m.get("warehouse") or "Main", "source_doc": label,
                                     "ref_invoice_id": inv["id"], "ref_credit_note_id": note["id"],
+                                    "site_id": m.get("site_id") or "",
                                     "reason": f"Credit note {label} cancelled"}, user)
         return bool(moves)
     back = await _expand_sets(credit_notes.restock(note), user)
     if not back or not inv.get("stock_posted"):
         return False
     out_now: dict = {}                        # sku -> pieces this invoice still has out (issued − returned)
+    from_site: dict = {}                      # sku -> the site and place they went out of: returns go back there
     for m in await db.stock_movements.find(tenancy.scope(
             {"ref_invoice_id": inv["id"], "type": {"$in": ["Issue", "Return"]}}, "stock_movements", user),
-            {"_id": 0, "type": 1, "product_id": 1, "qty": 1}).to_list(2000):
+            {"_id": 0, "type": 1, "product_id": 1, "qty": 1, "site_id": 1, "warehouse": 1}).to_list(2000):
         q = abs(lc.money(m.get("qty")))
         out_now[m.get("product_id")] = out_now.get(m.get("product_id"), 0.0) + (q if m["type"] == "Issue" else -q)
+        if m["type"] == "Issue":
+            from_site[m.get("product_id")] = (m.get("site_id") or "", m.get("warehouse") or "Main")
     moved = False
     for sku, qty in back.items():
         qty = round(min(qty, out_now.get(sku, 0.0)), 3)
         if qty <= 0:
             continue
-        await _post_stock_move({"type": "Return", "product_id": sku, "qty": qty, "warehouse": "Main",
+        site_id, place = from_site.get(sku, ("", "Main"))
+        await _post_stock_move({"type": "Return", "product_id": sku, "qty": qty, "warehouse": place,
+                                "site_id": site_id,
                                 "source_doc": label, "ref_invoice_id": inv["id"], "ref_credit_note_id": note["id"],
                                 "reason": f"Credit note {label}"}, user)
         moved = True
@@ -40206,10 +40279,52 @@ async def sale_context(sale_id: str, user: dict = Depends(get_current_user)):
              "to_invoice": round(max(value - invoiced, 0), 2) if "invoices" in records else None}
 
     ids = [r["id"] for rows in records.values() for r in rows if r.get("id")] + [c["id"] for c in challans if c.get("id")]
-    timeline = await _timeline({"entity_id": {"$in": [sale_id] + ids[:2000]}}, user)
+    timeline, stock_site = await asyncio.gather(_timeline({"entity_id": {"$in": [sale_id] + ids[:2000]}}, user),
+                                                _sale_stock_site(sale, user))
     return {"sale": sale, "customer": customer, "records": records, "challans": challans, "money": money,
+            "stock_site": stock_site,
             "totals_by_kind": {**{k: len(v) for k, v in records.items()}, "challans": len(challans)},
             "timeline": _with_record_events(timeline, {**records, "sales": [sale]})}
+
+
+# ------- The site a sales order takes its stock from (docs/STOCK_SITES.md "Orders and goods received") -------
+# Dynamics 365 puts a site / warehouse on the sales order header and ships from it; Salesforce Field Service draws
+# consumed products from a Product Item at a location. Here the order names one site (blank = the default site, so a
+# company with one site sees nothing new); its invoices take the pieces out of that site, cancelled invoices and credit
+# notes put them back where they came from. Pieces held for the order stay one company-wide hold.
+
+async def _sale_stock_site(sale: dict, user: dict) -> dict | None:
+    """The order's site, the sites to pick from, and the pieces still held for it that the site doesn't have.
+    None when the company has a single site."""
+    sites = await _stock_sites(user)
+    if len(sites) < 2:
+        return None
+    site = stsites.site_or_default(sites, sale.get("site_id"))
+    held = lc.stock_reserved(await db.stock_movements.find(tenancy.scope(
+        {"type": "Reservation", "ref_sale_id": sale["id"]}, "stock_movements", user),
+        {"_id": 0, "product_id": 1, "type": 1, "qty": 1}).to_list(5000))
+    held = {k: v for k, v in held.items() if lc.money(v) > 0}
+    items = {i["sku"]: i for i in await db.inventory.find(
+        tenancy.scope({"sku": {"$in": list(held)}}, "inventory", user),
+        {"_id": 0, "sku": 1, "name": 1, "qty": 1, "site_stock": 1, "in_transit": 1}).to_list(2000)} if held else {}
+    return {"site_id": site["id"], "name": site["name"],
+            "sites": [{"id": x["id"], "name": x["name"], "default": bool(x.get("default"))} for x in sites],
+            "short": stsites.order_shortfall(held, items, sites, site["id"])}
+
+
+@api.put("/sales/{sale_id}/site")
+async def sale_set_site(sale_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    """Pick the site the order's stock goes out from. Invoices already issued keep the site they took from."""
+    sale = await _sale_or_404(sale_id, user, "edit")
+    site = await _named_site(payload.get("site_id"), user)
+    before = stsites.site_or_default(await _stock_sites(user), sale.get("site_id"))
+    await db.sales.update_one(tenancy.scope({"id": sale_id}, "sales", user),
+                              {"$set": {"site_id": site["id"], "updated_at": now_iso()}})
+    if before["id"] != site["id"]:
+        await record_activity("sale", sale_id, "update", user, before={"site": before["name"]},
+                              after={"site": site["name"]}, note=f"Stock from {site['name']}")
+    fresh = await _sale_or_404(sale_id, user)
+    return {"site_id": site["id"], "stock_site": await _sale_stock_site(fresh, user)}
 
 
 # ------- Sale amendments (sale_amendments.py; docs/SALE_AMENDMENTS.md) -------
