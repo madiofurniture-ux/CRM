@@ -80,7 +80,8 @@ export default function PurchaseOrders() {
   const [sales, setSales] = useState([]);
   const [payInfo, setPayInfo] = useState(null);
   const [fStatus, setFStatus] = useState("All");
-  const [search, setSearch] = useState("");
+  // Ctrl K opens a PO as /purchase-orders?q=PO-…, as Invoices does.
+  const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get("q") || "");
   const [show, setShow] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [saving, setSaving] = useState(false);
