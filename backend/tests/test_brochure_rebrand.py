@@ -550,3 +550,67 @@ def test_one_photo_printed_twice_is_made_black_once():
         img = max(page.images, key=lambda i: i.image.size[0]).image.convert("RGB")
         W, H = img.size
         assert sum(img.getpixel((W // 2, H // 4))) / 3 < 70          # black, not turned back to light
+
+
+# ── Refusals say why (17 Dec: a partner brochure was refused with a bare "status code 400") ──────────────────────
+
+def _refusal(data, name="Artesoul artefacts (26-27 collection).pdf", size=None):
+    up = UploadFile(filename=name, file=io.BytesIO(data), size=size, headers={"content-type": "application/pdf"})
+    with pytest.raises(HTTPException) as e:
+        run(server.rebrand_read(division="Furniture", terms="ArteSoul", replacement="Madio", file=up, user=ADMIN))
+    assert e.value.status_code == 400
+    return e.value.detail
+
+
+def _pages(n: int) -> bytes:
+    from reportlab.pdfgen import canvas
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=(200, 200))
+    for i in range(n):
+        c.drawString(20, 100, f"ArteSoul page {i + 1}")
+        c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
+def test_a_brochure_over_the_size_limit_is_refused_with_its_size(monkeypatch):
+    monkeypatch.setattr(server.catx, "MAX_CATALOGUE_BYTES", 1024 * 1024)
+    big = b"%PDF-1.7\n" + b"0" * (3 * 1024 * 1024)
+    assert _refusal(big, size=len(big)).startswith("This brochure is 3.0 MB; up to 1.0 MB can be read")
+    # No size from the browser: still refused once more than the limit has come in.
+    assert "over 1.0 MB" in _refusal(big)
+
+
+def test_too_many_pages_are_refused_with_the_count(monkeypatch):
+    monkeypatch.setattr(br, "MAX_PAGES", 3)
+    assert _refusal(_pages(5)).startswith("This brochure has 5 pages; up to 3 can be rebranded at once")
+
+
+def test_a_password_locked_or_damaged_pdf_is_refused_in_words():
+    from pypdf import PdfReader, PdfWriter
+    w = PdfWriter(clone_from=PdfReader(io.BytesIO(_pages(1))))
+    w.encrypt(user_password="secret", owner_password="secret")
+    locked = io.BytesIO()
+    w.write(locked)
+    assert "locked with a password" in _refusal(locked.getvalue())
+    assert "Couldn't open that PDF" in _refusal(b"%PDF-1.4\n garbage, no pages, no trailer")
+    assert "isn't a PDF" in _refusal(b"PK\x03\x04 a zip file")
+    assert "as a PDF" in _refusal(_pages(1), name="brochure.docx")
+
+
+def test_stray_bytes_before_the_pdf_and_an_open_lock_are_still_read():
+    # Some exporters put a few bytes before "%PDF"; PDF readers accept that, so this does too.
+    job = run(server.rebrand_read(division="MAP", terms=TERMS, replacement="MAP",
+                                  file=_upload(data=b"\xef\xbb\xbf\r\n" + brochure()), user=ADMIN))
+    assert job["summary"]["pages"] == 3
+    # Locked only against editing (no password to open): read and rebranded like any other.
+    from pypdf import PdfReader, PdfWriter
+    w = PdfWriter(clone_from=PdfReader(io.BytesIO(brochure())))
+    w.encrypt(user_password="", owner_password="owner-only")
+    out = io.BytesIO()
+    w.write(out)
+    job = run(server.rebrand_read(division="MAP", terms=TERMS, replacement="MAP",
+                                  file=_upload(data=out.getvalue()), user=ADMIN))
+    assert job["summary"]["text_changes"] >= 1
+    made = run(server.rebrand_build(job["id"], {}, user=ADMIN))
+    assert made["size_bytes"] > 0

@@ -31697,14 +31697,27 @@ async def rebrand_read(division: str = Form("MAP"), terms: str = Form(""), repla
                        file: UploadFile = File(...), user: dict = Depends(get_current_user)):
     """Read a partner's brochure PDF: what would change, page by page. Nothing is shared or published yet."""
     await _require_permission("documents", "create", user)
-    if not (file.filename or "").lower().endswith(".pdf"):
-        raise HTTPException(status_code=400, detail="Upload the partner's brochure as a PDF")
+
+    def refuse(why: str) -> HTTPException:
+        # Logged so a refusal can be traced from the server logs, not only from the person's screen.
+        logger.info(f"Brochure rebrand refused ({(file.filename or '')[:80]!r}): {why}")
+        return HTTPException(status_code=400, detail=why)
+
     terms = re.sub(r"\s+", " ", terms or "").strip()[:400]
     if not brochure_rebrand.term_list(terms):
-        raise HTTPException(status_code=400, detail="Type the partner's names to take out (e.g. Aarka Paints, Aarka)")
-    data = await _read_capped(file, catx.MAX_CATALOGUE_BYTES)
-    if not data.startswith(b"%PDF"):
-        raise HTTPException(status_code=400, detail="That file isn't a PDF")
+        raise refuse("Type the partner's names to take out (e.g. Aarka Paints, Aarka)")
+    cap = catx.MAX_CATALOGUE_BYTES
+    too_big = ("This brochure is {size}; up to " + brochure_rebrand.mb(cap) + " can be read. Make a smaller copy "
+               "(in Acrobat: File > Reduce File Size, or any online PDF compressor) and try again.")
+    if file.size and file.size > cap:
+        raise refuse(too_big.format(size=brochure_rebrand.mb(file.size)))
+    data = await file.read(cap + 1)
+    if len(data) > cap:
+        raise refuse(too_big.format(size="over " + brochure_rebrand.mb(cap)))
+    try:
+        data = brochure_rebrand.check_upload(file.filename or "", data)
+    except brochure_rebrand.Refused as e:
+        raise refuse(str(e))
     await _purge_stale_rebrands(user)
     details, logos = await _rebrand_brand(division, user)
     settings = await _rebrand_settings(user)
@@ -31715,11 +31728,12 @@ async def rebrand_read(division: str = Form("MAP"), terms: str = Form(""), repla
             plan = await asyncio.to_thread(brochure_rebrand.analyse, data, terms, replacement, details,
                                            settings.get("marks") or [], settings.get("covers") or [],
                                            _logo_aspect(logos), True, shots)
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e))
+        except brochure_rebrand.Refused as e:
+            raise refuse(str(e))
         except Exception as e:
-            logger.warning(f"Brochure read failed: {e}")
-            raise HTTPException(status_code=400, detail="Couldn't read that PDF. Is it a finished, unlocked brochure?")
+            logger.warning(f"Brochure read failed: {type(e).__name__}: {e}")
+            raise refuse("Couldn't read the pages of that PDF. Open it on the computer, save a fresh copy "
+                         "as PDF (Print > Save as PDF works) and try again.")
     # Logos and names printed inside the photos (a bucket's label, a trowel), found by Claude when it is set up.
     plan["finder"] = {"on": shots is not None, "found": 0, "photos": len(shots or [])}
     if shots:
