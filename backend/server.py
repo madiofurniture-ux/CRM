@@ -150,6 +150,7 @@ import secrets
 import contextvars
 import approvals as approvalslib
 import flows as flowlib
+import flow_packs
 import analytics as an
 import analytics_plus as ap
 import business_pulse as pulse
@@ -2799,6 +2800,49 @@ async def flows_meta(user: dict = Depends(require_admin)):
 async def flows_list(user: dict = Depends(require_admin)):
     rows = await db.flows.find(tenancy.scope({}, "flows", user), {"_id": 0}).sort("created_at", -1).to_list(flowlib.MAX_FLOWS)
     return [_flow_view(r) for r in rows]
+
+
+@api.get("/flows/packs")
+async def flow_packs_list(user: dict = Depends(require_admin)):
+    """Ready packs per division (flow_packs.py, docs/FLOWS.md "Division packs"), with which flows are already added."""
+    have = {r.get("pack_key") async for r in db.flows.find(tenancy.scope({"pack_key": {"$exists": True}}, "flows", user),
+                                                            {"_id": 0, "pack_key": 1})}
+    out = flow_packs.catalogue()
+    for p in out:
+        for f in p["flows"]:
+            f["added"] = f["key"] in have
+    return out
+
+
+@api.post("/flows/packs/{pack_id}/install")
+async def flow_pack_install(pack_id: str, user: dict = Depends(require_admin)):
+    """Adds a division pack's flows, each switched off, so nothing runs until an admin turns it on. A flow already
+    added from the pack is not added twice; one whose stage the company no longer has is left out and named."""
+    if pack_id not in flow_packs.PACKS:
+        raise HTTPException(status_code=404, detail="No such pack")
+    entities = {f["entity"] for f in flow_packs.PACKS[pack_id]["flows"]}
+    stages = {e: (await workflow_for(e, user))[0] for e in entities}
+    wanted, skipped = flow_packs.flows_for(pack_id, stages)
+    have = {r.get("pack_key") async for r in db.flows.find(tenancy.scope({"pack": pack_id}, "flows", user),
+                                                            {"_id": 0, "pack_key": 1})}
+    wanted = [f for f in wanted if f["pack_key"] not in have]
+    room = flowlib.MAX_FLOWS - await db.flows.count_documents(tenancy.scope({}, "flows", user))
+    if len(wanted) > room:
+        raise HTTPException(status_code=400, detail=f"At most {flowlib.MAX_FLOWS} flows per company: this pack adds "
+                                                    f"{len(wanted)} and there is room for {max(room, 0)}")
+    added = []
+    for f in wanted:
+        doc = await _validated_flow({**f, "id": ""}, user)
+        doc.update(active=False, pack=pack_id, pack_key=f["pack_key"], created_at=now_iso(), updated_at=now_iso(),
+                   created_by=user.get("name", ""), run_count=0, last_run_at="")
+        tenancy.stamp(doc, "flows", user)
+        await db.flows.insert_one(dict(doc))
+        doc.pop("_id", None)
+        added.append(_flow_view(doc))
+    if added:
+        await record_activity("flow", pack_id, "create", user,
+                              note=f"Added {len(added)} flow(s) from the {flow_packs.DIVISION_NAMES[flow_packs.PACKS[pack_id]['division']]} pack, switched off")
+    return {"added": added, "already": len(have), "skipped": skipped}
 
 
 @api.post("/flows")
