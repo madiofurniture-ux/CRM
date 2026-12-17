@@ -7,6 +7,7 @@ import {
   fieldCls, inputCls, labelCls, blankStep, ConditionsEditor, StepEditor,
 } from "@/components/FlowSteps";
 import ApprovalProcesses from "@/components/ApprovalProcesses";
+import DivisionPacks from "@/components/flows/DivisionPacks";
 import {
   Plus, Trash2, ChevronUp, ChevronDown, Save, Play, Zap, Clock, Edit2, X, FlaskConical, CheckCircle2, AlertCircle,
 } from "lucide-react";
@@ -74,6 +75,7 @@ const STATUS_TONE = {
   running: "text-[var(--color-primary)]", failed: "text-[var(--color-danger)]",
   cancelled: "text-[var(--color-text-muted)]",
 };
+
 
 export default function Flows() {
   const [meta, setMeta] = useState(null);
@@ -153,7 +155,7 @@ export default function Flows() {
       />
       <div className="p-4 md:p-6 space-y-4" data-testid="flows-page">
         <div role="tablist" className="flex gap-1 border-b border-[var(--color-border)]">
-          {[["flows", `Flows (${flows.length})`], ["approvals", `Approval processes (${processes.length})`], ["runs", "Run log"]].map(([k, l]) => (
+          {[["flows", `Flows (${flows.length})`], ["packs", "Division packs"], ["approvals", `Approval processes (${processes.length})`], ["runs", "Run log"]].map(([k, l]) => (
             <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)} data-testid={`flows-tab-${k}`}
                     className={`px-3 py-2 text-sm -mb-px border-b-2 ${tab === k ? "border-[var(--color-primary)] font-semibold" : "border-transparent text-[var(--color-text-muted)]"}`}>
               {l}
@@ -161,7 +163,9 @@ export default function Flows() {
           ))}
         </div>
 
-        {tab === "runs" ? <RunLog flows={flows} /> : tab === "approvals" ? (
+        {tab === "runs" ? <RunLog flows={flows} /> : tab === "packs" ? (
+          <DivisionPacks onAdded={() => { load(); setTab("flows"); }} />
+        ) : tab === "approvals" ? (
           meta && <ApprovalProcesses processes={processes} setProcesses={setProcesses} flowMeta={meta} users={users} />
         ) : loading ? (
           <div className="text-sm text-[var(--color-text-muted)]">Loading flows…</div>

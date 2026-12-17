@@ -89,3 +89,23 @@ API (admin only): `GET /api/flows/meta`, `GET/POST /api/flows`,
 `GET /api/flow-runs`. Logic: `backend/flows.py` (pure) and the "Flows"
 section of `server.py`. Collections: `flows`, `flow_runs`.
 Tests: `backend/tests/test_flows.py`.
+
+## Division packs
+
+Admin → Flows → **Division packs** lists ready flows for each division (`backend/flow_packs.py`):
+
+- **Furniture**: call a new lead the same day and invite them to the Kondapur showroom; chase a quote 2 days
+  before it lapses; a quoted lead quiet for 5 days; book delivery as soon as an order comes in.
+- **Madio Architectural Plasters**: book a site visit and sample panel for every new lead; chase a quote before it
+  lapses; negotiation quiet for 7 days; book the applicator for a new order, then check 3 days later that work
+  started.
+- **Doors & Windows**: book a site measurement for every new lead; chase a quote before it lapses; check final
+  measurements before fabrication, then book installation a week later.
+
+**Add N flows, switched off** saves the pack's flows (`POST /flows/packs/{id}/install`). Every one is off and has
+the condition *division is …*, so nothing runs until an admin reads it, adjusts it and turns it on. A pack's flow is
+never added twice, and one that watches a stage your workflow no longer has is left out and named. Task titles carry
+record numbers and names only, never amounts.
+
+Salesforce ships Flow templates and Dynamics ships ready business process flows by industry; both install, then
+edit. We borrowed that per division, and keep each pack flow off until someone turns it on.
