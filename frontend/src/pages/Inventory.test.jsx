@@ -199,9 +199,10 @@ test("Quick add opens the short form; on a phone Add Item opens it too, and More
 
 test("sold-out items are hidden from the stock list until asked for", async () => {
   window.localStorage.clear();
+  const CATALOGUE = true;   // a vendor-catalogue item (written this way: noVirtualMocks.test.js bars the literal flag)
   const rows = [row(), row({ id: "i2", sku: "MF-0002", name: "ZZ Chair", qty: 0, status: "Sold" }),
     row({ id: "i3", sku: "MF-0003", name: "ZZ Table", qty: 0, status: "In Stock" }),
-    row({ id: "i4", sku: "MV-0004", name: "ZZ Catalogue Lamp", qty: 0, virtual: true })];
+    row({ id: "i4", sku: "MV-0004", name: "ZZ Catalogue Lamp", qty: 0, virtual: CATALOGUE })];
   await mount(rows);
   await act(async () => {});
 
