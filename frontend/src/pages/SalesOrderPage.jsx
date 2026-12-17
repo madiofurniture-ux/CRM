@@ -18,6 +18,7 @@ import GstDetailsCard from "@/components/record/GstDetailsCard";
 import PaymentSplitCard from "@/components/record/PaymentSplitCard";
 import ReferralShareCard from "@/components/record/ReferralShareCard";
 import ExpensesCard from "@/components/finance/ExpensesCard";
+import StockSiteCard from "@/components/stock/StockSiteCard";
 import { RecordList, Timeline } from "@/components/ContextRecords";
 import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
 import { useAuth } from "@/context/AuthContext";
@@ -210,6 +211,7 @@ export default function SalesOrderPage() {
       {(r.quotes || []).length > 0 && <RelatedRecords kind="quotes" rows={r.quotes} icon={FileText} title="Quotation" testid="so-side-quote" />}
       {(r.projects || []).length > 0 && <RelatedRecords kind="projects" rows={r.projects} icon={FolderKanban} title="Project" testid="so-side-project" />}
       {(r.leads || []).length > 0 && <RelatedRecords kind="leads" rows={r.leads} icon={Target} title="Lead" testid="so-side-lead" />}
+      <StockSiteCard saleId={s.id} stockSite={data.stock_site} canEdit={canEdit} />
       <GstDetailsCard entity="sale" record={s} taxTotal={m.tax_total} canEdit={canEdit} onSaved={load} testid="so-gst" />
       <PaymentSplitCard saleId={s.id} refreshKey={`${m.paid}-${m.value}`} testid="so-split" />
       <ReferralShareCard entity="sale" id={s.id} refreshKey={`${m.paid}-${m.value}`} testid="so-referral" />
