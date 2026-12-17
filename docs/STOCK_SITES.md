@@ -71,5 +71,15 @@ plain Salesforce Order has no warehouse at all. We follow Dynamics, at the order
   (`_post_stock_move` moves the site split for any line that names a `site_id`: out of that site first, the rest off
   the main site; in to it after the total rises, `_move_site_stock`).
 
+## On the stock list
+With two or more sites the Stock list (`pages/Inventory.jsx`) shows a **Site** filter and a **By site** column
+("Kondapur 6 · Bollaram 4 · 1 on the way", `lib/stockSites.js`, the same sum as `stock_sites.by_site`). Picking a
+site lists only items that have stock there; the Qty reads "4 of 10" and the MRP and Cost totals count that site's
+pieces. The list draws 120 items at a time with Show more, and on a phone the filters fold behind one Filters button.
+The Stock Ledger's own Transfer moves stock between floors of one site; moves between sites go through Stock Transfers.
+
+**How Salesforce and Dynamics do it.** Dynamics 365's on-hand list filters by site and warehouse and shows a row per
+warehouse; Salesforce Field Service lists Product Items per Location. We keep one row per item with the split beside it.
+
 ## Not yet
 - Low stock and stock counts per site.

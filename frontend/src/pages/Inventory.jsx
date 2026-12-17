@@ -25,6 +25,7 @@ import SoldOutDialog from "@/components/stock/SoldOutDialog";
 import CodeScanner, { canScanCodes } from "@/components/stock/CodeScanner";
 import QuickAddItem from "@/components/stock/QuickAddItem";
 import { codeFromScan } from "@/lib/scanTarget";
+import { qtyAt, siteSplitLabel } from "@/lib/stockSites";
 
 // Dimensions line for cards/list: always shown from the canonical mm values,
 // in the unit the item was entered in.
@@ -95,6 +96,7 @@ const canSeeCost = (rows) => rows.some((r) => "cost" in r);
 // A row's `vendor` (name) key is only present at all when the API decided this
 // viewer may see it (admin/accountant) — see server.py's redact_vendor_field.
 // So display logic never needs its own role check; it just shows what's there.
+const PAGE_SIZE = 120;                  // items drawn at a time; "Show more" adds the next page
 const MAX_TAGS = 300;                    // price tags per print (the server's limit too)
 const NO_CATEGORY = "__none__";          // the category filter's "No category" choice
 const vendorLabel = (r) => [r.vendor_code, r.vendor].filter(Boolean).join(" · ");
@@ -192,6 +194,13 @@ export default function Inventory() {
   const [stale, setStale] = useState(null);
   const [params, setParams] = useSearchParams();
   const [view, setView] = usePersistedState("inventory.view", "grid");
+  // Stock sites (Kondapur, Bollaram: docs/STOCK_SITES.md). With two or more, the list can show one site's stock.
+  const [sites, setSites] = useState([]);
+  const [fSite, setFSite] = useState("All");
+  const multiSite = sites.length > 1;
+  // Long lists draw a page at a time; phones fold the filters behind one button.
+  const [limit, setLimit] = useState(PAGE_SIZE);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [show, setShow] = useState(false);
   const [editingId, setEditingId] = useState(null); // null = creating, else the item id being edited
   const [saving, setSaving] = useState(false);
@@ -304,6 +313,7 @@ export default function Inventory() {
     load();
     api.get("/vendors").then(({ data }) => setVendors(data));
     api.get("/floors").then(({ data }) => setFloors(data));
+    api.get("/stock-sites").then(({ data }) => setSites(Array.isArray(data?.sites) ? data.sites : [])).catch(() => setSites([]));
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The filters narrow each other: the category list (with how many items each holds) is that of the division
@@ -347,12 +357,15 @@ export default function Inventory() {
       (!staleDays || !stale || staleById[r.id]) &&
       (fStatus === "All" || r.status === fStatus) &&
       (fDiv === "All" || (r.division || "") === fDiv) &&
+      (fSite === "All" || qtyAt(r, sites, fSite) > 0) &&
       (fCat === "All" || (fCat === NO_CATEGORY ? !(r.category || "").trim() : (r.category || "").trim() === fCat)) &&
       (fLoc === "All" || (r.location || "") === fLoc || (r.places || []).some((p) => p.location === fLoc)) &&
       (!q || (r.name || "").toLowerCase().includes(q) || (r.sku || "").toLowerCase().includes(q) ||
         (r.model_no || "").toLowerCase().includes(q) || vendorLabel(r).toLowerCase().includes(q))
     );
-  }, [rows, search, fStatus, fCat, fLoc, fDiv, lowOnly, lowById, noVendorOnly, staleDays, stale, staleById, showSold]);
+  }, [rows, search, fStatus, fCat, fLoc, fDiv, lowOnly, lowById, noVendorOnly, staleDays, stale, staleById, showSold, fSite, sites]);
+  useEffect(() => { setLimit(PAGE_SIZE); }, [filtered]);
+  const pageRows = filtered.slice(0, limit);
   const soldOutCount = useMemo(() => rows.filter(isSoldOut).length, [rows]);
   const noVendorCount = useMemo(() => rows.filter(vendorMissing).length, [rows]);
 
@@ -401,16 +414,16 @@ export default function Inventory() {
     } finally { setPrinting(false); }
   };
 
-  const filtersOn = showSold || lowOnly || noVendorOnly || !!staleDays || !!search || fStatus !== "All" || fCat !== "All" || fLoc !== "All" || fDiv !== "All";
-  const clearFilters = () => { setShowSold(false); setLowOnly(false); setNoVendorOnly(false); setStaleDays(0); setSearch(""); setFStatus("All"); setFCat("All"); setFLoc("All"); setFDiv("All"); };
+  const filtersOn = showSold || lowOnly || noVendorOnly || !!staleDays || !!search || fStatus !== "All" || fCat !== "All" || fLoc !== "All" || fDiv !== "All" || fSite !== "All";
+  const clearFilters = () => { setShowSold(false); setLowOnly(false); setNoVendorOnly(false); setStaleDays(0); setSearch(""); setFStatus("All"); setFCat("All"); setFLoc("All"); setFDiv("All"); setFSite("All"); };
 
   // One signal for the whole page: whether the API is sending cost at all.
   // An empty inventory has nothing to reveal either way, so it falls through
   // as visible and the server still strips the field from every response.
   const seesCost = rows.length === 0 || canSeeCost(rows);
   const showCost = seesCost;
-  const totalMrp = filtered.reduce((a, b) => a + (b.mrp || 0) * (b.qty || 0), 0);
-  const totalCost = filtered.reduce((a, b) => a + (b.cost || 0) * (b.qty || 0), 0);
+  const totalMrp = filtered.reduce((a, b) => a + (b.mrp || 0) * qtyAt(b, sites, fSite), 0);
+  const totalCost = filtered.reduce((a, b) => a + (b.cost || 0) * qtyAt(b, sites, fSite), 0);
 
   const save = async () => {
     if (saving) return;
@@ -539,6 +552,17 @@ export default function Inventory() {
         <TallyStockCompare onChanged={load} />
         <div className="flex flex-wrap gap-2 mb-4">
           <input placeholder="Search SKU, name, model no, vendor, vendor code…" value={search} onChange={(e) => setSearch(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm outline-none focus:border-[var(--brand)] w-full sm:w-72" data-testid="inv-search" />
+          <button type="button" onClick={() => setFiltersOpen((v) => !v)} aria-expanded={filtersOpen}
+            className="sm:hidden btn-ghost text-sm" data-testid="inv-filters-toggle">
+            {filtersOpen ? "Hide filters" : `Filters${filtersOn ? " (on)" : ""}`}
+          </button>
+          <div className={filtersOpen ? "contents" : "hidden sm:contents"} data-testid="inv-filters">
+          {multiSite && (
+            <select aria-label="Filter by site" value={fSite} onChange={(e) => setFSite(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm" data-testid="inv-site-filter">
+              <option value="All">All sites</option>
+              {sites.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+            </select>
+          )}
           {divisions.length > 1 && (
             <select aria-label="Filter by division" value={fDiv} onChange={(e) => setFDiv(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm" data-testid="inv-division-filter">
               <option value="All">All divisions</option>
@@ -594,6 +618,7 @@ export default function Inventory() {
             </select>
             {staleDays > 0 && stale && <b data-testid="inv-stale-count">({stale.count})</b>}
           </label>
+          </div>
           {filtersOn && (
             <button type="button" onClick={clearFilters} className="btn-ghost text-sm" data-testid="inv-clear-filters">
               Clear filters
@@ -641,7 +666,7 @@ export default function Inventory() {
         )}
         {view === "grid" ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-            {filtered.map((i) => (
+            {pageRows.map((i) => (
               <div key={i.id} onClick={() => openEdit(i)} role="button" tabIndex={0}
                 onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openEdit(i); } }}
                 className="flex flex-col bg-[var(--surface)] border border-blue-100/80 rounded-2xl overflow-hidden hover:shadow-md hover:border-[var(--brand)] transition cursor-pointer" data-testid={`item-${i.id}`}>
@@ -673,7 +698,8 @@ export default function Inventory() {
                     </div>
                     <div className="text-right">
                       <div className="text-[10px] uppercase tracking-wider text-[var(--ink-3)]">Qty</div>
-                      <div className="font-mono font-semibold">{i.qty}</div>
+                      <div className="font-mono font-semibold">{fSite === "All" ? i.qty : <>{qtyAt(i, sites, fSite)}<span className="text-[10px] text-[var(--ink-3)] font-normal"> of {i.qty}</span></>}</div>
+                      {multiSite && fSite === "All" && siteSplitLabel(i, sites) && <div className="text-[10px] text-[var(--ink-3)]" data-testid={`sites-${i.id}`}>{siteSplitLabel(i, sites)}</div>}
                       {lowById[i.id] && <div className="text-[10px] font-semibold text-[var(--danger)]" data-testid={`low-${i.id}`}>
                         Reorder {lowById[i.id].to_order}</div>}
                     </div>
@@ -705,6 +731,7 @@ export default function Inventory() {
                     <th className="text-left font-semibold px-4 py-2.5">Vendor</th>
                     <th className="text-left font-semibold px-4 py-2.5">Vendor Code</th>
                     <th className="text-right font-semibold px-4 py-2.5">Qty</th>
+                    {multiSite && <th className="text-left font-semibold px-4 py-2.5">By site</th>}
                     {hasTally && <th className="text-right font-semibold px-4 py-2.5" title="Closing stock in Tally, for comparison">Tally</th>}
                     {seesCost && <th className="text-right font-semibold px-4 py-2.5">Cost</th>}
                     <th className="text-right font-semibold px-4 py-2.5">MRP</th>
@@ -716,7 +743,7 @@ export default function Inventory() {
                   </tr>
                 </thead>
                 <tbody>
-                  {filtered.map((i) => (
+                  {pageRows.map((i) => (
                     <tr key={i.id} onClick={() => openEdit(i)} className="border-t border-[var(--border-light)] hover:bg-[var(--surface-2)]/50 cursor-pointer">
                       <td className="pl-4 py-3" onClick={(e) => e.stopPropagation()}>
                         <input type="checkbox" checked={selected.has(i.id)} onChange={() => toggle(i.id)}
@@ -734,7 +761,8 @@ export default function Inventory() {
                       <td className="px-4 py-3 font-mono text-xs text-[var(--ink-2)]">{vendorMissing(i)
                         ? <span className="font-sans text-[11px] font-semibold text-amber-700" data-testid={`no-vendor-${i.id}`}>Vendor missing</span>
                         : (i.vendor_code || "—")}</td>
-                      <td className="px-4 py-3 text-right font-mono">{i.qty}{lowById[i.id] && <div className="text-[10px] font-semibold text-[var(--danger)] font-sans" data-testid={`low-${i.id}`}>Reorder {lowById[i.id].to_order}</div>}</td>
+                      <td className="px-4 py-3 text-right font-mono">{fSite === "All" ? i.qty : <>{qtyAt(i, sites, fSite)}<span className="text-[10px] text-[var(--ink-3)] font-sans"> of {i.qty}</span></>}{lowById[i.id] && <div className="text-[10px] font-semibold text-[var(--danger)] font-sans" data-testid={`low-${i.id}`}>Reorder {lowById[i.id].to_order}</div>}</td>
+                      {multiSite && <td className="px-4 py-3 text-xs text-[var(--ink-2)] whitespace-nowrap" data-testid={`sites-${i.id}`}>{siteSplitLabel(i, sites) || "—"}</td>}
                       {hasTally && <td className={`px-4 py-3 text-right font-mono ${i.tally_qty != null && i.tally_qty !== i.qty ? "text-[var(--danger)]" : "text-[var(--ink-3)]"}`}>{i.tally_qty ?? "—"}</td>}
                       {seesCost && <td className="px-4 py-3 text-right font-mono text-[var(--ink-2)]">{inrFull(i.cost)}</td>}
                       <td className="px-4 py-3 text-right font-mono font-semibold">{inrFull(i.mrp)}</td>
@@ -756,11 +784,17 @@ export default function Inventory() {
                     </tr>
                   ))}
                   {filtered.length === 0 && (
-                    <tr><td colSpan={(seesCost ? 15 : 13) + (hasTally ? 1 : 0)} className="text-center py-12 text-[var(--ink-3)]"><EmptyNote total={rows.length} filtersOn={filtersOn} onClear={clearFilters} hiddenSold={soldOutCount} onShowSold={() => setShowSold(true)} /></td></tr>
+                    <tr><td colSpan={(seesCost ? 15 : 13) + (hasTally ? 1 : 0) + (multiSite ? 1 : 0)} className="text-center py-12 text-[var(--ink-3)]"><EmptyNote total={rows.length} filtersOn={filtersOn} onClear={clearFilters} hiddenSold={soldOutCount} onShowSold={() => setShowSold(true)} /></td></tr>
                   )}
                 </tbody>
               </table>
             </div>
+          </div>
+        )}
+        {filtered.length > limit && (
+          <div className="mt-4 flex items-center justify-center gap-3 text-sm text-[var(--ink-3)]" data-testid="inv-more">
+            Showing {limit} of {filtered.length}
+            <button type="button" className="btn-ghost text-sm" onClick={() => setLimit((n) => n + PAGE_SIZE)} data-testid="inv-show-more">Show {Math.min(PAGE_SIZE, filtered.length - limit)} more</button>
           </div>
         )}
       </div>
