@@ -63,6 +63,7 @@ const DailyPlanner = lazyRetry(() => import("@/pages/DailyPlanner"));
 const WorkScheduler = lazyRetry(() => import("@/pages/WorkScheduler"));
 const GoodsReceipts = lazyRetry(() => import("@/pages/GoodsReceipts"));
 const StockCounts = lazyRetry(() => import("@/pages/StockCounts"));
+const StockTransfers = lazyRetry(() => import("@/pages/StockTransfers"));
 const ProductSets = lazyRetry(() => import("@/pages/ProductSets"));
 const ProductSetPage = lazyRetry(() => import("@/pages/ProductSetPage"));
 const Samples = lazyRetry(() => import("@/pages/Samples"));
@@ -290,6 +291,7 @@ function App() {
           <Route path="/work-schedule" element={<ProtectedRoute page="tasks"><Layout><WorkScheduler /></Layout></ProtectedRoute>} />
           <Route path="/goods-receipts" element={<ProtectedRoute page="inventory"><Layout><GoodsReceipts /></Layout></ProtectedRoute>} />
           <Route path="/stock-counts" element={<ProtectedRoute page="inventory"><Layout><StockCounts /></Layout></ProtectedRoute>} />
+          <Route path="/stock-transfers" element={<ProtectedRoute page="inventory"><Layout><StockTransfers /></Layout></ProtectedRoute>} />
           <Route path="/materials" element={<ProtectedRoute page="inventory"><Layout><MapMaterials /></Layout></ProtectedRoute>} />
           {/* Product sets and the Sample Library (docs/PRODUCT_SETS_AND_SAMPLES.md). */}
           <Route path="/product-sets" element={<ProtectedRoute page="inventory"><Layout><ProductSets /></Layout></ProtectedRoute>} />
