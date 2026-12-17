@@ -23,8 +23,9 @@ function why(r) {
 
 export default function EWayBills() {
   const [rows, setRows] = useState(null);
-  const [tab, setTab] = useState("Needs action");
-  const [q, setQ] = useState("");
+  // Ctrl K opens a bill as /eway-bills?q=<EWB no.>: show it whichever tab it sits in.
+  const [q, setQ] = useState(() => new URLSearchParams(window.location.search).get("q") || "");
+  const [tab, setTab] = useState(() => (new URLSearchParams(window.location.search).get("q") ? "All" : "Needs action"));
   const [open, setOpen] = useState(null);           // { kind, id }
 
   const load = useCallback(() => api.get("/eway-bills", { params: { kind: "all" }, skipCache: true })

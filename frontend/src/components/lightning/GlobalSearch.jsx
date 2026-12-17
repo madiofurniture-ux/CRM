@@ -11,11 +11,15 @@ const RESULT_ROUTE = {
   service_ticket: (r) => `/service?ticket=${r.id}`, architect: (r) => `/architects/${r.id}`,
   contact: (r) => `/contacts/${r.id}`, visitor: (r) => `/visitors?q=${encodeURIComponent(r.title || "")}`,
   virtual_item: (r) => `/virtual-catalogue?q=${encodeURIComponent((r.subtitle || "").split(" ")[0] || r.title)}`,
-  inventory: () => "/inventory", employee: () => "/admin/roles",
+  inventory: (r) => (r.id ? `/inventory/${r.id}` : "/inventory"), employee: () => "/admin/roles",
+  sale: (r) => `/sales/${r.id}`, invoice: (r) => `/invoices?q=${encodeURIComponent(r.title || "")}`,
+  purchase_order: (r) => `/purchase-orders?q=${encodeURIComponent(r.title || "")}`,
+  eway_bill: (r) => `/eway-bills?q=${encodeURIComponent(r.query || r.title || "")}`,
 };
 const TYPE_LABEL = { service_ticket: "Service", quotation: "Quotation", customer: "Customer", lead: "Lead",
                      project: "Project", architect: "Architect", inventory: "Stock", virtual_item: "Catalogue product",
-                     employee: "Staff", contact: "Contact", visitor: "Walk-in", page: "Page" };
+                     employee: "Staff", contact: "Contact", visitor: "Walk-in", page: "Page",
+                     sale: "Sales order", invoice: "Invoice", purchase_order: "Purchase order", eway_bill: "E-way bill" };
 
 // Mac keyboards say ⌘, Windows and Linux say Ctrl; the shortcut takes either.
 const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || "");

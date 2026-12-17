@@ -29337,7 +29337,8 @@ async def dc_import(name: str, request: Request, user: dict = Depends(require_ad
 async def global_search(q: str = "", user: dict = Depends(get_current_user)):
     """One search box across the entities people actually look someone/something
     up by: customer (name/phone/alt_phone), lead (name/phone/reference),
-    quotation, project, inventory (SKU/vendor code), Virtual Catalogue
+    quotation, project, inventory (SKU/vendor code), sales order, tax invoice,
+    purchase order, e-way bill (EWB no. / invoice or challan no.), Virtual Catalogue
     products (MV- code / name), and team members. Each kind is searched only if
     the caller's Role may open that module (leads and quotations also within
     their own / team / all scope), so the box never shows what a screen would
@@ -29405,6 +29406,45 @@ async def global_search(q: str = "", user: dict = Depends(get_current_user)):
     if may("inventory"):
         await add(db.inventory.find(tenancy.scope({"$or": [{"sku": rx}, {"vendor_code": rx}, {"name": rx}]}, "inventory", user), NO_PICTURES),
                   "inventory", "name", lambda r: f"SKU {r.get('sku', '')} · Vendor {r.get('vendor_code') or '—'}")
+    # Orders, bills and transport papers by their number (Salesforce / Dynamics global search covers these too).
+    # Never an amount: an order or bill total can carry the cash part, and a PO total is the landing cost.
+    if may("sales"):
+        sale_q = tenancy.scope({"$or": [{"sale_no": rx}, {"customer": rx}, {"phone": prx}]}, "sales", user)
+        await add(db.sales.find(await _in_scope(sale_q, user, roles, "sales", "by_user"), {"_id": 0}).sort("created_at", -1),
+                  "sale", "sale_no", lambda r: " · ".join(x for x in (r.get("customer", ""), r.get("division", ""),
+                                                                      r.get("delivery_status", "")) if x), limit=6)
+    if may("invoice-gen"):
+        inv_q = tenancy.scope({"$or": [{"invoice_no": rx}, {"customer": rx}]}, "invoices", user)
+        await add(db.invoices.find(await _in_scope(inv_q, user, roles, "invoice-gen", "by_user"), {"_id": 0}).sort("created_at", -1),
+                  "invoice", "invoice_no", lambda r: " · ".join(x for x in (r.get("customer", ""), r.get("status", "")) if x),
+                  limit=6)
+    if may("inventory"):
+        # The supplier's name only to people with "See supplier names"; everyone else finds a PO by its number or vendor code.
+        names = _can_see_vendor_names(user)
+        po_or = [{"po_no": rx}, {"vendor_code": rx}] + ([{"vendor_name": rx}] if names else [])
+        po_q = tenancy.scope({"$or": po_or}, "purchase_orders", user)
+        await add(db.purchase_orders.find(await _in_scope(po_q, user, roles, "inventory", "by_user"), {"_id": 0}).sort("created_at", -1),
+                  "purchase_order", "po_no",
+                  lambda r: " · ".join(x for x in ((r.get("vendor_name") if names else "") or r.get("vendor_code", ""),
+                                                   r.get("status", "")) if x), limit=6)
+    for kind, (field, grant) in _EWAY_KINDS.items():
+        if not may(grant):
+            continue
+        # A bill is found only when its invoice / challan is one this person may open.
+        hits = await db.eway_bills.find(tenancy.scope({"$or": [{"ewb_no": rx}, {"doc_no": rx}], field: {"$exists": True},
+                                                       **({} if kind == "challan" else {"challan_id": {"$exists": False}})},
+                                                      "eway_bills", user),
+                                        {"_id": 0, field: 1, "ewb_no": 1, "doc_no": 1, "status": 1}).limit(20).to_list(20)
+        if not hits:
+            continue
+        coll, name = (db.invoices, "invoices") if kind == "invoice" else (db.delivery_challans, "delivery_challans")
+        src_q = tenancy.scope({"id": {"$in": [h[field] for h in hits if h.get(field)]}}, name, user)
+        open_ids = {d["id"] for d in await coll.find(await _in_scope(src_q, user, roles, grant, "by_user"),
+                                                      {"_id": 0, "id": 1}).to_list(20)}
+        for h in [h for h in hits if h.get(field) in open_ids][:5]:
+            results.append({"type": "eway_bill", "id": h.get(field), "title": h.get("ewb_no") or h.get("doc_no") or "",
+                            "subtitle": " · ".join(x for x in (h.get("doc_no", ""), h.get("status", "")) if x),
+                            "query": h.get("ewb_no") or h.get("doc_no") or ""})
     if may("quotes", "visitors", "leads"):          # the showroom catalogue's own audience
         await add(db.virtual_items.find(tenancy.scope({"$or": [{"sku": rx}, {"name": rx}], "status": {"$ne": "Archived"}},
                                                       "virtual_items", user), {"_id": 0, "images": 0, "thumb": 0}),
