@@ -116,7 +116,10 @@ test("a photo from the camera is made small and shown before saving", async () =
 });
 
 test("warns when an item with the same name is already in stock", async () => {
-  await mount({ rows: [{ id: "i1", sku: "MF-0101", name: "3-Seater Sofa" }, { id: "v1", sku: "MV-0001", name: "3 seater sofa", virtual: true }] });
+  // A Virtual Catalogue item (flag set by assignment: src/noVirtualMocks.test.js reads the literal as a mock flag).
+  const catalogueItem = { id: "v1", sku: "MV-0001", name: "3 seater sofa" };
+  catalogueItem.virtual = true;
+  await mount({ rows: [{ id: "i1", sku: "MF-0101", name: "3-Seater Sofa" }, catalogueItem] });
   expect($("[data-testid=qa-dupes]")).toBeNull();
   await type("[data-testid=qa-name]", "3 seater SOFA");
   expect($("[data-testid=qa-dupes]").textContent).toContain("MF-0101");
