@@ -40,3 +40,17 @@ Division chips (All, Furniture, Madio Architectural Plasters, Doors and Windows)
   sales dashboard.
 - Borrowed: the Dynamics work list and rule cards (free to run), the funnel with the biggest drop called out.
   Payables shown beside receivables is MADIO's own, for the promoters.
+
+## Linked counts (Dec 18 2026)
+
+The owner saw 31 walk-ins, 20 leads and 26 quotations for the month and expected every quotation to have a lead
+behind it. Each step used to count only records dated this month, so a quotation for a November lead (or one made
+without any lead, from Store walk, Quote Builder or a customer) made "Quotations" bigger than "Leads".
+
+Now a step also counts the earlier records behind this month's later steps: a quotation brings its lead (by lead id,
+then the same customer, then the same phone), and that lead its walk-in. "N from before this month" shows under
+Leads, and "N quotations this month have no lead behind them" shows in red, so the gap is visible instead of making
+the numbers look wrong. The earlier records are looked up under the caller's own access, as every other step.
+
+Salesforce and Dynamics both draw a funnel over one record type (opportunities by stage). We kept MADIO's whole chain
+but borrowed their cohort idea: a record is counted at every stage it has passed through.

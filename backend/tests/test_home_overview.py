@@ -48,6 +48,26 @@ def test_funnel_counts_this_month_and_names_the_biggest_drop():
     assert out["biggest_drop"]["from"] == "Quotations" and out["biggest_drop"]["to"] == "Sales orders"
 
 
+def test_a_quotation_brings_its_earlier_lead_and_walk_in_into_the_month():
+    start, end, _, _ = ho.month_bounds(TODAY)
+    visitors = [{"id": "v1", "date": "2026-12-02"}]
+    older_visitors = [{"id": "v0", "date": "2026-11-20"}]
+    leads = [{"id": "l1", "date": "2026-12-03", "visitor_id": "v1"}]
+    older_leads = [{"id": "l0", "date": "2026-11-21", "visitor_id": "v0"},
+                   {"id": "l9", "date": "2026-11-22", "customer_id": "c9"},
+                   {"id": "l8", "date": "2026-11-23", "phone": "+91 98480 12345"}]
+    quotes = [{"date": "2026-12-04", "lead_id": "l1"}, {"date": "2026-12-05", "lead_id": "l0"},
+              {"date": "2026-12-06", "customer_id": "c9"}, {"date": "2026-12-07", "phone": "9848012345"},
+              {"date": "2026-12-08"}]
+    out = ho.funnel(visitors=visitors, leads=leads, quotes=quotes, sales=None, start=start, end=end,
+                    older_leads=older_leads, older_visitors=older_visitors)
+    steps = {s["id"]: s for s in out["steps"]}
+    assert steps["visitors"]["value"] == 2                  # v1, and v0 behind the November lead l0
+    assert steps["leads"]["value"] == 4 and steps["leads"]["from_earlier"] == 3
+    assert steps["quotes"]["value"] == 5 and steps["quotes"]["no_lead"] == 1
+    assert steps["leads"]["value"] + steps["quotes"]["no_lead"] >= steps["quotes"]["value"]
+
+
 def test_a_source_the_caller_cannot_open_is_left_out_not_zero():
     start, end, _, _ = ho.month_bounds(TODAY)
     out = ho.funnel(visitors=None, leads=[], quotes=None, sales=None, start=start, end=end)
@@ -179,3 +199,22 @@ def test_eway_card_for_bills_running_out_on_undelivered_goods():
     assert card["to"] == "/eway-bills?q=331000000002" and card["action"] == "Extend on the portal"
     assert "₹" not in str(card)
     assert ho.attention(cold=None, risks=None, keen=None, eway=None) == []
+
+
+def test_route_counts_the_earlier_lead_behind_a_quotation():
+    async def go():
+        await _seed()
+        db = server.db
+        await db.leads.insert_one(tenancy.stamp({"id": "l0", "date": "2026-11-20", "assigned_to": "Ravi",
+                                                 "visitor_id": "v0"}, "leads", ADMIN))
+        await db.visitors.insert_one(tenancy.stamp({"id": "v0", "date": "2026-11-19", "attend_person": "Ravi"},
+                                                   "visitors", ADMIN))
+        for q in ({"id": "q1", "date": "2026-12-04", "lead_id": "l0", "by_user": "Ravi"},
+                  {"id": "q2", "date": "2026-12-05", "by_user": "Ravi"}):
+            await db.quotes.insert_one(tenancy.stamp(dict(q), "quotes", ADMIN))
+        out = await overview(division="", user=ADMIN)
+        steps = {s["id"]: s for s in out["funnel"]["steps"]}
+        assert steps["visitors"]["value"] == 2 and steps["leads"]["value"] == 3
+        assert steps["leads"]["from_earlier"] == 1
+        assert steps["quotes"]["value"] == 2 and steps["quotes"]["no_lead"] == 1
+    run(go())

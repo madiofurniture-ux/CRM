@@ -170,6 +170,7 @@ export default function HomeOverview() {
   const first = (user?.name || "").split(" ")[0];
   const steps = data?.funnel?.steps || [];
   const drop = data?.funnel?.biggest_drop;
+  const noLead = steps.find((s) => s.id === "quotes")?.no_lead || 0;
   const money = data?.money || {};
   const cards = [...(data?.attention || []), ...extra];
 
@@ -213,10 +214,23 @@ export default function HomeOverview() {
                         s.value > 0 ? "bg-[var(--color-navy)] text-white" : "bg-[var(--color-surface-muted)] text-[var(--color-navy)]"}`}>
                   <span className="block text-xs font-semibold truncate">{s.name}</span>
                   <span className="block text-lg font-bold tabular-nums">{s.value}</span>
+                  {s.from_earlier > 0 && (
+                    <span className="block text-[10px] opacity-80 truncate" data-testid="funnel-leads-earlier">
+                      {s.from_earlier} from before this month
+                    </span>
+                  )}
                 </Link>
               </li>
             ))}
           </ol>
+          {noLead > 0 && (
+            <p className="mt-2 text-xs text-[var(--color-danger,#ba0517)]" data-testid="funnel-no-lead">
+              {noLead} quotation{noLead === 1 ? "" : "s"} this month {noLead === 1 ? "has" : "have"} no lead behind {noLead === 1 ? "it" : "them"}.
+            </p>
+          )}
+          <p className="mt-1 text-xs text-[var(--color-text-muted)]">
+            Counts every record you can open, whoever made it. A quotation this month also counts its lead, and that lead its walk-in, even if they came earlier.
+          </p>
           {drop && (
             <p className="mt-2 text-xs text-[var(--color-text-muted)]" data-testid="funnel-drop">
               Biggest drop: {drop.from.toLowerCase()} to {drop.to.toLowerCase()} ({drop.from_value} to {drop.to_value}).

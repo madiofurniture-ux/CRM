@@ -69,19 +69,71 @@ def fully_paid(sale: dict) -> bool:
     return lc.money(sale.get("value")) > 0 and lc.money(sale.get("balance")) <= 0
 
 
+def _phone10(v) -> str:
+    digits = "".join(ch for ch in str(v or "") if ch.isdigit())
+    return digits[-10:] if len(digits) >= 10 else ""
+
+
+def lead_for(quote: dict, leads: Iterable[dict]) -> Optional[dict]:
+    """The lead behind a quotation: its own lead_id, else a lead with the same customer, else the same phone."""
+    pool = [l for l in leads or [] if l.get("id")]
+    lid = quote.get("lead_id") or quote.get("primary_lead_id")
+    if lid:
+        hit = next((l for l in pool if l["id"] == lid), None)
+        if hit:
+            return hit
+    cid = quote.get("customer_id")
+    if cid:
+        hit = next((l for l in pool if l.get("customer_id") == cid), None)
+        if hit:
+            return hit
+    ph = _phone10(quote.get("phone"))
+    if ph:
+        return next((l for l in pool if _phone10(l.get("phone")) == ph), None)
+    return None
+
+
 def funnel(*, visitors: Optional[list], leads: Optional[list], quotes: Optional[list], sales: Optional[list],
-           start: date, end: date, division: str = "") -> dict:
-    """The six steps for the month. A source the caller may not open comes in as None and its step is left out."""
+           start: date, end: date, division: str = "", older_leads: Optional[list] = None,
+           older_visitors: Optional[list] = None) -> dict:
+    """The six steps for the month. A source the caller may not open comes in as None and its step is left out.
+
+    Each step counts what reached it this month, and a record that reached a later step this month also counts at the
+    steps behind it: a quotation made this month brings its lead into "Leads" even if the lead was made in November,
+    and that lead brings its walk-in into "Walk-ins". So a step is never smaller than the one after it for linked
+    records, and quotations with no lead behind them are counted apart (`no_lead`) rather than hidden.
+    `older_leads` / `older_visitors` are the earlier records the caller looked up for those links."""
     steps = []
-    if visitors is not None:
-        steps.append({"id": "visitors", "name": "Walk-ins", "value": len(_dated_between(visitors, start, end, division)),
-                      "to": "/visitors"})
+    month_quotes = _dated_between(quotes, start, end, division) if quotes is not None else []
+    lead_ids: dict = {}
+    no_lead = 0
     if leads is not None:
-        steps.append({"id": "leads", "name": "Leads", "value": len(_dated_between(leads, start, end, division)),
-                      "to": "/leads"})
+        for n, l in enumerate(_dated_between(leads, start, end, division)):
+            lead_ids[l.get("id") or f"#{n}"] = l          # a row with no id still counts once
+        pool = list(leads) + list(older_leads or [])
+        for q in month_quotes:
+            hit = lead_for(q, pool)
+            if hit:
+                lead_ids.setdefault(hit["id"], hit)
+            else:
+                no_lead += 1
+    from_earlier = sum(1 for l in lead_ids.values() if not (start <= (lc.parse_date(l.get("date")) or date.min) <= end))
+    if visitors is not None:
+        seen = {v.get("id") or f"#{n}": v for n, v in enumerate(_dated_between(visitors, start, end, division))}
+        vpool = {v.get("id"): v for v in list(visitors) + list(older_visitors or []) if v.get("id")}
+        for l in lead_ids.values():
+            v = vpool.get(l.get("visitor_id"))
+            if v:
+                seen.setdefault(v["id"], v)
+        steps.append({"id": "visitors", "name": "Walk-ins", "value": len(seen), "to": "/visitors"})
+    if leads is not None:
+        steps.append({"id": "leads", "name": "Leads", "value": len(lead_ids), "to": "/leads",
+                      "from_earlier": from_earlier})
     if quotes is not None:
-        steps.append({"id": "quotes", "name": "Quotations",
-                      "value": len(_dated_between(quotes, start, end, division)), "to": "/quotes"})
+        step = {"id": "quotes", "name": "Quotations", "value": len(month_quotes), "to": "/quotes"}
+        if leads is not None:
+            step["no_lead"] = no_lead
+        steps.append(step)
     if sales is not None:
         month = [s for s in _dated_between(sales, start, end, division) if not _cancelled(s)]
         steps += [{"id": "orders", "name": "Sales orders", "value": len(month), "to": "/sales"},
