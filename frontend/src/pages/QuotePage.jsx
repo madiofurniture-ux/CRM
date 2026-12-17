@@ -26,6 +26,7 @@ import ReferralShareCard from "@/components/record/ReferralShareCard";
 import FinishSelectionsCard from "@/components/finishes/FinishSelectionsCard";
 import { quoteGstLabel } from "@/lib/gst";
 import ChangeOwnerDialog from "@/components/quotes/ChangeOwnerDialog";
+import QuoteInsight, { HealthPill } from "@/components/quotes/QuoteInsight";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, fmtDateTime, inrFull } from "@/lib/format";
 import { toast } from "sonner";
@@ -158,6 +159,7 @@ export default function QuotePage() {
     if (!q) return [];
     return [
       { label: "Status", value: <StageBadge stage={q.derived_status || q.stage} wf={qw} />, testid: "quote-hl-status" },
+      data?.health && { label: "Deal health", value: <HealthPill health={data.health} />, testid: "quote-hl-health" },
       { label: "Customer", value: q.customer_id && data?.customer
         ? <Link to={`/customers/${data.customer.public_id || q.customer_id}`} className="text-[var(--color-primary)] hover:underline">{q.customer}</Link>
         : q.customer },
@@ -210,6 +212,7 @@ export default function QuotePage() {
   const path = q && (
     <>
       <StagePath wf={qw} value={q.stage} record={q} canEdit={canEdit} onChange={updateStage} />
+      <QuoteInsight health={data?.health} nextStep={data?.next_step} readiness={data?.readiness} />
       <ApprovalBar entity="quote" recordId={q.id} />
       {pending && (
         <p className="text-sm rounded border border-[var(--color-warning,#b45309)] bg-[var(--color-warning-soft,#fef3c7)] px-3 py-2" data-testid="quote-page-approval">

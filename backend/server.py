@@ -154,6 +154,7 @@ import analytics as an
 import analytics_plus as ap
 import business_pulse as pulse
 import home_overview as home_ov
+import quote_health as qhealth
 import voice_lead
 import lead_chat
 import expenses as ex
@@ -26744,6 +26745,38 @@ async def _quote_reference_link(q: dict, user: dict, roles: list) -> Optional[di
     return out
 
 
+async def _quote_insight(q: dict, customer: Optional[dict], sale: Optional[dict], user: dict) -> dict:
+    """Deal health, what a sales order needs and the next step (quote_health, docs/QUOTATIONS.md). Health only for an
+    open quotation; dates come from its own timeline, calls on its lead or customer, and follow-up tasks done on it."""
+    today = _ist_today()
+    stage = str(q.get("derived_status") or q.get("stage") or "")
+    lead = None
+    if q.get("lead_id"):
+        lead = await db.leads.find_one(tenancy.scope({"id": q["lead_id"]}, "leads", user), {"_id": 0, "location": 1})
+    items = qhealth.readiness(q, customer, today=today, lead=lead)
+    closed = bool(sale) or stage.lower() in ("won", "lost", "cancelled")
+    health = None
+    if not closed:
+        last, what = ops.record_activity(q)
+        keys = [{"lead_id": q["lead_id"]}] if q.get("lead_id") else []
+        if q.get("customer_id"):
+            keys.append({"customer_id": q["customer_id"]})
+        if keys:
+            async for c in db.calls.find(tenancy.scope({"$or": keys}, "calls", user),
+                                         {"_id": 0, "date": 1, "created_at": 1}).sort("created_at", -1).limit(20):
+                d = ops._day(c.get("date")) or ops._day(c.get("created_at"))
+                if d and (last is None or d > last):
+                    last, what = d, "Call"
+        t = await db.tasks.find_one(tenancy.scope({"ref_type": "quote", "ref": q["id"], "completed_at": {"$nin": [None, ""]}},
+                                                  "tasks", user), {"_id": 0, "completed_at": 1}, sort=[("completed_at", -1)])
+        d = ops._day((t or {}).get("completed_at"))
+        if d and (last is None or d > last):
+            last, what = d, "Follow-up task done"
+        health = qhealth.health(q, today=today, last_touch=last, last_what=what)
+    step = qhealth.next_step(stage, health or {"days_quiet": 0}, items, converted=bool(sale))
+    return {"health": health, "readiness": None if closed else items, "next_step": step}
+
+
 @api.get("/quotes/{quote_id}/context")
 async def quote_context(quote_id: str, user: dict = Depends(get_current_user)):
     """The quotation record page (docs/QUOTATIONS.md "Record page"): the quote as the workspace reads it (same
@@ -26811,7 +26844,8 @@ async def quote_context(quote_id: str, user: dict = Depends(get_current_user)):
         primary = {"is_primary": effective == quote_id, "open_on_lead": len(open_rows),
                    "open_in_division": sum(1 for r in open_rows if lc.deal_key(r) == lc.deal_key(q)),
                    "division": q.get("division") or "", "primary_id": effective}
-    return {**view, "sale": sale or None, "primary": primary,
+    insight = await _quote_insight(q, customer, sale, user)
+    return {**view, "sale": sale or None, "primary": primary, **insight,
             "customer": customer, "records": records, "deal": deal,
             "reference_link": reference_link, "trace": trace,
             "totals_by_kind": {k: len(v) for k, v in records.items()},
