@@ -30,17 +30,25 @@ when the list fits in one catalogue (200); a longer list starts empty. The form:
 In stock, amber Arriving by …), the cover's count line ("20 in stock · 4 arriving") and its own "How to order"
 steps. Two products a page.
 
-- **About page**: after the cover, "About <company>" with a few paragraphs and a "Visit" box (address, phone). The screen
-  fills the box with the company's own introduction for the division (`catalogue_pdf.default_intro`, returned as `intro`
-  by `GET /stock-catalogue/items`); staff edit it, and an empty box leaves the page out. Saved on the catalogue
-  (`intro`) and kept when it is made again.
+- **First page: the company and the stock, then the pictures** (Jags, 2026-12-17: "It should start with
+  introduction to Madio and the stock and then pictures of the products"). The first page carries the logo, title and
+  count line, then "About <company>" (a few paragraphs) and an "In this catalogue" box (`stock_catalogue.summary`:
+  products ready now at our store, products on the way and the first arrival date, the kinds of products, prices before
+  GST; counts of products, never pieces, a vendor, a PO or a cost); no product picture is on it, and the products start
+  on page 2. The screen fills the About box with the company's own introduction for the division
+  (`catalogue_pdf.default_intro`, returned as `intro` by `GET /stock-catalogue/items`); staff edit it, and an empty box
+  leaves the About part out (the "In this catalogue" box stays). Saved on the catalogue (`intro`) and kept when it is
+  made again. `render(intro=, summary=)`: with either, the first page has no pictures; with neither (the one-combo
+  offer sheet) the cover still shows the first pictures. Virtual Catalogue and clearance catalogues pass an intro, so
+  they open the same way. Salesforce (CPQ quote templates) and Dynamics 365 (Word templates) both build a printed
+  catalogue as a cover / introduction section before the product section.
 - **Watermark**: the division logo, faint (`WATERMARK_OPACITY`), over the middle of every product picture, cover tile
   and thumbnail (`render(watermark=True)`; the company's name when it has no logo).
 
 ## PowerPoint
 
 Every catalogue made here (and every Virtual Catalogue one) is also made as a PowerPoint deck at the same time
-(`backend/catalogue_pptx.py`, 16:9): the same cover, About slide, one product a slide (pictures watermarked, the
+(`backend/catalogue_pptx.py`, 16:9): the same first slide (About and In this catalogue, no pictures), one product a slide (pictures watermarked, the
 In stock / Arriving label, code, name, size, material, price before GST) and How to order. It is stored beside the PDF
 (`pptx_url`, `pptx_size`) and downloaded with `GET /catalogues/{id}/pptx` (Download PowerPoint on the "ready" dialog and
 the Catalogues card menu; the PDF downloads beside it). A catalogue made before this has no deck until it is made

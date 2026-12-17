@@ -276,7 +276,8 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   `pages/StockCatalogue.jsx`): stock free to sell (on hand − reserved) plus what is still to arrive on Issued POs
   (`backend/stock_catalogue.py`, `GET /stock-catalogue/items`, `POST /stock-catalogue`), printed by `catalogue_pdf.render`
   with In stock / Arriving by … labels; saved as a catalogue `origin: "stock"`, "Make again" follows today's stock.
-  About page (`intro`) and logo watermark on every picture; each made catalogue (stock or Virtual Catalogue) also gets a
+  First page = About (`intro`) + "In this catalogue" (`stock_catalogue.summary`), no product pictures (they start on page 2;
+  `render(intro=, summary=)`); logo watermark on every picture; each made catalogue (stock or Virtual Catalogue) also gets a
   PowerPoint copy (`catalogue_pptx.py`, `pptx_url`, `GET /catalogues/{id}/pptx`).
 - Stock clearance combos (`docs/CLEARANCE_COMBOS.md`, Catalogues → Clearance combos, `/catalogues/clearance`,
   `pages/ClearanceCombos.jsx`): sets made from free Furniture stock (dining table + N chairs, bed + mattress, sofa + coffee

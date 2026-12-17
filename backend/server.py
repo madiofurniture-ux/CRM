@@ -31988,7 +31988,8 @@ async def _make_stock_catalogue(opts: dict, previous: dict, user: dict) -> dict:
              "description": "", "price": r["price"], "unit": r["unit"], "images": pictures.get(r["key"]) or [],
              "badge": stkcat.badge(r, today, show_quantities)} for r in rows],
         preset=preset, tenant_id=tid, office=office, show_prices=show_prices, valid_from=meta["valid_from"],
-        note=note, layout="products", steps=stkcat.ORDER_STEPS, count_line=count_line, intro=intro)
+        note=note, layout="products", steps=stkcat.ORDER_STEPS, count_line=count_line, intro=intro,
+        summary=stkcat.summary(rows, today, show_prices))
     pdf = await asyncio.to_thread(lambda: catalogue_pdf.render(**content))
     file_name = f"{mockups.slug(meta['title'])}.pdf"
     try:

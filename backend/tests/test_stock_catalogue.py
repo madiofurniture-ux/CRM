@@ -209,7 +209,8 @@ def test_the_catalogue_opens_with_an_about_page_that_staff_can_edit_or_leave_out
     cat = run(server.make_stock_catalogue({"keys": ["item:i1"]}, user=ADMIN))
     resp = run(server.catalogue_file(cat["id"], user=ADMIN))
     text = _pdf_text(resp.body if hasattr(resp, "body") else Path(resp.path).read_bytes())
-    assert "About " in text and "ready in our store today" in text
+    assert "About " in text and "ready in our store today" in text and "In this catalogue" in text
+    assert text.index("About ") < text.index("Teak Sofa")                # the introduction comes before the products
     assert cat["intro"] == listed["intro"]
     # Staff's own words are printed, and kept when it is made again.
     own = run(server.make_stock_catalogue({"keys": ["item:i1"], "intro": "Family run since we opened.\n\n\n\nCome by."},
@@ -220,10 +221,48 @@ def test_the_catalogue_opens_with_an_about_page_that_staff_can_edit_or_leave_out
     resp = run(server.catalogue_file(again["id"], user=ADMIN))
     text = _pdf_text(resp.body if hasattr(resp, "body") else Path(resp.path).read_bytes())
     assert "Family run since we opened." in text and "ready in our store today" not in text
-    # An empty introduction leaves the page out.
+    # An empty introduction leaves it out; the first page still tells what is in stock.
     none = run(server.make_stock_catalogue({"keys": ["item:i1"], "intro": ""}, user=ADMIN))
     resp = run(server.catalogue_file(none["id"], user=ADMIN))
-    assert "About " not in _pdf_text(resp.body if hasattr(resp, "body") else Path(resp.path).read_bytes())
+    text = _pdf_text(resp.body if hasattr(resp, "body") else Path(resp.path).read_bytes())
+    assert "About " not in text and "In this catalogue" in text
+
+
+def test_the_first_page_introduces_the_company_and_the_stock_before_any_product_picture():
+    import catalogue_pdf
+    import quotation_templates
+    import stock_catalogue as sc
+    from datetime import date
+    from pypdf import PdfReader
+
+    preset = quotation_templates.division_preset("madio", "Furniture", {})
+    pictured = [{"code": "MF-1", "name": "Sofa", "images": [_jpeg()], "price": 100}]
+    bare = [{"code": "MF-1", "name": "Sofa", "images": [], "price": 100}]
+    lines = ["2 products ready now at our store", "Includes Sofas"]
+
+    def first_page(items, **kw):
+        pdf = catalogue_pdf.render(title="T", items=items, preset=preset, tenant_id="madio", **kw)
+        pages = PdfReader(io.BytesIO(pdf)).pages
+        return pages[0], pages
+
+    logo_only = len(first_page(bare)[0].images)
+    page1, pages = first_page(pictured, intro="We are MADIO.\n\nCome and see.", summary=lines)
+    text = page1.extract_text()
+    assert "About " in text and "We are MADIO." in text and "In this catalogue" in text and "Includes Sofas" in text
+    assert len(page1.images) == logo_only                             # no product picture on the first page
+    assert "Sofa" in pages[1].extract_text() and len(pages[1].images) > logo_only
+    assert len(pages) == 3                                            # first page, the product, how to order
+    # With nothing to say, the cover still shows the first pictures (a one-combo offer sheet).
+    assert len(first_page(pictured)[0].images) > logo_only
+    # The summary: products ready, products on the way and the earliest date, the kinds, the price basis.
+    rows = [{"kind": "stock", "category": "Sofas"}, {"kind": "stock", "category": "Sofas"},
+            {"kind": "incoming", "category": "Beds", "expected_date": "2099-12-12"},
+            {"kind": "incoming", "category": "", "expected_date": "2099-12-20"}]
+    got = sc.summary(rows, date(2099, 1, 1))
+    assert got == ["2 products ready now at our store", "2 products on the way to us, the first by 12 Dec: book them now",
+                   "Includes Sofas, Beds", "Prices shown are before GST"]
+    assert sc.summary(rows[:1], date(2099, 1, 1), show_prices=False) == ["1 product ready now at our store",
+                                                                           "Includes Sofas"]
 
 
 def test_every_product_picture_carries_the_logo_as_a_watermark():
@@ -261,7 +300,7 @@ def test_each_catalogue_comes_with_the_same_pages_as_a_powerpoint():
     resp = run(server.catalogue_pptx_file(cat["id"], user=ADMIN))
     data = resp.body if hasattr(resp, "body") else Path(resp.path).read_bytes()
     text = _deck_text(data)
-    assert "Ready & arriving" in text and "About " in text and "In stock" in text and "Arriving by 12 Dec 2099" in text
+    assert "Ready & arriving" in text and "About " in text and "In this catalogue" in text and "In stock" in text and "Arriving by 12 Dec 2099" in text
     assert "MF-0001" in text and "Teak Sofa" in text and "RECLINER 2516" in text and "before GST" in text
     for secret in ("Secret Supplier", "VEN-77", "AF/26-27"):
         assert secret not in text
