@@ -18,7 +18,7 @@ const LABELS = {
   inventory: { inventory: "Stock", "inv-analytics": "Analytics" },
   "purchase-orders": { "purchase-orders": "Purchase orders", "manufacturer-orders": "Vendor orders" },
   "stock-transfers": { "stock-transfers": "Transfers", "stock-counts": "Counts", "stock-ledger": "Ledger" },
-  "invoice-gen": { "invoice-gen": "Tax invoices", "finance-payments": "Payments" },
+  "invoice-gen": { "invoice-gen": "Tax invoices", "finance-payments": "Payments", "eway-bills": "E-way bills" },
   cashbook: { cashbook: "Wallets & cashbooks", expenses: "Money requests", tally: "Tally", petty: "Petty cash (old)" },
   pnl: { pnl: "Company P&L", "project-pnl": "Project P&L" },
   "sales-charts": { "sales-charts": "Dashboards", "sales-dashboard": "Sales dashboard" },
