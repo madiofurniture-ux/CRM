@@ -239,3 +239,37 @@ test("when every item is sold out, the empty list offers to show them", async ()
   await act(async () => { $("[data-testid=inv-empty-show-sold]").click(); });
   expect(document.body.textContent).toContain("ZZ Sofa");
 });
+
+test("two stock sites: a Site filter, each item's split, and a site's own count", async () => {
+  const SITES = { sites: [{ id: "k", name: "Kondapur", default: true }, { id: "b", name: "Bollaram" }] };
+  const rows = [row({ qty: 10, site_stock: [{ site_id: "b", qty: 4 }] }),
+                row({ id: "i2", sku: "MF-0002", name: "ZZ Chair", qty: 2 })];
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/inventory" ? rows : url === "/stock-sites" ? SITES : [] }));
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => { root.render(<Inventory />); });
+  await act(async () => { $('[title="List"]').click(); });
+
+  expect($$("thead th").map((th) => th.textContent)).toContain("By site");
+  expect($(`[data-testid=sites-${rows[0].id}]`).textContent).toBe("Kondapur 6 · Bollaram 4");
+
+  const pick = $("[data-testid=inv-site-filter]");
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(pick, "b");
+    pick.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(document.body.textContent).not.toContain("ZZ Chair");     // nothing at Bollaram
+  expect(document.body.textContent).toContain("4 of 10");
+});
+
+test("one site: no Site filter; a long list draws a page at a time", async () => {
+  const many = Array.from({ length: 130 }, (_, n) => row({ id: `p${n}`, sku: `MF-${1000 + n}`, name: `ZZ Item ${n}` }));
+  await mount(many);
+  expect($("[data-testid=inv-site-filter]")).toBe(null);
+  expect($$("[data-testid^=open-]").length).toBe(120);
+  expect($("[data-testid=inv-show-more]").textContent).toBe("Show 10 more");
+  await act(async () => { $("[data-testid=inv-show-more]").click(); });
+  expect($$("[data-testid^=open-]").length).toBe(130);
+  expect($("[data-testid=inv-more]")).toBe(null);
+});

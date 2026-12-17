@@ -178,9 +178,42 @@ def keen_quotes(quotes: list, shares: list, *, today: date, at_least: int = OPEN
     return out
 
 
-def attention(*, cold: Optional[list], risks: Optional[list], keen: Optional[list]) -> list:
+def eway_alerts(bills: list, *, division: str = "") -> list:
+    """Generated e-way bills whose goods are still on the road and whose validity runs out within the portal's
+    extension window or has run out: the nearest first. Delivered goods and cancelled bills never show."""
+    out = []
+    for b in bills or []:
+        e = b.get("expiry") or {}
+        if b.get("status") != "Generated" or e.get("state") not in ("Expiring soon", "Expired"):
+            continue
+        if division and not _in_division(b, division):
+            continue
+        out.append({"ewb_no": b.get("ewb_no") or "", "doc_no": b.get("doc_no") or "", "customer": b.get("customer") or "",
+                    "hours_left": e.get("hours_left"), "can_extend": bool(e.get("can_extend")), "state": e["state"]})
+    return sorted(out, key=lambda r: r["hours_left"] if r["hours_left"] is not None else 0)
+
+
+def _hours(h) -> str:
+    h = abs(round(h or 0))
+    return f"{h} hour{'s' if h != 1 else ''}"
+
+
+def attention(*, cold: Optional[list], risks: Optional[list], keen: Optional[list],
+              eway: Optional[list] = None) -> list:
     """The cards, in a fixed order; a rule with nothing to show, or that the caller may not see (None), is left out."""
     cards = []
+    if eway:
+        first = eway[0]
+        late = (first["hours_left"] or 0) < 0
+        cards.append({"id": "eway", "tone": "negative" if late else "attention", "tag": "E-way bill",
+                      "title": (f"E-way bill {first['ewb_no']} ran out {_hours(first['hours_left'])} ago and the goods "
+                                f"are not delivered" if late else
+                                f"E-way bill {first['ewb_no']} runs out in {_hours(first['hours_left'])}, goods not "
+                                f"delivered yet"),
+                      "count": len(eway), "action": "Extend on the portal" if first["can_extend"] else "Open e-way bills",
+                      "to": f"/eway-bills?q={first['ewb_no']}",
+                      "items": [{"label": r["ewb_no"], "sub": " · ".join(x for x in (r["doc_no"], r["customer"]) if x),
+                                 "to": f"/eway-bills?q={r['ewb_no']}"} for r in eway[:3]]})
     if cold:
         cards.append({"id": "cold", "tone": "negative", "tag": "Going cold",
                       "title": f"{len(cold)} quotation{'s' if len(cold) != 1 else ''} over ₹10 lakh with no call in "

@@ -16,9 +16,13 @@ const RESULT_ROUTE = {
   service_ticket: (r) => `/service?ticket=${r.id}`, architect: (r) => `/architects/${r.id}`,
   contact: (r) => `/contacts/${r.id}`, visitor: (r) => `/visitors?q=${encodeURIComponent(r.title || "")}`,
   virtual_item: (r) => `/virtual-catalogue?q=${encodeURIComponent((r.subtitle || "").split(" ")[0] || r.title)}`,
-  inventory: () => "/inventory", employee: () => "/admin/roles",
+  inventory: (r) => (r.id ? `/inventory/${r.id}` : "/inventory"), employee: () => "/admin/roles",
+  sale: (r) => `/sales/${r.id}`, invoice: (r) => `/invoices?q=${encodeURIComponent(r.title || "")}`,
+  purchase_order: (r) => `/purchase-orders?q=${encodeURIComponent(r.title || "")}`,
+  eway_bill: (r) => `/eway-bills?q=${encodeURIComponent(r.query || r.title || "")}`,
 };
-const TYPE_LABEL = { service_ticket: "service", virtual_item: "catalogue", visitor: "walk-in" };
+const TYPE_LABEL = { service_ticket: "service", virtual_item: "catalogue", visitor: "walk-in", sale: "sales order",
+                     purchase_order: "purchase order", eway_bill: "e-way bill" };
 
 export default function Topbar({ title, subtitle, onAdd, addLabel = "New", actions }) {
   const { isOtherHidden, requestUnlock, relock } = usePrivacyMode();

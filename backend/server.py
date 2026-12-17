@@ -150,6 +150,7 @@ import secrets
 import contextvars
 import approvals as approvalslib
 import flows as flowlib
+import flow_packs
 import analytics as an
 import analytics_plus as ap
 import business_pulse as pulse
@@ -2800,6 +2801,49 @@ async def flows_meta(user: dict = Depends(require_admin)):
 async def flows_list(user: dict = Depends(require_admin)):
     rows = await db.flows.find(tenancy.scope({}, "flows", user), {"_id": 0}).sort("created_at", -1).to_list(flowlib.MAX_FLOWS)
     return [_flow_view(r) for r in rows]
+
+
+@api.get("/flows/packs")
+async def flow_packs_list(user: dict = Depends(require_admin)):
+    """Ready packs per division (flow_packs.py, docs/FLOWS.md "Division packs"), with which flows are already added."""
+    have = {r.get("pack_key") async for r in db.flows.find(tenancy.scope({"pack_key": {"$exists": True}}, "flows", user),
+                                                            {"_id": 0, "pack_key": 1})}
+    out = flow_packs.catalogue()
+    for p in out:
+        for f in p["flows"]:
+            f["added"] = f["key"] in have
+    return out
+
+
+@api.post("/flows/packs/{pack_id}/install")
+async def flow_pack_install(pack_id: str, user: dict = Depends(require_admin)):
+    """Adds a division pack's flows, each switched off, so nothing runs until an admin turns it on. A flow already
+    added from the pack is not added twice; one whose stage the company no longer has is left out and named."""
+    if pack_id not in flow_packs.PACKS:
+        raise HTTPException(status_code=404, detail="No such pack")
+    entities = {f["entity"] for f in flow_packs.PACKS[pack_id]["flows"]}
+    stages = {e: (await workflow_for(e, user))[0] for e in entities}
+    wanted, skipped = flow_packs.flows_for(pack_id, stages)
+    have = {r.get("pack_key") async for r in db.flows.find(tenancy.scope({"pack": pack_id}, "flows", user),
+                                                            {"_id": 0, "pack_key": 1})}
+    wanted = [f for f in wanted if f["pack_key"] not in have]
+    room = flowlib.MAX_FLOWS - await db.flows.count_documents(tenancy.scope({}, "flows", user))
+    if len(wanted) > room:
+        raise HTTPException(status_code=400, detail=f"At most {flowlib.MAX_FLOWS} flows per company: this pack adds "
+                                                    f"{len(wanted)} and there is room for {max(room, 0)}")
+    added = []
+    for f in wanted:
+        doc = await _validated_flow({**f, "id": ""}, user)
+        doc.update(active=False, pack=pack_id, pack_key=f["pack_key"], created_at=now_iso(), updated_at=now_iso(),
+                   created_by=user.get("name", ""), run_count=0, last_run_at="")
+        tenancy.stamp(doc, "flows", user)
+        await db.flows.insert_one(dict(doc))
+        doc.pop("_id", None)
+        added.append(_flow_view(doc))
+    if added:
+        await record_activity("flow", pack_id, "create", user,
+                              note=f"Added {len(added)} flow(s) from the {flow_packs.DIVISION_NAMES[flow_packs.PACKS[pack_id]['division']]} pack, switched off")
+    return {"added": added, "already": len(have), "skipped": skipped}
 
 
 @api.post("/flows")
@@ -20052,7 +20096,12 @@ async def home_overview(division: str = "", user: dict = Depends(get_current_use
                             {"id": 1, "quote_no": 1, "customer": 1, "stage": 1, "status": 1, "grand_total": 1,
                              "value": 1, "division": 1, "divisions": 1}) if ids else []
         keen = home_ov.keen_quotes(mine or [], shares, today=today, division=division)
-    out["attention"] = home_ov.attention(cold=cold, risks=risks, keen=keen)
+    eway = None
+    try:                                   # only bills this person may open (invoice / challan scope), docs/EWAY_BILLS.md
+        eway = home_ov.eway_alerts(await list_eway_bills(kind="all", user=user), division=division)
+    except HTTPException:
+        eway = None
+    out["attention"] = home_ov.attention(cold=cold, risks=risks, keen=keen, eway=eway)
     return out
 
 
@@ -29495,7 +29544,8 @@ async def dc_import(name: str, request: Request, user: dict = Depends(require_ad
 async def global_search(q: str = "", user: dict = Depends(get_current_user)):
     """One search box across the entities people actually look someone/something
     up by: customer (name/phone/alt_phone), lead (name/phone/reference),
-    quotation, project, inventory (SKU/vendor code), Virtual Catalogue
+    quotation, project, inventory (SKU/vendor code), sales order, tax invoice,
+    purchase order, e-way bill (EWB no. / invoice or challan no.), Virtual Catalogue
     products (MV- code / name), and team members. Each kind is searched only if
     the caller's Role may open that module (leads and quotations also within
     their own / team / all scope), so the box never shows what a screen would
@@ -29563,6 +29613,45 @@ async def global_search(q: str = "", user: dict = Depends(get_current_user)):
     if may("inventory"):
         await add(db.inventory.find(tenancy.scope({"$or": [{"sku": rx}, {"vendor_code": rx}, {"name": rx}]}, "inventory", user), NO_PICTURES),
                   "inventory", "name", lambda r: f"SKU {r.get('sku', '')} · Vendor {r.get('vendor_code') or '—'}")
+    # Orders, bills and transport papers by their number (Salesforce / Dynamics global search covers these too).
+    # Never an amount: an order or bill total can carry the cash part, and a PO total is the landing cost.
+    if may("sales"):
+        sale_q = tenancy.scope({"$or": [{"sale_no": rx}, {"customer": rx}, {"phone": prx}]}, "sales", user)
+        await add(db.sales.find(await _in_scope(sale_q, user, roles, "sales", "by_user"), {"_id": 0}).sort("created_at", -1),
+                  "sale", "sale_no", lambda r: " · ".join(x for x in (r.get("customer", ""), r.get("division", ""),
+                                                                      r.get("delivery_status", "")) if x), limit=6)
+    if may("invoice-gen"):
+        inv_q = tenancy.scope({"$or": [{"invoice_no": rx}, {"customer": rx}]}, "invoices", user)
+        await add(db.invoices.find(await _in_scope(inv_q, user, roles, "invoice-gen", "by_user"), {"_id": 0}).sort("created_at", -1),
+                  "invoice", "invoice_no", lambda r: " · ".join(x for x in (r.get("customer", ""), r.get("status", "")) if x),
+                  limit=6)
+    if may("inventory"):
+        # The supplier's name only to people with "See supplier names"; everyone else finds a PO by its number or vendor code.
+        names = _can_see_vendor_names(user)
+        po_or = [{"po_no": rx}, {"vendor_code": rx}] + ([{"vendor_name": rx}] if names else [])
+        po_q = tenancy.scope({"$or": po_or}, "purchase_orders", user)
+        await add(db.purchase_orders.find(await _in_scope(po_q, user, roles, "inventory", "by_user"), {"_id": 0}).sort("created_at", -1),
+                  "purchase_order", "po_no",
+                  lambda r: " · ".join(x for x in ((r.get("vendor_name") if names else "") or r.get("vendor_code", ""),
+                                                   r.get("status", "")) if x), limit=6)
+    for kind, (field, grant) in _EWAY_KINDS.items():
+        if not may(grant):
+            continue
+        # A bill is found only when its invoice / challan is one this person may open.
+        hits = await db.eway_bills.find(tenancy.scope({"$or": [{"ewb_no": rx}, {"doc_no": rx}], field: {"$exists": True},
+                                                       **({} if kind == "challan" else {"challan_id": {"$exists": False}})},
+                                                      "eway_bills", user),
+                                        {"_id": 0, field: 1, "ewb_no": 1, "doc_no": 1, "status": 1}).limit(20).to_list(20)
+        if not hits:
+            continue
+        coll, name = (db.invoices, "invoices") if kind == "invoice" else (db.delivery_challans, "delivery_challans")
+        src_q = tenancy.scope({"id": {"$in": [h[field] for h in hits if h.get(field)]}}, name, user)
+        open_ids = {d["id"] for d in await coll.find(await _in_scope(src_q, user, roles, grant, "by_user"),
+                                                      {"_id": 0, "id": 1}).to_list(20)}
+        for h in [h for h in hits if h.get(field) in open_ids][:5]:
+            results.append({"type": "eway_bill", "id": h.get(field), "title": h.get("ewb_no") or h.get("doc_no") or "",
+                            "subtitle": " · ".join(x for x in (h.get("doc_no", ""), h.get("status", "")) if x),
+                            "query": h.get("ewb_no") or h.get("doc_no") or ""})
     if may("quotes", "visitors", "leads"):          # the showroom catalogue's own audience
         await add(db.virtual_items.find(tenancy.scope({"$or": [{"sku": rx}, {"name": rx}], "status": {"$ne": "Archived"}},
                                                       "virtual_items", user), {"_id": 0, "images": 0, "thumb": 0}),
@@ -41398,7 +41487,11 @@ async def purchase_order_vendor_payments(po_id: str, user: dict = Depends(get_cu
     if hide_cash:
         po = official_po(po)       # the cash part is for the admin and promoters (owner, Dec 16 2026)
     value = lc.po_payable(po)
-    return {"po_id": po_id, "po_no": po.get("po_no", ""), "value": value, **paid, "balance": round(value - paid["paid"], 2)}
+    if not _can_see_vendor_names(user):     # the supplier's name is for "See supplier names" only
+        paid["payments"] = [{k: v for k, v in r.items() if k != "vendor_name"} for r in paid["payments"]]
+    paid["payments"] = [{k: v for k, v in r.items() if k != "tenant_id"} for r in paid["payments"]]
+    return {"po_id": po_id, "po_no": po.get("po_no", ""), "status": po.get("status", ""), "value": value, **paid,
+            "balance": round(value - paid["paid"], 2)}
 
 
 @api.post("/purchase-orders/{po_id}/vendor-payments")
@@ -41418,6 +41511,10 @@ async def purchase_order_vendor_payment_create(po_id: str, payload: VendorPoPaym
     if amount <= 0:
         raise HTTPException(status_code=400, detail="Payment amount must be greater than zero")
     mode = payload.mode if payload.mode in VENDOR_PAYMENT_MODES else "Other"
+    hide_cash = not perm.has_special(user, "view_cash")
+    if hide_cash and pulse.is_cash({"mode": mode}):
+        # Cash going out is for the admin and promoters to record (owner, Dec 16 2026).
+        raise HTTPException(status_code=403, detail="Record this payment by bank, UPI or cheque")
     async with _tenant_turn(_MO_PAY_LOCKS, user):
         if payload.request_id:
             again = await db.vendor_payments.find_one(tenancy.scope({"request_id": payload.request_id}, "vendor_payments",
@@ -41426,6 +41523,10 @@ async def purchase_order_vendor_payment_create(po_id: str, payload: VendorPoPaym
                 return again
         paid = await _po_paid(po_id, user)
         balance = round(lc.po_payable(po) - paid["paid"], 2)
+        if hide_cash:
+            # Without view_cash the cap is the vendor's bill alone, so the message can't give away the cash part.
+            seen = await _po_paid(po_id, user, hide_cash=True)
+            balance = min(balance, round(lc.po_payable(official_po(po)) - seen["paid"], 2))
         if amount > balance + 0.005:
             raise HTTPException(status_code=400, detail=f"Only ₹{max(balance, 0):,.2f} is still payable on {po.get('po_no', 'this PO')}")
         kind = str(payload.kind or "").lower()
@@ -41464,6 +41565,8 @@ async def purchase_order_vendor_payment_create(po_id: str, payload: VendorPoPaym
                           note=f"Vendor payment ({kind}) ₹{amount:,.2f}")
     await _auto_queue_tally("vendor_payment", vp, user)
     vp.pop("tenant_id", None)
+    if not _can_see_vendor_names(user):
+        vp = {k: v for k, v in vp.items() if k != "vendor_name"}
     return vp
 
 
@@ -41474,6 +41577,8 @@ async def vendor_payment_cancel(payment_id: str, user: dict = Depends(get_curren
     await _require_permission("cashbook", "approve", user)
     owned = tenancy.scope({"id": payment_id, "status": "Recorded"}, "vendor_payments", user)
     vp = await db.vendor_payments.find_one(owned, {"_id": 0})
+    if vp and not perm.has_special(user, "view_cash") and pulse.is_cash({"mode": vp.get("mode")}):
+        vp = None                       # a cash payment is not shown to them, so it is not theirs to cancel
     if not vp:
         raise HTTPException(status_code=404, detail="No recorded vendor payment with that id")
     res = await db.vendor_payments.update_one(owned, {"$set": {"status": "Cancelled", "cancelled_by": user.get("name", ""),
