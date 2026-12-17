@@ -6,13 +6,14 @@ import { downloadFile, downloadPdf } from "@/lib/pdf";
 import api, { formatApiError } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { inrFull, fmtDate, todayIST } from "@/lib/format";
-import { X, Plus, Trash2, FileText, ScanText, Loader2, PackageCheck, Receipt, Upload, ShieldCheck, FileSpreadsheet } from "lucide-react";
+import { X, Plus, Trash2, FileText, ScanText, Loader2, PackageCheck, Receipt, Upload, ShieldCheck, FileSpreadsheet, Wallet } from "lucide-react";
 import { Link } from "react-router-dom";
 import SortTh from "@/components/SortTh";
 import useTableSort from "@/hooks/useTableSort";
 import ReceiveGoodsDialog from "@/components/purchasing/ReceiveGoodsDialog";
 import PoInvoiceDialog from "@/components/purchasing/PoInvoiceDialog";
 import PoImportDialog from "@/components/purchasing/PoImportDialog";
+import VendorPaymentsDialog from "@/components/purchasing/VendorPaymentsDialog";
 import ApprovalBar from "@/components/ApprovalBar";
 import { toast } from "sonner";
 import ColumnFilters from "@/components/ColumnFilters";
@@ -79,6 +80,7 @@ export default function PurchaseOrders() {
   const [projects, setProjects] = useState([]);
   const [sales, setSales] = useState([]);
   const [payInfo, setPayInfo] = useState(null);
+  const [payPo, setPayPo] = useState(null);    // Vendor payments dialog (docs/PAYABLES.md)
   const [fStatus, setFStatus] = useState("All");
   const [search, setSearch] = useState("");
   const [show, setShow] = useState(false);
@@ -707,6 +709,11 @@ export default function PurchaseOrders() {
                   <PackageCheck size={15} /> Receive goods
                 </button>
               )}
+              {editingPo && canDo("cashbook", "view") && (
+                <button type="button" className="btn-ghost" onClick={() => setPayPo(editingPo)} data-testid="po-vendor-payments">
+                  <Wallet size={15} /> Payments
+                </button>
+              )}
               <button className="btn-ghost" onClick={() => setShow(false)}>Cancel</button>
               <button className="btn-primary disabled:opacity-60" onClick={save} disabled={saving} data-testid="po-save">
                 {saving ? "Saving…" : editingId ? "Save Changes" : "Create PO"}
@@ -718,6 +725,10 @@ export default function PurchaseOrders() {
       {invoicePo && (
         <PoInvoiceDialog po={invoicePo} onClose={() => { setInvoicePo(null); load(); }}
           onDone={() => { setInvoicePo(null); setShow(false); setEditingId(null); load(); }} />
+      )}
+      {payPo && (
+        <VendorPaymentsDialog po={payPo} onClose={() => setPayPo(null)}
+          onDone={() => api.get(`/purchase-orders/${payPo.id}/payments`, { skipCache: true }).then(({ data }) => setPayInfo(data)).catch(() => {})} />
       )}
       {receiveId && (
         <ReceiveGoodsDialog poId={receiveId} onClose={() => setReceiveId(null)}
