@@ -9275,6 +9275,11 @@ PO_CASH_FIELDS = ("billing_pct", "cash_part", "landing_total", "payable_total",
                   "extra_costs", "cost_split", "extra_total", "stock_cost_total")
 
 
+def official_po(po: dict) -> dict:
+    """The PO as the vendor's bill alone: no cash part, nothing computed from it."""
+    return {k: v for k, v in po.items() if k not in PO_CASH_FIELDS}
+
+
 def redact_purchase_order(po: dict, user: dict) -> dict:
     """The cash part of a purchase (and the real cost it makes) is for people who may see landing prices."""
     if _can_see_cost_prices(user):
@@ -10218,9 +10223,13 @@ async def purchase_order_payments(po_id: str, user: dict = Depends(get_current_u
         tenancy.scope({"purchase_order_id": po_id, "type": "CASH_OUT"}, "cashbook_entries", user),
         {"_id": 0, "id": 1, "cashbook_id": 1, "amount": 1, "status": 1, "payment_mode": 1, "payout_utr": 1,
          "created_at": 1, "manufacturer_order_id": 1}).sort("created_at", 1).to_list(500)
+    if not perm.has_special(user, "view_cash"):
+        # The cash part, and cash paid against it, are for the admin and promoters (owner, Dec 16 2026).
+        po = official_po(po)
+        rows = [r for r in rows if not pulse.is_cash({"mode": r.get("payment_mode")})]
     paid = round(sum(lc.money(r.get("amount")) for r in rows if r.get("status") == "Approved"), 2)
     pending = round(sum(lc.money(r.get("amount")) for r in rows if r.get("status") == "Pending"), 2)
-    value = lc.po_payable(po)                # the vendor's bill with GST, plus the cash part
+    value = lc.po_payable(po)                # the vendor's bill with GST, plus the cash part (when shown)
     return {"po_id": po_id, "po_no": po.get("po_no", ""), "value": value, "paid": paid, "pending": pending,
             "balance": round(value - paid, 2), "manufacturer_order_id": po.get("manufacturer_order_id", ""),
             "payments": rows}
@@ -15417,12 +15426,17 @@ _LINEAGE_COLLECTIONS = ("visitors", "leads", "quotes", "sales", "projects", "pur
                         "money_requests", "payments", "commission_payouts")
 
 
-async def _lineage_data(user: dict) -> dict:
+async def _lineage_data(user: dict, official_only: bool = False) -> dict:
+    """Everything the P&L views read. official_only (any masked view): purchase orders carry only the vendor's bill,
+    with no cash part and no landing / payable figures, so a masked vendor cost or margin can't be worked back to the
+    cash paid (owner, Dec 16 2026: only the admin and promoters see cash components)."""
     data = {}
     for coll in _LINEAGE_COLLECTIONS:
         proj = {"_id": 0, "receipt_url": 0} if coll in ("cashbook_entries", "petty_cash", "money_requests") \
             else {"_id": 0, "image_url": 0} if coll == "manufacturer_orders" else {"_id": 0}
         data[coll] = await db[coll].find(tenancy.scope({}, coll, user), proj).to_list(50000)
+    if official_only:
+        data["purchase_orders"] = [official_po(p) for p in data["purchase_orders"]]
     data["book_project"] = {b["id"]: b.get("project_id") or "" for b in data["cashbooks"]}
     data["material_use"] = await _project_use_moves(user)        # stock material used on projects
     # Money a Tally voucher brings into a wallet is counted once (finance_lineage.tally_overlap).
@@ -15517,7 +15531,7 @@ async def deal_pnl(project_id: str = "", sale_id: str = "", quote_id: str = "", 
                    mask_other: bool = True, user: dict = Depends(get_current_user)):
     mask_other = cash_masked(mask_other, user)   # view_cash, else always masked (owner, Dec 16 2026)
     await _require_permission("cashbook", "view", user)
-    data = await _lineage_data(user)
+    data = await _lineage_data(user, official_only=mask_other)
     ctx = _narrow_deal(data, project_id=project_id, sale_id=sale_id, quote_id=quote_id, lead_id=lead_id)
     if not ctx:
         raise HTTPException(status_code=404, detail="Deal not found")
@@ -15535,7 +15549,7 @@ async def deal_list(mask_other: bool = True, user: dict = Depends(get_current_us
     margin, for the P&L deal picker and ranking."""
     mask_other = cash_masked(mask_other, user)   # view_cash, else always masked (owner, Dec 16 2026)
     await _require_permission("cashbook", "view", user)
-    data = await _lineage_data(user)
+    data = await _lineage_data(user, official_only=mask_other)
     rows, seen_projects = [], set()
     anchors = [("sale", s) for s in data["sales"]] + [("project", p) for p in data["projects"]]
     for kind, rec in anchors:
@@ -15578,7 +15592,7 @@ async def company_pnl(start: str = "", end: str = "", division: str = "", mask_o
         raise HTTPException(status_code=400, detail=str(err))
     if division and division not in lc.DIVISIONS + ["Other"]:
         raise HTTPException(status_code=400, detail=f"Unknown division '{division}'")
-    data = await _lineage_data(user)
+    data = await _lineage_data(user, official_only=mask_other)
     out = fl.company_pnl(
         sales=data["sales"], pos=data["purchase_orders"], mos=data["manufacturer_orders"],
         entries=data["cashbook_entries"], petty=data["petty_cash"], payouts=data["commission_payouts"],
@@ -15613,7 +15627,7 @@ async def annual_report_view(fy: int = 0, division: str = "", mask_other: bool =
         period = annual_report.periods(fy or annual_report.fy_start_year(today), today)
     except ValueError as err:
         raise HTTPException(status_code=400, detail=str(err))
-    data = await _lineage_data(user)
+    data = await _lineage_data(user, official_only=mask_other)
     payroll = await db.payroll_periods.find(
         tenancy.scope({"status": "Paid"}, "payroll_periods", user),
         {"_id": 0, "status": 1, "paid_at": 1, "period_end": 1, "gross_pay": 1, "bonuses": 1,
@@ -40968,14 +40982,18 @@ class VendorPoPaymentIn(BaseModel):
     request_id: Optional[str] = ""        # the same id twice records once
 
 
-async def _po_paid(po_id: str, user: dict) -> dict:
+async def _po_paid(po_id: str, user: dict, hide_cash: bool = False) -> dict:
     """What has gone out against a PO: recorded vendor payments, plus Cashbook payments naming it that are not the
-    wallet side of a vendor payment (those would count twice)."""
+    wallet side of a vendor payment (those would count twice). hide_cash leaves out money paid in cash, for anyone
+    without view_cash (owner, Dec 16 2026); the cap on new payments always counts everything."""
     vps = await db.vendor_payments.find(tenancy.scope({"purchase_order_id": po_id, "status": {"$ne": "Cancelled"}},
                                                       "vendor_payments", user), {"_id": 0}).sort("date", 1).to_list(500)
     cash = await db.cashbook_entries.find(tenancy.scope(
         {"purchase_order_id": po_id, "type": "CASH_OUT", "status": "Approved", "vendor_payment_id": {"$in": ["", None]}},
-        "cashbook_entries", user), {"_id": 0, "amount": 1}).to_list(500)
+        "cashbook_entries", user), {"_id": 0, "amount": 1, "payment_mode": 1}).to_list(500)
+    if hide_cash:
+        vps = [v for v in vps if not pulse.is_cash({"mode": v.get("mode")})]
+        cash = [c for c in cash if not pulse.is_cash({"mode": c.get("payment_mode")})]
     paid_vp = round(sum(lc.money(v.get("amount")) for v in vps), 2)
     paid_cash = round(sum(lc.money(c.get("amount")) for c in cash), 2)
     return {"payments": vps, "paid_vendor_payments": paid_vp, "paid_cashbook": paid_cash, "paid": round(paid_vp + paid_cash, 2)}
@@ -40987,7 +41005,10 @@ async def purchase_order_vendor_payments(po_id: str, user: dict = Depends(get_cu
     po = await db.purchase_orders.find_one(tenancy.scope({"id": po_id}, "purchase_orders", user), {"_id": 0})
     if not po:
         raise HTTPException(status_code=404, detail="Purchase order not found")
-    paid = await _po_paid(po_id, user)
+    hide_cash = not perm.has_special(user, "view_cash")
+    paid = await _po_paid(po_id, user, hide_cash=hide_cash)
+    if hide_cash:
+        po = official_po(po)       # the cash part is for the admin and promoters (owner, Dec 16 2026)
     value = lc.po_payable(po)
     return {"po_id": po_id, "po_no": po.get("po_no", ""), "value": value, **paid, "balance": round(value - paid["paid"], 2)}
 
