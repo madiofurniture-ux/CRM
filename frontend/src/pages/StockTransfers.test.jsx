@@ -53,7 +53,7 @@ const type = async (el, value) => {
 };
 
 test("a new transfer picks items by code and saves once per opened form", async () => {
-  await mount([]);
+  await mount([], SITES, transfer("Draft"));
   expect($("[data-testid=tr-sites]").textContent).toContain("Bollaram Godown");
   await act(async () => { $("[data-testid=tr-new]").click(); });
   expect($("[data-testid=tr-from]").value).toBe("kondapur");                    // main site first
@@ -73,6 +73,7 @@ test("a new transfer picks items by code and saves once per opened form", async 
   expect(url).toBe("/stock-transfers");
   expect(body).toMatchObject({ from_site: "kondapur", to_site: "bollaram", lines: [{ sku: "ZZ-CHAIR", qty: "4" }] });
   expect(body.request_id).toBeTruthy();
+  await act(async () => {});
   expect($("[data-testid=tr-sheet]")).not.toBeNull();                          // opens the saved draft
 });
 
