@@ -99,10 +99,9 @@ show it; extending is done on the portal (Part B → Extend validity) and the ne
 - **New bill after cancelling**: `POST …/eway-bill/renew` turns a cancelled bill back into a Draft for the same document, keeping
   Part A and Part B, and moves the cancelled number to `previous_bills`. The portal gives the new bill a new number.
 
-Salesforce and Dynamics have no e-way bill of their own; Indian partners add it as an app (ClearTax or Masters India on
-AppExchange, or Dynamics 365 Finance's India localisation, which keeps one e-way bill record per document with history and a
-status register). We borrowed that shape: one record per document with its history, and one register filtered by what needs
-doing.
+Salesforce has no e-way bill of its own; Indian GST partners add it as an app. Dynamics 365 Finance covers it in its India GST
+localisation, tied to the invoice. We borrowed the shape both use: the bill hangs off its document with its history kept, and a
+list view filtered by what needs doing (like a Salesforce list view or a Dynamics "active records needing action" view).
 
 ## GSP option (not set up; needs the owner's OK on cost)
 
