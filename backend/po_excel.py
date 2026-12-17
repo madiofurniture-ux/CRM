@@ -12,6 +12,16 @@ HEADINGS = (("S no", 6), ("Description", 48), ("HSN", 11), ("Qty", 9), ("Unit", 
 ORANGE, GRID = "F79646", "808080"
 
 
+def plain_text(ws, keep=()) -> None:
+    """Every cell that would open as a formula becomes plain text, except the ones this file wrote itself (keep).
+    A PO's or sheet's words come from people (a line reading "=HYPERLINK(...)"), and Excel would run them."""
+    keep = set(keep)
+    for row in ws.iter_rows():
+        for cell in row:
+            if cell.data_type == "f" and cell.coordinate not in keep:
+                cell.data_type = "s"
+
+
 def xlsx(po: dict, company: str = "") -> bytes:
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -43,6 +53,7 @@ def xlsx(po: dict, company: str = "") -> bytes:
         cell.alignment = Alignment(horizontal="center", vertical="center")
         ws.column_dimensions[cell.column_letter].width = width
     lines = po.get("line_items") or []
+    ours = []
     for i, ln in enumerate(lines, start=1):
         at = top + i
         values = [i, ln.get("description") or ln.get("sku") or "", ln.get("hsn") or ln.get("sac") or "",
@@ -55,6 +66,8 @@ def xlsx(po: dict, company: str = "") -> bytes:
             cell.alignment = Alignment(vertical="top", wrap_text=c == 2)
             if c in (6, 9):
                 cell.number_format = "#,##0.00"
+            if c == 9:
+                ours.append(cell.coordinate)
     totals = lc.po_totals(lines)
     at = top + len(lines) + 1
     for label, value in (("Subtotal", totals["subtotal"]), ("GST", totals["tax_total"]),
@@ -66,6 +79,7 @@ def xlsx(po: dict, company: str = "") -> bytes:
     if po.get("remarks"):
         ws.cell(row=at + 1, column=1, value=f"Remarks: {po['remarks']}")
         ws.merge_cells(start_row=at + 1, start_column=1, end_row=at + 1, end_column=last)
+    plain_text(ws, ours)
     ws.freeze_panes = ws.cell(row=top + 1, column=1)
     ws.page_setup.orientation = "landscape"
     ws.page_setup.fitToWidth = 1

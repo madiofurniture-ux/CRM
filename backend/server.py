@@ -10507,8 +10507,8 @@ async def order_sheet_delete(sheet_id: str, user: dict = Depends(get_current_use
 async def order_sheet_read(file: UploadFile = File(...), user: dict = Depends(get_current_user)):
     """An order sheet typed in Excel (.xlsx, .xls or .csv), read into rows for the grid: the MAP team's own layout
     (Finish | Colour | Material Quantity | PO no) or a plain item list (Item | Qty | Unit). Nothing is saved: the rows
-    go into the sheet on screen, to check and save."""
-    await _require_permission("inventory", "create", user)
+    go into the sheet on screen, to check and save. It saves nothing, so making or changing a sheet is enough."""
+    await _require_any_action("inventory", ("create", "edit"), user)
     raw = await file.read(po_reader.MAX_BYTES + 1)
     if not raw:
         raise HTTPException(status_code=400, detail="The file is empty.")

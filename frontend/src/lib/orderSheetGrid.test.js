@@ -38,3 +38,11 @@ test("the printed sheet escapes what was typed and carries the note", () => {
   expect(html).toContain("a<br>b");
   expect(html).toContain("Note: Please Send Stainer Seperately");
 });
+
+test("a row's remarks go with it on save, and empty remarks are left off", () => {
+  const rows = [{ ...blankRow(), finish: "Pearl", materials_text: "4kg", remarks: "Deliver to Bollaram" },
+    { ...blankRow(), finish: "Silcol", materials_text: "80sft", remarks: "  " }];
+  const out = rowsForSave(rows);
+  expect(out[0].remarks).toBe("Deliver to Bollaram");
+  expect(out[1]).not.toHaveProperty("remarks");
+});

@@ -174,7 +174,7 @@ function SheetEditor({ sheetId }) {
       const { data } = await api.post("/order-sheets/read", form, { timeout: 120000 });
       const kept = rows.filter((r) => !isBlank(r));
       change([...kept, ...data.rows.map((r) => ({ ...blankRow(), finish: r.finish || "", colour: r.colour || "",
-        materials_text: r.materials_text || "", po_no: r.po_no || "" })), blankRow()]);
+        materials_text: r.materials_text || "", po_no: r.po_no || "", remarks: r.remarks || "" })), blankRow()]);
       if (data.note && (!sheet.note || sheet.note === DEFAULT_NOTE)) setHead({ note: data.note });
       toast.success(`Read ${data.rows.length} row${data.rows.length === 1 ? "" : "s"} from ${file.name}. Check them and save.`);
     } catch (e) {

@@ -78,9 +78,11 @@ export const insertRow = (rows, r) => [...rows.slice(0, r), blankRow(), ...rows.
 export const deleteRow = (rows, r) => (rows.length <= 1 ? [blankRow()] : rows.filter((_, i) => i !== r));
 
 // What goes to the server: the rows that have something in them. A new row's made-up id is left for the server.
+// A row's remarks (read from an uploaded sheet, or saved before) go with it when it has some.
 export const rowsForSave = (rows) =>
-  rows.filter((r) => !isBlank(r)).map(({ id, finish, colour, materials_text, po_no }) => ({
+  rows.filter((r) => !isBlank(r)).map(({ id, finish, colour, materials_text, po_no, remarks }) => ({
     ...(String(id || "").startsWith("new-") ? {} : { id }), finish, colour, materials_text, po_no,
+    ...(String(remarks || "").trim() ? { remarks } : {}),
   }));
 
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));

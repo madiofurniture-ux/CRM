@@ -339,6 +339,8 @@ def xlsx(sheet: dict, company: str = "") -> bytes:
             ws.cell(row=at, column=c).border = box
             ws.cell(row=at, column=c).fill = fill
         ws.row_dimensions[at].height = 26
+    from po_excel import plain_text
+    plain_text(ws)
     ws.print_options.horizontalCentered = True
     ws.page_setup.orientation = "portrait"
     ws.page_setup.fitToWidth = 1

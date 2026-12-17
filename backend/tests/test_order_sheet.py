@@ -299,3 +299,44 @@ def test_the_read_route_and_the_po_excel(db):
             await _route("/purchase-orders/{po_id}/xlsx", "GET")(po_id, user=OTHER)
         assert sheet["rows"]
     run(go())
+
+
+def test_words_that_look_like_formulas_open_as_plain_text():
+    pytest.importorskip("openpyxl")
+    import openpyxl
+    import po_excel
+
+    trap = '=HYPERLINK("http://example.invalid","x")'
+    po = {"po_no": "PO-1", "vendor_name": trap, "remarks": trap,
+          "line_items": [{"description": trap, "hsn": "=1+1", "unit": "@SUM(1)", "qty": 2, "rate": 10}]}
+    ws = openpyxl.load_workbook(io.BytesIO(po_excel.xlsx(po, company="=cmd"))).active
+    formulas = [c.value for row in ws.iter_rows() for c in row if c.data_type == "f"]
+    assert formulas and all(str(f).startswith("=ROUND(D") for f in formulas)
+    texts = [c.value for row in ws.iter_rows() for c in row if c.data_type == "s"]
+    assert trap in texts and "=1+1" in texts
+
+    sheet = {"sheet_no": "=1", "rows": [{"finish": trap, "colour": "=2", "materials": [], "po_no": "", "remarks": trap}],
+             "note": "x"}
+    ws = openpyxl.load_workbook(io.BytesIO(osheet.xlsx(sheet))).active
+    assert not [c for row in ws.iter_rows() for c in row if c.data_type == "f"]
+    assert trap in [c.value for row in ws.iter_rows() for c in row]
+
+
+@needs_server
+def test_a_role_that_may_only_edit_sheets_can_still_read_an_upload(db):
+    pytest.importorskip("openpyxl")
+    from starlette.datastructures import UploadFile
+
+    run(db.roles.insert_one({"id": "r-edit", "tenant_id": TENANT, "name": "ZZ Edit stock", "active": True,
+                             "permissions": [{"module": "inventory", "view": True, "edit": True}]}))
+    run(db.roles.insert_one({"id": "r-view", "tenant_id": TENANT, "name": "ZZ View stock", "active": True,
+                             "permissions": [{"module": "inventory", "view": True}]}))
+    editor = {"id": "u5", "tenant_id": TENANT, "name": "E", "role": "staff", "role_id": "r-edit", "username": "e"}
+    viewer = {"id": "u6", "tenant_id": TENANT, "name": "V", "role": "staff", "role_id": "r-view", "username": "v"}
+    raw = osheet.xlsx({"rows": osheet.clean_rows(ROWS)})
+    read = _route("/order-sheets/read", "POST")
+    got = run(read(UploadFile(io.BytesIO(raw), filename="s.xlsx"), user=editor))
+    assert len(got["rows"]) == 2
+    with pytest.raises(HTTPException) as no:
+        run(read(UploadFile(io.BytesIO(raw), filename="s.xlsx"), user=viewer))
+    assert no.value.status_code == 403
