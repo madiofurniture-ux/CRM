@@ -93,6 +93,8 @@ export const NAV = [
   { app: "money", id: "pnl", to: "/finance/pnl", label: "Profit & Loss", icon: TrendingUp },
   { app: "money", id: "project-pnl", to: "/reports/project-pnl", label: "Project P&L", icon: LineChart },
   { app: "money", id: "invoice-gen", to: "/invoices", label: "Tax Invoices", icon: FileSpreadsheet },
+  // Every e-way bill on invoices and challans, opening on what needs doing (docs/EWAY_BILL.md).
+  { app: "money", id: "eway-bills", perm: ["invoice-gen", "sales"], to: "/eway-bills", label: "E-way Bills", icon: Truck },
   { app: "money", id: "petty", to: "/petty-cash", label: "Petty Cash (history)", icon: IndianRupee },
   { app: "money", id: "incentives", to: "/incentives", label: "Incentives", icon: HandCoins },
   { app: "money", id: "finance-payments", to: "/payments", label: "Payments & Tax Invoices", icon: Landmark },

@@ -34,7 +34,7 @@ export const OBJECT_COLOR = {
   projects: "#3BA755", dwsurvey: "#2E6E73", service: "#F2CF5B", feedback: "#E4A201", outstanding: "#BA0517",
   inventory: "#8A5A3B", "stock-ledger": "#8A5A3B", "purchase-orders": "#A86B32", "goods-receipts": "#A86B32", "stock-counts": "#8A5A3B", "stock-transfers": "#8A5A3B", "manufacturer-orders": "#A86B32", procurement: "#A86B32",
   "inv-analytics": "#8A5A3B", "map-materials": "#8A5A3B", "product-sets": "#8A5A3B", samples: "#9050E9",
-  "invoice-gen": "#2E6E73", "finance-payments": "#2E6E73", expenses: "#2E6E73", cashbook: "#2E6E73",
+  "invoice-gen": "#2E6E73", "finance-payments": "#2E6E73", "eway-bills": "#2E6E73", expenses: "#2E6E73", cashbook: "#2E6E73",
   tally: "#2E6E73", pnl: "#2E6E73", "project-pnl": "#2E6E73", incentives: "#2E6E73", petty: "#2E6E73",
   attendance: "#C98A1B", payroll: "#C98A1B", discussions: "#C98A1B", "promoter-meetings": "#C98A1B",
   roles: "#706E6B", workflows: "#706E6B", flows: "#706E6B", forms: "#706E6B", "data-centre": "#706E6B", "audit-trail": "#706E6B",
@@ -63,7 +63,7 @@ export const TAB_GROUPS = {
   inventory: ["product-sets", "map-materials", "inv-analytics"],
   "purchase-orders": ["manufacturer-orders", "procurement"],
   "stock-transfers": ["stock-counts", "stock-ledger"],
-  "invoice-gen": ["finance-payments"],
+  "invoice-gen": ["finance-payments", "eway-bills"],
   cashbook: ["expenses", "tally", "petty"],
   pnl: ["project-pnl", "incentives"],
   attendance: ["payroll"],
@@ -100,7 +100,7 @@ export function launcherSections(apps, visible) {
 
 // Words people search by that aren't in a page's name, so "e-way", "GRN" or "wallet" find the right page.
 export const PAGE_KEYWORDS = {
-  "invoice-gen": "e-way eway bill gst tax invoice", "delivery-challans": "e-way eway bill dispatch challan dc",
+  "invoice-gen": "gst tax invoice", "eway-bills": "e-way eway bill ewb transport vehicle extend", "delivery-challans": "e-way eway bill dispatch challan dc",
   "goods-receipts": "grn receive receiving inward vendor bill", "purchase-orders": "po buy buying vendor supplier",
   "manufacturer-orders": "vendor supplier factory", procurement: "rfq vendor supplier quote",
   "stock-transfers": "transfer move godown bollaram kondapur site", inventory: "stock items product godown",

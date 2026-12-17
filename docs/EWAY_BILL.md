@@ -82,7 +82,26 @@ or paid tax invoice, the screen says to make the bill on the invoice when the go
 `GET /eway-bills?kind=invoice|challan|all` (invoice is the default, as before) returns each generated bill's `expiry`: Valid,
 Expiring soon (8 hours or less left), Expired, or Delivered (challan delivered, or the invoice's order marked Delivered), with
 `can_extend` inside the portal's window (8 hours either side of expiry). The invoice list, the challan list and the e-way bill screen
-show it; extending is done on the portal (Part B → Extend validity) and the new number typed back.
+show it; extending is done on the portal (Part B → Extend validity) and the new validity recorded here (see below).
+
+## Register, cancel window, extensions and a new bill after cancelling (Dec 17 2026)
+
+- **Register** (`/eway-bills`, Money → Tax Invoices strip): every bill on invoices and challans this person may see, opening on
+  *Needs action* (file downloaded but no number typed back; generated bills expiring or expired with goods still on the way).
+  Each row opens the same dialog. `GET /eway-bills?kind=all` now also returns customer, document date, division, vehicle,
+  distance, and how many times a bill was extended or re-made.
+- **Cancel window**: the portal cancels a generated bill only within 24 hours, so `POST …/eway-bill/cancel` refuses a generated
+  bill older than that (409, with what to do instead). A downloaded file that was never generated can be dropped any time.
+  The dialog asks for the reason inline (no browser pop-up).
+- **Extension**: `POST …/eway-bill/extend` records an extension done on the portal: new valid-until, the portal's reason
+  (Natural Calamity, Law and Order Situation, Transshipment, Accident, Others; Others needs remarks), distance left and a new
+  vehicle if it changed. Earlier validities stay in `extensions` and the log.
+- **New bill after cancelling**: `POST …/eway-bill/renew` turns a cancelled bill back into a Draft for the same document, keeping
+  Part A and Part B, and moves the cancelled number to `previous_bills`. The portal gives the new bill a new number.
+
+Salesforce has no e-way bill of its own; Indian GST partners add it as an app. Dynamics 365 Finance covers it in its India GST
+localisation, tied to the invoice. We borrowed the shape both use: the bill hangs off its document with its history kept, and a
+list view filtered by what needs doing (like a Salesforce list view or a Dynamics "active records needing action" view).
 
 ## GSP option (not set up; needs the owner's OK on cost)
 
@@ -94,7 +113,7 @@ GST), and 18 paise without storage on a 50,000 minimum. Small plans are usually 
 
 ## Not built yet
 
-E-invoice (IRN) for companies over ₹5 crore turnover; GSP API generation (seam only); Part B updates and extensions through an API;
+E-invoice (IRN) for companies over ₹5 crore turnover; GSP API generation (seam only); Part B updates and extensions through an API (they are recorded by hand today);
 consolidated e-way bills; transfers between our own places (Bollaram godown to Kondapur showroom) with no order behind them.
 
 ## Where this differs from the spec we were given

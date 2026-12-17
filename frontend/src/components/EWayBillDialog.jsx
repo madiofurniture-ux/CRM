@@ -33,6 +33,9 @@ const SUB_TYPES = {
   },
 };
 const STEPS = ["Draft", "JSON Exported", "Generated"];
+// Reasons the portal offers (backend _EWAY_EXTEND_REASONS) and common cancel reasons.
+const EXTEND_REASONS = ["Transshipment", "Accident", "Natural Calamity", "Law and Order Situation", "Others"];
+const CANCEL_REASONS = ["Order cancelled", "Data entry mistake", "Duplicate", "Goods not sent"];
 const EXPIRY_TONE = { Valid: "bg-emerald-50 text-emerald-800 border-emerald-300", "Expiring soon": "bg-amber-50 text-amber-900 border-amber-300",
   Expired: "bg-[var(--danger-soft)] text-[var(--danger)] border-[var(--danger)]", Delivered: "bg-[var(--surface-2)] text-[var(--ink-2)] border-[var(--border)]" };
 
@@ -61,6 +64,9 @@ export default function EWayBillDialog({ invoice, challan, onClose, onChanged })
   const [ewbNo, setEwbNo] = useState("");
   const [ewbAt, setEwbAt] = useState("");
   const [printing, setPrinting] = useState(false);
+  const [panel, setPanel] = useState("");            // "cancel" | "extend": the inline form that is open
+  const [cancelWhy, setCancelWhy] = useState("");
+  const [ext, setExt] = useState({ valid_until: "", reason: "Transshipment", remarks: "", remaining_km: "", vehicle_no: "" });
 
   const take = (data) => {
     setView(data);
@@ -127,15 +133,29 @@ export default function EWayBillDialog({ invoice, challan, onClose, onChanged })
     take(data);
     toast.success(`E-way bill ${data.eway_bill.ewb_no} recorded`);
   });
-  const cancel = () => {
-    const reason = window.prompt("Cancelled on the portal? Say why (for example: order cancelled, data entry mistake).");
-    if (!reason) return;
-    call("cancel", async () => {
-      const { data } = await api.post(`${base}/cancel`, { reason });
-      take(data);
-      toast.success("E-way bill marked cancelled");
-    });
-  };
+  const cancel = () => call("cancel", async () => {
+    const { data } = await api.post(`${base}/cancel`, { reason: cancelWhy.trim() });
+    take(data);
+    setPanel("");
+    setCancelWhy("");
+    toast.success(generated ? "E-way bill marked cancelled" : "Downloaded file dropped");
+  });
+  const extend = () => call("extend", async () => {
+    const { data } = await api.post(`${base}/extend`, {
+      valid_until: ext.valid_until, reason: ext.reason, remarks: ext.remarks,
+      remaining_km: ext.remaining_km === "" ? null : Number(ext.remaining_km), vehicle_no: ext.vehicle_no || null });
+    take(data);
+    setPanel("");
+    toast.success("Extension recorded");
+  });
+  const renew = () => call("renew", async () => {
+    const { data } = await api.post(`${base}/renew`);
+    take(data);
+    toast.success("New e-way bill started. Fix what was wrong, then download the file again.");
+  });
+  // The portal lets a generated bill be cancelled only within 24 hours of generation.
+  const hoursSinceMade = ewb.ewb_date ? (Date.now() - new Date(ewb.ewb_date).getTime()) / 36e5 : 0;
+  const cancelClosed = generated && hoursSinceMade > 24;
 
   if (printing) return <EWaySlip view={view} onClose={() => setPrinting(false)} />;
 
@@ -143,16 +163,16 @@ export default function EWayBillDialog({ invoice, challan, onClose, onChanged })
   const lbl = "text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1";
   const req = view.requirement;
   return (
-    <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-2 md:p-4" onClick={onClose}>
-      <div className="bg-white rounded-xl border w-full max-w-3xl max-h-[95vh] flex flex-col" onClick={(e) => e.stopPropagation()} data-testid="eway-dialog">
-        <div className="flex items-center justify-between px-5 py-4 border-b">
+    <div className="fixed inset-0 bg-black/40 z-50 flex items-stretch sm:items-center justify-center p-0 sm:p-2 md:p-4" onClick={onClose}>
+      <div className="bg-white sm:rounded-xl border w-full max-w-3xl h-full sm:h-auto sm:max-h-[95vh] flex flex-col" onClick={(e) => e.stopPropagation()} data-testid="eway-dialog">
+        <div className="flex items-center justify-between gap-2 px-4 sm:px-5 py-3 sm:py-4 border-b">
           <div>
             <h3 className="font-heading font-semibold text-lg">E-way bill · {inv.invoice_no}</h3>
             <div className="text-xs text-[var(--ink-3)]">{inv.customer} · {inrFull(inv.total)} · {fmtDate(inv.date)}</div>
           </div>
-          <button onClick={onClose} className="p-1.5 rounded-md hover:bg-[var(--surface-hover)]" aria-label="Close"><X size={16} /></button>
+          <button onClick={onClose} className="p-2 rounded-md hover:bg-[var(--surface-hover)] shrink-0" aria-label="Close"><X size={18} /></button>
         </div>
-        <div className="p-5 overflow-y-auto space-y-5">
+        <div className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-5">
           <div className="flex flex-wrap items-center gap-2 text-xs" data-testid="eway-status">
             {cancelled ? <span className="px-2 py-0.5 rounded-full bg-[var(--danger-soft)] text-[var(--danger)] font-semibold">Cancelled</span>
               : STEPS.map((s) => (
@@ -171,8 +191,20 @@ export default function EWayBillDialog({ invoice, challan, onClose, onChanged })
               {exp?.state === "Expiring soon" && ` expires in about ${Math.max(0, Math.round(exp.hours_left))} hours.`}
               {exp?.state === "Delivered" && ". The goods have been delivered."}
               {(!exp?.state || exp.state === "Valid") && "."}
-              {exp?.can_extend && " If the goods are still on the way, extend it on the portal (Part B → Extend validity) and record the new number here."}
+              {exp?.can_extend && " If the goods are still on the way, extend it on the portal (Part B → Extend validity) and record the new validity here."}
+              {ewb.extensions?.length > 0 && ` Extended ${ewb.extensions.length === 1 ? "once" : `${ewb.extensions.length} times`}.`}
               {" "}Only the transport can change now; change the vehicle on the portal too.
+            </div>
+          )}
+          {cancelled && (
+            <div className="rounded-lg border border-[var(--danger)] bg-[var(--danger-soft)] px-4 py-3 text-sm text-[var(--danger)] flex flex-wrap items-center gap-3 justify-between" data-testid="eway-cancelled">
+              <span>Cancelled{ewb.ewb_no ? <> · <b className="font-mono">{ewb.ewb_no}</b></> : ""}{ewb.cancel_reason ? ` · ${ewb.cancel_reason}` : ""}. If the goods still have to move, start a new bill; the portal gives a new number.</span>
+              <button className="btn-primary text-sm" disabled={!!busy} onClick={renew} data-testid="eway-renew">{busy === "renew" ? "Starting…" : "Start a new e-way bill"}</button>
+            </div>
+          )}
+          {ewb.previous_bills?.length > 0 && (
+            <div className="text-xs text-[var(--ink-3)]" data-testid="eway-previous">
+              Earlier bills on this {isChallan ? "challan" : "invoice"}: {ewb.previous_bills.map((b) => `${b.ewb_no || "not generated"} (cancelled${b.cancel_reason ? `: ${b.cancel_reason}` : ""})`).join(", ")}
             </div>
           )}
           {view.notes?.length > 0 && (
@@ -191,7 +223,7 @@ export default function EWayBillDialog({ invoice, challan, onClose, onChanged })
               <Info l={isChallan ? "Taxable value (order rates)" : "Taxable value"} v={inrFull(inv.subtotal)} />
               <Info l={inv.is_igst ? "IGST" : "CGST + SGST"} v={inrFull(inv.is_igst ? inv.igst : (inv.cgst || 0) + (inv.sgst || 0))} />
             </div>
-            <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
               <label className={lbl}>Supply type
                 <select className={field} value={form.supply_type} disabled={generated || cancelled}
                         onChange={(e) => { const st = e.target.value; setForm((f) => ({ ...f, supply_type: st,
@@ -221,7 +253,7 @@ export default function EWayBillDialog({ invoice, challan, onClose, onChanged })
             </div>
             {place && <div className="text-xs text-[var(--ink-3)]">{[place.address1, place.address2, place.place, place.pincode, place.state].filter(Boolean).join(", ")}</div>}
             <div className="text-xs font-semibold text-[var(--ink-2)]">Ship to <span className="font-normal text-[var(--ink-3)]">(leave the name empty to deliver to the billing address and customer)</span></div>
-            <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
               {[["name", "Name, if not the buyer"], ["address1", "Address line 1"], ["address2", "Address line 2"], ["place", "City"], ["pincode", "PIN code"]].map(([k, l]) => (
                 <label key={k} className={lbl}>{l}
                   <input className={field} value={form.ship_to?.[k] || ""} disabled={generated || cancelled} maxLength={k === "pincode" ? 6 : 120}
@@ -239,7 +271,7 @@ export default function EWayBillDialog({ invoice, challan, onClose, onChanged })
 
           <section className="space-y-3">
             <div className="text-sm font-semibold">Part B · transport</div>
-            <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
               <label className={lbl}>Mode
                 <select className={field} value={form.trans_mode} disabled={cancelled} onChange={(e) => set("trans_mode", e.target.value)}>
                   {MODES.map((m) => <option key={m}>{m}</option>)}
@@ -304,9 +336,72 @@ export default function EWayBillDialog({ invoice, challan, onClose, onChanged })
               </div>
             </section>
           )}
+          {panel === "extend" && generated && (
+            <section className="rounded-lg border border-[var(--border)] p-4 space-y-3" data-testid="eway-extend-panel">
+              <div className="text-sm font-semibold">Record an extension done on the portal</div>
+              <div className="text-xs text-[var(--ink-3)]">The portal opens Extend validity from 8 hours before to 8 hours after the bill expires. Type the new validity it shows.</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className={lbl}>New valid until
+                  <input type="datetime-local" className={field} value={ext.valid_until} onChange={(e) => setExt((x) => ({ ...x, valid_until: e.target.value }))} data-testid="eway-extend-until" />
+                </label>
+                <label className={lbl}>Reason
+                  <select className={field} value={ext.reason} onChange={(e) => setExt((x) => ({ ...x, reason: e.target.value }))} data-testid="eway-extend-reason">
+                    {EXTEND_REASONS.map((r) => <option key={r}>{r}</option>)}
+                  </select>
+                </label>
+                <label className={lbl}>Distance left (km)
+                  <input type="number" min="0" max="4000" className={field} value={ext.remaining_km} onChange={(e) => setExt((x) => ({ ...x, remaining_km: e.target.value }))} />
+                </label>
+                <label className={lbl}>Vehicle now (if changed)
+                  <input className={`${field} font-mono uppercase`} placeholder={ewb.vehicle_no || "TS09AB1234"} value={ext.vehicle_no} onChange={(e) => setExt((x) => ({ ...x, vehicle_no: e.target.value }))} />
+                </label>
+                <label className={`${lbl} sm:col-span-2`}>Remarks{ext.reason === "Others" ? " (needed)" : ""}
+                  <input className={field} maxLength={100} value={ext.remarks} onChange={(e) => setExt((x) => ({ ...x, remarks: e.target.value }))} />
+                </label>
+              </div>
+              <div className="flex flex-wrap justify-end gap-2">
+                <button className="btn-ghost text-sm" onClick={() => setPanel("")}>Back</button>
+                <button className="btn-primary text-sm disabled:opacity-60" disabled={!!busy || !ext.valid_until || (ext.reason === "Others" && !ext.remarks.trim())} onClick={extend} data-testid="eway-extend-save">
+                  {busy === "extend" ? "Saving…" : "Record extension"}
+                </button>
+              </div>
+            </section>
+          )}
+          {panel === "cancel" && (generated || ewb.status === "JSON Exported") && (
+            <section className="rounded-lg border border-[var(--danger)] p-4 space-y-3" data-testid="eway-cancel-panel">
+              <div className="text-sm font-semibold">{generated ? "Record a cancellation done on the portal" : "Drop the downloaded file"}</div>
+              {cancelClosed ? (
+                <div className="text-sm text-[var(--danger)]">It was generated more than 24 hours ago, so the portal won't cancel it. If the goods won't move, let it expire, or ask the buyer to reject it on the portal within 72 hours.</div>
+              ) : (
+                <>
+                  {generated && <div className="text-xs text-[var(--ink-3)]">The portal allows cancelling within 24 hours of generation. Cancel there first, then record it here.</div>}
+                  <div className="flex flex-wrap gap-2">
+                    {CANCEL_REASONS.map((r) => (
+                      <button key={r} type="button" onClick={() => setCancelWhy(r)}
+                              className={`text-xs px-2.5 py-1 rounded-full border ${cancelWhy === r ? "border-[var(--danger)] text-[var(--danger)] font-semibold" : "border-[var(--border)] text-[var(--ink-2)]"}`}>{r}</button>
+                    ))}
+                  </div>
+                  <input className={field} maxLength={200} placeholder="Why it was cancelled" value={cancelWhy} onChange={(e) => setCancelWhy(e.target.value)} data-testid="eway-cancel-reason" />
+                </>
+              )}
+              <div className="flex flex-wrap justify-end gap-2">
+                <button className="btn-ghost text-sm" onClick={() => setPanel("")}>Back</button>
+                {!cancelClosed && (
+                  <button className="btn-primary text-sm bg-[var(--danger)] disabled:opacity-60" disabled={!!busy || !cancelWhy.trim()} onClick={cancel} data-testid="eway-cancel-save">
+                    {busy === "cancel" ? "Saving…" : generated ? "Mark cancelled" : "Drop file"}
+                  </button>
+                )}
+              </div>
+            </section>
+          )}
         </div>
-        <div className="px-5 py-4 border-t flex flex-wrap justify-end gap-2">
-          {(generated || ewb.status === "JSON Exported") && <button className="btn-ghost text-sm text-[var(--danger)]" disabled={!!busy} onClick={cancel}>Mark cancelled</button>}
+        <div className="px-4 sm:px-5 py-3 sm:py-4 border-t flex flex-wrap justify-end gap-2">
+          {(generated || ewb.status === "JSON Exported") && panel !== "cancel" && (
+            <button className="btn-ghost text-sm text-[var(--danger)]" disabled={!!busy} onClick={() => setPanel("cancel")} data-testid="eway-cancel">
+              {generated ? "Mark cancelled" : "Drop file"}
+            </button>
+          )}
+          {generated && panel !== "extend" && <button className="btn-ghost text-sm" disabled={!!busy} onClick={() => setPanel("extend")} data-testid="eway-extend">Record extension</button>}
           {generated && <button className="btn-ghost text-sm" onClick={() => setPrinting(true)} data-testid="eway-print"><Printer size={14} />Print slip</button>}
           {!cancelled && <button className="btn-ghost text-sm" disabled={!!busy} onClick={save} data-testid="eway-save">{busy === "save" ? "Saving…" : "Save"}</button>}
           {!generated && !cancelled && (

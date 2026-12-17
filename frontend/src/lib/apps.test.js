@@ -95,7 +95,7 @@ test("the launcher lists each page once, under the first app that has it, strip 
 
 test("page search finds pages by name and by the words people use", () => {
   const items = NAV.map((n) => ({ id: n.id, label: n.label, to: n.to }));
-  expect(matchPages(items, "eway").map((i) => i.id)).toEqual(expect.arrayContaining(["invoice-gen", "delivery-challans"]));
+  expect(matchPages(items, "eway").map((i) => i.id)).toEqual(expect.arrayContaining(["eway-bills", "delivery-challans"]));
   expect(matchPages(items, "grn")[0].id).toBe("goods-receipts");
   expect(matchPages(items, "wallet")[0].id).toBe("cashbook");
   expect(matchPages(items, "stock")[0].id).toBe("inventory");

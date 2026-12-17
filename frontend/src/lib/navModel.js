@@ -30,7 +30,7 @@ export const SECTIONS = [
     "contacts", "customers", "architects", "deals", "pipeline", "quote-builder"] },
   { id: "orders", label: "Orders & Delivery", ids: ["sales", "delivery-challans", "projects", "dwsurvey", "service",
     "procurement", "manufacturer-orders"] },
-  { id: "accounts", label: "Accounts", ids: ["accounts-home", "outstanding", "invoice-gen", "finance-payments", "expenses", "cashbook", "pnl",
+  { id: "accounts", label: "Accounts", ids: ["accounts-home", "outstanding", "invoice-gen", "eway-bills", "finance-payments", "expenses", "cashbook", "pnl",
     "project-pnl", "incentives", "payroll", "petty"] },
   { id: "catalogue", label: "Catalogues & Studio", ids: ["catalogues", "virtual-catalogue", "architect-studio", "vendor-brochures", "samples"] },
   { id: "stock", label: "Stock & Purchasing", ids: ["inventory", "product-sets", "map-materials", "stock-ledger", "purchase-orders", "goods-receipts", "stock-counts", "stock-transfers", "inv-analytics"] },
