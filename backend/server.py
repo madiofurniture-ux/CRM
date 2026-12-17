@@ -19943,7 +19943,12 @@ async def home_overview(division: str = "", user: dict = Depends(get_current_use
                             {"id": 1, "quote_no": 1, "customer": 1, "stage": 1, "status": 1, "grand_total": 1,
                              "value": 1, "division": 1, "divisions": 1}) if ids else []
         keen = home_ov.keen_quotes(mine or [], shares, today=today, division=division)
-    out["attention"] = home_ov.attention(cold=cold, risks=risks, keen=keen)
+    eway = None
+    try:                                   # only bills this person may open (invoice / challan scope), docs/EWAY_BILLS.md
+        eway = home_ov.eway_alerts(await list_eway_bills(kind="all", user=user), division=division)
+    except HTTPException:
+        eway = None
+    out["attention"] = home_ov.attention(cold=cold, risks=risks, keen=keen, eway=eway)
     return out
 
 

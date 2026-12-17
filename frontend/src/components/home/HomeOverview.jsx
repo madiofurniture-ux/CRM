@@ -257,7 +257,7 @@ export default function HomeOverview() {
             <h2 className="font-semibold text-[var(--color-navy)] flex items-center gap-2">
               <Sparkles size={16} className="text-[var(--color-primary)]" />Worth your attention
             </h2>
-            <span className="text-xs text-[var(--color-text-muted)]">Spotted from calls, quotes, vendor orders and shared links</span>
+            <span className="text-xs text-[var(--color-text-muted)]">Spotted from calls, quotes, vendor orders, e-way bills and shared links</span>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
             {cards.map((c) => (

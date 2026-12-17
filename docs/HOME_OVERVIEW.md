@@ -17,6 +17,10 @@ The top of Home, built from the MADIO CRM redesign page (owner, Dec 17 2026). Da
      The cash part follows the cash-part lock in `creditors_ageing`.
    - Architect commissions payable now and pending (commissions view).
 3. **Worth your attention** (rules, no paid AI):
+   - E-way bill: generated bills whose goods are not delivered and whose validity ends within 8 hours or has
+     ended, nearest first, with "Extend on the portal" while the portal's extension window is open. Only bills
+     whose invoice or challan the person may open; bill and document numbers only, never amounts. (Dynamics shows
+     expiring documents as a role-centre cue; Salesforce as a list-view alert. We borrowed the cue on Home.)
    - Going cold: quotes of Rs 10 lakh or more with no call in 7 days.
    - Delivery risk: vendor orders still Quoted, Confirmed or In Production within 10 days of the promised date
      (order code and vendor code only, never amounts).
