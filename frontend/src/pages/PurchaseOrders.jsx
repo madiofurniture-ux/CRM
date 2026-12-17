@@ -588,7 +588,8 @@ export default function PurchaseOrders() {
                   <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Status</label>
                   <select value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}
                     className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm" data-testid="po-status">
-                    {STATUSES.map((s) => <option key={s}>{s}</option>)}
+                    {/* Received comes from Receive goods once everything has arrived, not from this list. */}
+                    {STATUSES.filter((s) => s !== "Received" || form.status === "Received").map((s) => <option key={s}>{s}</option>)}
                   </select>
                 </div>
                 <PF l="Delivery address" v={form.delivery_address} oc={(v) => setForm({ ...form, delivery_address: v })} cls="col-span-2" />

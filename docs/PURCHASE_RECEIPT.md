@@ -116,3 +116,14 @@ A PO whose payable total is above the sign-off limit (`lifecycle.PO_APPROVAL_AMO
 to ask them. The list shows a "needs sign-off" mark beside the status. After Approve, set the status to Issued and save.
 Changing the total afterwards asks for sign-off again. (`POST /purchase-orders/{id}/approve`; the button was missing until
 2026-11-12, so a large PO could not be issued from the website. Approval *processes* built in Flows are separate.)
+
+## PO status and the vendor's invoice (Dec 17 2026)
+
+- **Received** is set by Receive goods when everything on the order has arrived. The PO form no longer offers it,
+  and the server refuses it on an edit (a new PO imported from past records may still be saved as Received).
+- **Cancelled** is refused once any goods from the order are in stock; return or adjust that stock first.
+- **Receive goods** asks for the vendor's invoice number and bill date. Both go on the receipt note and the vendor
+  bill it makes, so the bill can be matched to the vendor's invoice later.
+
+Dynamics 365 sets a purchase order to Received from the product receipt and blocks cancelling a received line;
+Salesforce has no purchasing of its own (it comes from apps such as Rootstock). Borrowed: the Dynamics rule.

@@ -43,3 +43,20 @@ test("with one site there is nothing to pick", async () => {
     sites: [{ id: "main", name: "Main store", default: true }] });
   expect($("[data-testid=receive-site]")).toBeNull();
 });
+
+test("the vendor's invoice number and bill date go with the receipt", async () => {
+  await mount({ po_no: "AF/26-27/9", lines: [LINE], categories: [], site_id: "main",
+    sites: [{ id: "main", name: "Main store", default: true }] });
+  const type = (el, v) => {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+    setter.call(el, v);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  await act(async () => {
+    type($("[data-testid=receive-vendor-invoice]"), " INV-778 ");
+    type($("[data-testid=receive-bill-date]"), "2026-12-16");
+  });
+  await act(async () => { $("[data-testid=receive-save]").click(); });
+  expect(api.post).toHaveBeenCalledWith("/purchase-orders/po1/receive",
+    { lines: [{ index: 0, qty: 4 }], markup: null, vendor_invoice_no: "INV-778", bill_date: "2026-12-16" }, { timeout: 180000 });
+});
