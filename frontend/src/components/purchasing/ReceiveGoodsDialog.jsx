@@ -21,6 +21,9 @@ export default function ReceiveGoodsDialog({ poId, onClose, onDone }) {
   const [busy, setBusy] = useState(false);
   const [markup, setMarkup] = useState("");
   const [siteId, setSiteId] = useState("");
+  // The vendor's invoice (GRN, docs/HYBRID_FULFILMENT.md): saved on the receipt and the vendor bill it makes.
+  const [vendorInvoiceNo, setVendorInvoiceNo] = useState("");
+  const [billDate, setBillDate] = useState("");
 
   useEffect(() => {
     api.get(`/purchase-orders/${poId}/receive-plan`, { skipCache: true }).then(({ data }) => {
@@ -75,7 +78,8 @@ export default function ReceiveGoodsDialog({ poId, onClose, onDone }) {
     if (markupBad) { toast.error("The multiplier must be between 1 and 20"); return; }
     setBusy(true);
     try {
-      const { data } = await api.post(`/purchase-orders/${poId}/receive`, { lines, markup: +markup || null, ...((plan.sites || []).length > 1 && siteId ? { site_id: siteId } : {}) }, { timeout: 180000 });
+      const { data } = await api.post(`/purchase-orders/${poId}/receive`, { lines, markup: +markup || null, ...((plan.sites || []).length > 1 && siteId ? { site_id: siteId } : {}),
+          ...(vendorInvoiceNo.trim() ? { vendor_invoice_no: vendorInvoiceNo.trim() } : {}), ...(billDate ? { bill_date: billDate } : {}) }, { timeout: 180000 });
       const made = data.created_items?.length || 0;
       toast.success(`Received into stock${made ? `: ${made} new item${made === 1 ? "" : "s"} added` : ""}`);
       onDone?.(data);
@@ -110,6 +114,20 @@ export default function ReceiveGoodsDialog({ poId, onClose, onDone }) {
               {plan.sites.map((x) => <option key={x.id} value={x.id}>{x.name}{x.default ? " (main)" : ""}</option>)}
             </select>
           </label>
+        )}
+        {plan && open.length > 0 && (
+          <div className="mx-5 mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2 max-w-xl" data-testid="receive-bill-row">
+            <label className="text-xs text-[var(--ink-3)]">Vendor's invoice no
+              <input value={vendorInvoiceNo} onChange={(e) => setVendorInvoiceNo(e.target.value)} maxLength={60} disabled={busy}
+                     placeholder="As printed on their bill" className="mt-0.5 w-full px-2 py-1.5 rounded border border-[var(--border)] text-sm text-[var(--ink)]"
+                     data-testid="receive-vendor-invoice" />
+            </label>
+            <label className="text-xs text-[var(--ink-3)]">Bill date
+              <input type="date" value={billDate} onChange={(e) => setBillDate(e.target.value)} disabled={busy}
+                     className="mt-0.5 w-full px-2 py-1.5 rounded border border-[var(--border)] text-sm text-[var(--ink)]"
+                     data-testid="receive-bill-date" />
+            </label>
+          </div>
         )}
         {plan && open.length > 0 && (
           <label className="mx-5 mt-3 text-xs text-[var(--ink-3)] flex flex-wrap items-center gap-2" data-testid="receive-markup-row">

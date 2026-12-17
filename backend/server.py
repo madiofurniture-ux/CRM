@@ -7739,6 +7739,21 @@ async def normalize_purchase_order(doc: dict, existing: dict | None, user: dict)
                    "Save it as Draft, open it and press Approve (an administrator or the accountant), then set it to Issued.",
         )
 
+    # Status by hand (docs/PURCHASE_RECEIPT.md "PO status"): Received is set by Receive goods when everything has arrived, so it
+    # isn't picked from the form; a PO with goods already in stock can't be cancelled (reverse the receipt first).
+    prev_status = str((existing or {}).get("status") or "")
+    # An existing PO edited on the form; a new one (imports of past orders) may be saved as Received.
+    hand_edit = existing is not None and not (_FROM_ORDER_SHEET.get() or _FROM_ORDER_LINES.get()
+                                              or _FROM_PO_INVOICE.get() or _BULK_BATCH.get())
+    if hand_edit and effective_status != prev_status:
+        got = sum(lc.money(x) for x in ((existing or {}).get("received_qty") or []))
+        if effective_status == "Received":
+            raise HTTPException(status_code=400, detail="Use Receive goods on the purchase order: it puts the goods into "
+                                                        "stock and marks the order Received when everything has arrived.")
+        if effective_status == "Cancelled" and got > 0:
+            raise HTTPException(status_code=400, detail="Some goods on this order are already in stock, so it can't be "
+                                                        "cancelled. Return or adjust that stock first.")
+
     if existing is None:
         doc["received_qty"] = [0.0] * len(lines)
     elif not (_FROM_ORDER_SHEET.get() or _FROM_ORDER_LINES.get() or _FROM_PO_INVOICE.get()):

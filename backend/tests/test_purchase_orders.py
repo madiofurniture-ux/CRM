@@ -352,3 +352,33 @@ def test_reservation_can_be_released_with_a_negative_row():
     moves = [{"product_id": "SKU-1", "type": "Reservation", "qty": 4},
              {"product_id": "SKU-1", "type": "Reservation", "qty": -4}]
     assert lc.stock_reserved(moves) == {"SKU-1": 0}
+
+
+def test_received_is_set_by_receive_goods_not_by_hand():
+    async def run():
+        po = await _seed_issued_po(qty=10)
+        with pytest.raises(HTTPException) as e:
+            await server.normalize_purchase_order({**po, "status": "Received"}, dict(po), ADMIN)
+        assert "Receive goods" in e.value.detail
+    asyncio.run(run())
+
+
+def test_cancel_refused_once_goods_are_in_stock():
+    async def run():
+        await _seed_issued_po(qty=10)
+        await server.purchase_order_receive("po1", {"lines": [{"index": 0, "qty": 4}]}, ADMIN)
+        po = await server.db.purchase_orders.find_one({"id": "po1"}, {"_id": 0})
+        with pytest.raises(HTTPException) as e:
+            await server.normalize_purchase_order({**po, "status": "Cancelled"}, dict(po), ADMIN)
+        assert "already in stock" in e.value.detail
+        nothing = await _seed_other_issued_po()
+        await server.normalize_purchase_order({**nothing, "status": "Cancelled"}, dict(nothing), ADMIN)   # nothing in yet
+    asyncio.run(run())
+
+
+async def _seed_other_issued_po():
+    doc = {"vendor_id": "v1", "status": "Issued",
+           "line_items": [{"sku": "SKU-2", "description": "Hinge", "qty": 5, "rate": 50, "tax_pct": 0}]}
+    await server.normalize_purchase_order(doc, None, ADMIN)
+    doc.update({"id": "po2", "received_qty": [0.0]})
+    return doc
