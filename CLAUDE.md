@@ -563,6 +563,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (`/inventory/statuses/review|apply|undo/{run}`, `stock_status_runs`, admin).
 - Stock codes are unique per company: `INTEGRITY_INDEXES` rule `inventory.sku` (built once no duplicates; Data check lists them),
   `_raise_duplicate` names the item holding a code (`docs/INVENTORY_REVAMP_PLAN.md` "Unique stock codes").
+- Quick add (`docs/STOCK_QUICK_ADD.md`, `components/stock/QuickAddItem.jsx`): Inventory → Quick add (Add Item on a phone) is a short
+  photo-first form through the normal `POST /inventory`: name, division, category, MRP, qty, place; code shown before save; "Save & add
+  another"; division / category / place remembered per phone (`madio.quickAdd`); same-name hint; never asks or sends `cost`.
 - Reorder levels (`docs/STOCK_REORDER.md`): items carry `reorder_level` / `reorder_qty` (None = not watched); low = on hand −
   order reservations ≤ level (`lc.low_stock`, `GET /inventory/low-stock`); Inventory "Low stock" filter + "Reorder N".
 - Vendor invoice on a PO (`docs/PO_INVOICES.md`): `POST /purchase-orders/{id}/invoice` reads it (same reader) into a

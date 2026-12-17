@@ -8,7 +8,7 @@ import { downloadPdf, downloadFile } from "@/lib/pdf";
 import api from "@/lib/api";
 import { inrFull, fmtDate } from "@/lib/format";
 import { shrinkImage } from "@/lib/image";
-import { Package, Grid3x3, List, X, Tag, Camera, History, Images, FileUp, AlertTriangle, PackageX, Clock, ExternalLink, ScanLine } from "lucide-react";
+import { Package, Grid3x3, List, X, Tag, Camera, History, Images, FileUp, AlertTriangle, PackageX, Clock, ExternalLink, ScanLine, Zap } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/context/AuthContext";
 import { useTenantConfig } from "@/context/TenantConfigContext";
@@ -23,6 +23,7 @@ import PicklistSelect from "@/components/PicklistSelect";
 import CurrencyInput from "@/components/CurrencyInput";
 import SoldOutDialog from "@/components/stock/SoldOutDialog";
 import CodeScanner, { canScanCodes } from "@/components/stock/CodeScanner";
+import QuickAddItem from "@/components/stock/QuickAddItem";
 import { codeFromScan } from "@/lib/scanTarget";
 
 // Dimensions line for cards/list: always shown from the canonical mm values,
@@ -113,6 +114,9 @@ async function openPriceTag(item) {
   }
 }
 
+// On a phone, "Add Item" opens Quick add (docs/STOCK_QUICK_ADD.md); its "More fields" link opens the full form.
+const onPhone = () => typeof window !== "undefined" && !!window.matchMedia?.("(max-width: 639px)")?.matches;
+
 // Location color legend — color is always paired with the name/code, never
 // the only identifier. Matches lc.normalize_location()'s canonical labels.
 const LOCATION_COLORS = [
@@ -184,6 +188,7 @@ export default function Inventory() {
   // Architects: the sub-form lives inside the parent modal so creating a
   // vendor never discards the half-filled item form around it.
   const [vendorDraft, setVendorDraft] = useState(null);
+  const [quickAdd, setQuickAdd] = useState(false);
   const [savingVendor, setSavingVendor] = useState(false);
 
   const saveVendor = async () => {
@@ -463,13 +468,18 @@ export default function Inventory() {
       <Topbar
         title="Inventory"
         subtitle={`${filtered.length === rows.length ? rows.length : `${filtered.length} of ${rows.length}`} items · MRP ${inrFull(totalMrp)}${seesCost ? ` · Cost ${inrFull(totalCost)}` : ""}`}
-        onAdd={() => { setForm(empty); setEditingId(null); setShow(true); }}
+        onAdd={() => { if (onPhone()) { setQuickAdd(true); return; } setForm(empty); setEditingId(null); setShow(true); }}
         addLabel="Add Item"
         actions={
           <div className="flex items-center gap-2">
           {canScanCodes() && (
             <button type="button" onClick={() => setScanning(true)} className="btn-ghost text-sm" data-testid="inv-scan">
               <ScanLine size={15} /> <span className="hidden sm:inline">Scan</span>
+            </button>
+          )}
+          {canDo("inventory", "create") && (
+            <button type="button" onClick={() => setQuickAdd(true)} className="btn-ghost text-sm" data-testid="inv-quick-add">
+              <Zap size={15} /> <span className="hidden sm:inline">Quick add</span>
             </button>
           )}
           {canDo("inventory", "create") && (
@@ -489,6 +499,18 @@ export default function Inventory() {
           </div>
         }
       />
+      {quickAdd && (
+        <QuickAddItem divisions={divisionRoster || []} divisionLabel={divisionLabel} floors={floors} rows={rows}
+          onClose={() => setQuickAdd(false)}
+          onSaved={() => load()}
+          onMoreFields={(d) => {
+            setQuickAdd(false);
+            setForm({ ...empty, name: d.name, model_no: d.model_no, division: d.division, category: d.category,
+                      location: d.location, image_url: d.image_url, mrp: d.mrp === "" ? 0 : Number(d.mrp) || 0,
+                      qty: Number(d.qty) || 0 });
+            setEditingId(null); setShow(true);
+          }} />
+      )}
       {bulkPics && <BulkPicturesDialog onClose={() => setBulkPics(false)} onDone={load} />}
       {stockDoc && <StockDocumentDialog onClose={() => setStockDoc(false)} onDone={load} />}
       {fixCats && <StockCategoriesDialog onClose={() => setFixCats(false)} onDone={load} />}
