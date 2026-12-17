@@ -31,9 +31,18 @@ export default function useStockCheck(lines, division = "") {
   return split;
 }
 
-/** Names of the lines partly or wholly to order, for a message after saving. */
+/** Stock lines asking for more pieces than are free to sell, e.g. "Teak chair (only 2 free)". The server refuses
+ * such a quotation (docs/STOCK_FLOW.md "Never more than is free"); screens stop the save first with this list.
+ * The extra pieces go on a separate line typed by hand, ordered from the vendor. */
 export function toOrderNames(lines, split, nameOf) {
-  return (split || []).map((s, i) => (s && s.to_order > 0 ? `${nameOf(lines[i])} (${s.to_order} to order)` : null)).filter(Boolean);
+  const n = (x) => Number(Number(x || 0).toFixed(3));
+  return (split || []).map((s, i) => (s && s.to_order > 0
+    ? `${nameOf(lines[i])} (only ${n(Math.max(0, s.available))} free)` : null)).filter(Boolean);
+}
+
+/** The message that stops a save when lines ask for more than is free. */
+export function overStockMessage(names) {
+  return `Not enough stock: ${names.join(", ")}. Lower the quantity, or add the extra pieces as a separate line typed by hand so they are ordered from the vendor.`;
 }
 
 /** A MAP or D&W quotation: its lines are specifications (finishes, openings), shown as options, not stock. */

@@ -423,7 +423,7 @@ def test_quantity_price_breaks_and_landing_price_permission():
         lookup = _route("/api/inventory/lookup")
         create_line = _route("/api/quote-lines", "POST")
         update_line = _route("/api/quote-lines/{item_id}", "PUT")
-        await create_item(InventoryCreate(sku="SOFA-1", name="Sofa", vendor_code="V1", mrp=11800, cost=6000, gst_pct=18,
+        await create_item(InventoryCreate(sku="SOFA-1", name="Sofa", vendor_code="V1", mrp=11800, cost=6000, gst_pct=18, qty=50,
                                           price_tiers=[{"min_qty": 10, "price": 10620}, {"min_qty": "x"}]), user=ADMIN)
         q = await _quote(customer="A", phone="9000000021", tax_pct=18)
         line = await create_line(QuoteLineCreate(quote_id=q["id"], sku="SOFA-1", qty=1, rate=1, price_auto=True), user=ADMIN)

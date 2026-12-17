@@ -52,7 +52,7 @@ def db(monkeypatch):
     mock = AsyncMongoMockClient()["quote_line_pictures"]
     monkeypatch.setattr(server, "db", mock)
     run(mock.inventory.insert_one({"id": "i1", "tenant_id": T, "sku": "SOFA-1", "name": "Sofa", "mrp": 59000,
-                                   "qty": 3, "image_url": RED}))
+                                   "qty": 30, "image_url": RED}))
     run(mock.virtual_items.insert_one({"id": "v1", "tenant_id": T, "sku": "MV-0001", "name": "Dining table",
                                        "mrp": 80000, "images": [BLUE]}))
     run(mock.inventory.insert_one({"id": "i2", "tenant_id": "othercorp", "sku": "OTHER-1", "image_url": BLUE}))

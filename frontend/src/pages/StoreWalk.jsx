@@ -11,7 +11,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useTenantConfig } from "@/context/TenantConfigContext";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
 import { StockBadge, StockSplit, rateFromMrp } from "@/components/ProductPicker";
-import useStockCheck, { toOrderNames } from "@/lib/useStockCheck";
+import useStockCheck, { overStockMessage, toOrderNames } from "@/lib/useStockCheck";
 import { waHref } from "@/components/products/productText";
 import PhoneField from "@/components/PhoneField";
 import { displayPhone, validatePhoneForCountry } from "@/lib/phone";
@@ -176,6 +176,9 @@ export default function StoreWalk() {
     if (!lines.length || busy) return;
     if (!cust.customer_id && !cust.customer.trim()) { toast("Link the customer first"); setCustOpen(true); return; }
     if (!cust.customer_id && cust.phone && !/^\+?\d[\d\s-]{8,}$/.test(cust.phone.trim())) { toast.error("Check the phone number"); setCustOpen(true); return; }
+    // More pieces than are free can't go on the quotation; the server checks this too.
+    const over = toOrderNames(lines, split, (l) => l.item.name);
+    if (over.length) { toast.error(overStockMessage(over), { duration: 8000 }); setBasket(true); return; }
     setBusy(true);
     try {
       const { data } = await api.post("/quotes", {
@@ -192,8 +195,6 @@ export default function StoreWalk() {
       // The server prices the lines after saving; its workspace has the final totals.
       const ws = await api.get(`/quotes/${data.id}/workspace`, { skipCache: true }).then((r) => r.data).catch(() => null);
       setDone({ ...data, ...(ws?.quote || {}), grand_total: ws?.totals?.grand_total ?? ws?.quote?.grand_total ?? data.grand_total });
-      const toOrder = toOrderNames(lines, split, (l) => l.item.name);
-      if (toOrder.length) toast.warning(`Not all in stock: ${toOrder.join(", ")}. Tell the customer these are made to order.`, { duration: 8000 });
       setLines([]); setBasket(false);
       try { localStorage.removeItem(draftKey(user?.id)); } catch { /* ignore */ }
     } catch (e) {

@@ -506,11 +506,10 @@ below the visible part of the form, so products could not be picked there.
 
 ## Stock on quotation lines (2026-10-22)
 
-New Quotation, Store Walk and the Quote Workspace show, for each line taken from stock, how much comes from stock
-and how much is to order:
+New Quotation, Store Walk and the Quote Workspace show, for each line taken from stock, whether there is enough:
 - **In stock (N avail.)** in green when there is enough;
-- **2 in stock · 1 to order** in amber when there is only part;
-- **Not in stock · 1 to order** when there is none.
+- **Only 2 free · lower by 1** in red when there is only part;
+- **Not in stock · can't be added** in red when there is none.
 
 Rules:
 - **Available** = on hand − what confirmed orders hold (reservations). Open quotations hold nothing.
@@ -519,8 +518,9 @@ Rules:
 - MAP and D&W quotations are specifications (finishes, openings; `docs/HYBRID_FULFILMENT.md`): their lines are
   not checked even when the code is a stock item, and show "Available option" instead of "Not in stock · N to
   order". A line given the type `stocked_furniture` is checked; one given `custom_requisition` is not.
-- The quotation always saves. A message afterwards names the lines partly to order ("tell the customer these are
-  made to order").
+- Since 2026-12-17 a stock line can't ask for more than is free (docs/STOCK_FLOW.md "Never more than is free"): the
+  quotation is refused (409) and the screens stop the save first. Extra pieces go on a separate line typed by hand,
+  which is ordered from the vendor.
 - Nothing changes on the PDF or the totals, and nothing is reserved until the quotation becomes an order.
 
 Code: `lc.stock_split` (pure), `POST /quotes/stock-check` (`{division?, lines: [{sku, qty, behavior?}]}` → per line

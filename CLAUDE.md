@@ -188,9 +188,14 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (`lookup?floor=`, facets `floors` from item `location`), rooms → line `group`, one-save quote, PDF share;
   tabs In our store (`source=stock`) / Vendor catalogues (`source=virtual`), customer bar, products added by hand
   (form lines carry `specs` + a checked `image_url`).
-- Stock on quotation lines: New Quotation, Store Walk and the workspace show "N in stock · M to order" per stock line
-  (`POST /quotes/stock-check`, `lc.stock_split`: available = on hand − order reservations, same item shared across
-  lines; never blocks, never on the PDF). `lib/useStockCheck.js`, `StockSplit`. See `docs/QUOTATIONS.md`.
+- Stock on quotation lines: New Quotation, Store Walk and the workspace show "In stock" or, in red, "Only N free · lower by M"
+  per stock line (`POST /quotes/stock-check`, `lc.stock_split`: available = on hand − order reservations, same item shared
+  across lines; never on the PDF). `lib/useStockCheck.js`, `StockSplit`. See `docs/QUOTATIONS.md`.
+- Never more than is free (`docs/STOCK_FLOW.md` "Never more than is free", `lc.stock_over`, `server._stock_shortfalls`): a stock-checked
+  line (`_stock_checked`; sets as their pieces) can't ask for more than on hand − order holds: quote lines (`normalize_quote_line`, only
+  when a sku's quantity goes up), the Quotations form / Store Walk (`_check_form_lines_stock`, before any line is written), conversion
+  (`_create_sales_order_and_project`), amendments (beyond the order's own hold) and issuing an invoice (+ its order's hold, capped by
+  the pieces at its site): 409 with a plain-text detail. Kit drafts (`_KIT_DRAFT_QUOTE`) are checked at conversion.
 - D&W vendor estimates (`docs/DW_VENDOR_ESTIMATES.md`, `backend/dw_vendor_estimate.py`): the quote workspace's Vendor pricing bar
   (cost viewers) reads AlDoor's estimate .xlsx into mm lines (vendor rate = `cost_rate`), markup 1.1 – 2.0 (`preset.markup_range`)
   per quotation (`quote_costings`, `PUT /quotes/{id}/markup`) or per line (`quote_lines.markup`); line → quotation → division default;

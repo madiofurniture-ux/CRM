@@ -107,14 +107,15 @@ def test_sale_reserves_invoice_issues_and_cancel_returns():
     run(go())
 
 
-def test_warning_when_invoicing_more_than_in_stock():
+def test_an_order_for_more_than_is_in_stock_is_refused():
+    """docs/STOCK_FLOW.md "Never more than is free": 3 wardrobes can't become an order when 1 is in stock."""
     async def go():
         await _item(qty=1)
-        sale = await _quote_to_sale(qty=3)
-        inv = await server.invoice_from_sale(sale["id"], user=ADMIN)
-        sent = await update_inv(inv["id"], {"status": "Sent"}, user=ADMIN)
-        assert sent["stock_warnings"] == ["WR-1: invoicing 3 but only 1 in stock"]
-        assert await _item_qty() == -2                       # recorded, not hidden: stock goes negative
+        with pytest.raises(HTTPException) as e:
+            await _quote_to_sale(qty=3)
+        assert e.value.status_code == 409 and "3 asked, only 1 free to sell" in e.value.detail
+        assert await server.db.sales.count_documents({}) == 0
+        assert await _item_qty() == 1
     run(go())
 
 

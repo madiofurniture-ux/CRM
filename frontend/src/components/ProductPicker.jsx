@@ -177,7 +177,8 @@ export function StockBadge({ item, qty = 0 }) {
   );
 }
 
-/** A quotation line's stock (lib/useStockCheck): all from stock, or "2 in stock · 1 to order" in amber. */
+/** A quotation line's stock (lib/useStockCheck): all from stock, or, in red, "Only 2 free · lower by 1": a stock line
+ * can't ask for more than is free to sell (docs/STOCK_FLOW.md "Never more than is free"). */
 export function StockSplit({ split, testId, option = false }) {
   // `option`: the line is one of a list of available options (MAP's plasters / finishes), not something held in
   // stock, so there is no stock count to warn about.
@@ -192,9 +193,9 @@ export function StockSplit({ split, testId, option = false }) {
     <span data-testid={testId} title={`Available now: ${n(split.available)} (on hand ${n(split.on_hand)}, less what confirmed orders hold)`}
           className={`inline-block shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded ${all
             ? "bg-emerald-50 text-emerald-700"
-            : "bg-amber-100 text-amber-800"}`}>
+            : "bg-red-100 text-red-800"}`}>
       {all ? `In stock (${n(split.available)} avail.)`
-        : split.from_stock > 0 ? `${n(split.from_stock)} in stock · ${n(split.to_order)} to order` : `Not in stock · ${n(split.to_order)} to order`}
+        : split.from_stock > 0 ? `Only ${n(split.from_stock)} free · lower by ${n(split.to_order)}` : "Not in stock · can't be added"}
     </span>
   );
 }

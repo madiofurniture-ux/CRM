@@ -9,7 +9,7 @@ jest.mock("sonner", () => { const toast = jest.fn(); toast.success = jest.fn(); 
 jest.mock("@/context/AuthContext", () => ({ useAuth: () => ({ user: { id: "u1" }, canDo: () => true }) }));
 jest.mock("@/context/TenantConfigContext", () => ({ useTenantConfig: () => ({ divisions: [] }) }));
 jest.mock("@/components/CustomerProjectPicker", () => () => null);
-jest.mock("@/lib/useStockCheck", () => ({ __esModule: true, default: () => [], toOrderNames: () => [] }));
+jest.mock("@/lib/useStockCheck", () => ({ __esModule: true, default: () => [], toOrderNames: () => [], overStockMessage: () => "" }));
 global.IS_REACT_ACT_ENVIRONMENT = true;
 
 let root;

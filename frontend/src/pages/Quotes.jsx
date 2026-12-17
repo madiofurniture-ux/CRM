@@ -28,7 +28,7 @@ import ProductPicker, { StockSplit, rateFromMrp } from "@/components/ProductPick
 import PicklistSelect from "@/components/PicklistSelect";
 import ListBulkBar from "@/components/ListBulkBar";
 import { keepVisible } from "@/lib/bulk";
-import useStockCheck, { isSpecDivision, toOrderNames } from "@/lib/useStockCheck";
+import useStockCheck, { isSpecDivision, overStockMessage, toOrderNames } from "@/lib/useStockCheck";
 import ProductGallery from "@/components/ProductGallery";
 import useColumnFilters from "@/hooks/useColumnFilters";
 import { useWhyLost } from "@/components/LostReasonDialog";
@@ -324,6 +324,10 @@ export default function Quotes() {
       toast.error("Pick the customer (or add a new one)");
       return;
     }
+    // A new quotation can't ask for more pieces of a stock item than are free (the server checks this too, and on
+    // an edit it decides alone: an older quotation already short of stock keeps saving while nothing goes up).
+    const over = editing ? [] : toOrderNames(form.line_items, stockSplit, (it) => it.name || it.sku);
+    if (over.length) { toast.error(overStockMessage(over), { duration: 8000 }); return; }
     setSaving(true);
     const terms = (form.terms || []).map((t) => t.trim()).filter(Boolean);
     const payload = { ...form, terms, remarks: terms.join("\n"),
@@ -353,8 +357,6 @@ export default function Quotes() {
       if (quoteId && sendDiscount) {
         await api.post(`/quotes/${quoteId}/save-total`, { discount_pct: overallDiscountPct });
       }
-      const toOrder = toOrderNames(form.line_items, stockSplit, (it) => it.name || it.sku);
-      if (toOrder.length) toast.warning(`Not all in stock: ${toOrder.join(", ")}. Tell the customer these are made to order.`);
       setShowForm(false);
       loadData();
     } catch (e) {
