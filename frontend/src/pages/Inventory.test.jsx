@@ -167,3 +167,32 @@ test("quick add: an item can be saved with no vendor, and items without one are 
   expect(api.post).toHaveBeenCalledWith("/inventory", expect.objectContaining({ name: "ZZ Bench", vendor_id: "" }));
   expect(require("sonner").toast.error).not.toHaveBeenCalled();
 });
+
+test("Quick add opens the short form; on a phone Add Item opens it too, and More fields carries what was typed", async () => {
+  await mount([row()]);
+  await act(async () => { $("[data-testid=inv-quick-add]").click(); });
+  expect($("[data-testid=quick-add]")).not.toBeNull();
+  await act(async () => { $("[aria-label=Close]").click(); });
+  expect($("[data-testid=quick-add]")).toBeNull();
+
+  // A desktop opens the full form.
+  window.matchMedia = jest.fn(() => ({ matches: false }));
+  await act(async () => { $("[data-testid=topbar-add]").click(); });
+  expect($("[data-testid=quick-add]")).toBeNull();
+  expect($("[data-testid=if-name]")).not.toBeNull();
+  await act(async () => { $("[data-testid=if-name]").closest(".fixed").click(); });
+
+  // A phone opens Quick add.
+  window.matchMedia = jest.fn(() => ({ matches: true }));
+  await act(async () => { $("[data-testid=topbar-add]").click(); });
+  expect($("[data-testid=quick-add]")).not.toBeNull();
+  const box = $("[data-testid=qa-name]");
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(box, "ZZ Recliner");
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => { $("[data-testid=qa-more]").click(); });
+  expect($("[data-testid=quick-add]")).toBeNull();
+  expect($("[data-testid=if-name]").value).toBe("ZZ Recliner");
+  delete window.matchMedia;
+});
