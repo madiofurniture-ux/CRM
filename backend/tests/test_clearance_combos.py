@@ -52,11 +52,27 @@ def test_combos_are_built_from_stock_with_margin_for_the_admin(shop):
 @pytest.mark.parametrize("who", ["rep1", "viewer", "stockonly"])
 def test_sales_and_stock_people_see_prices_never_cost(shop, who):
     client, _ = shop
-    text = _do(client, who, "GET", "/api/clearance/combos").text
     d = _do(client, who, "GET", "/api/clearance/combos").json()
     assert d["rows"] and d["can_manage"] is False
-    for needle in ('"margin"', '"cost"', "30111", "38123", "4011", "margin_floor_pct", "target_margin"):
-        assert needle not in text, needle
+    # Walk the answer rather than search its text: random ids and timestamps can hold "30111" or "4011" by chance.
+    keys, numbers = set(), set()
+
+    def walk(v):
+        if isinstance(v, dict):
+            for k, x in v.items():
+                keys.add(k)
+                walk(x)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x)
+        elif isinstance(v, (int, float)) and not isinstance(v, bool):
+            numbers.add(float(v))
+
+    walk(d)
+    for key in ("margin", "cost", "margin_floor_pct", "target_margin_pct", "target_margin", "net_margin_pct"):
+        assert key not in keys, key
+    costs = {30111.0, 4011.0, 38123.0, 15037.0, 30111.0 + 6 * 4011.0, 38123.0 + 15037.0}   # pieces and combos
+    assert not (numbers & costs), numbers & costs
     assert _do(client, who, "POST", "/api/clearance/combos/rebuild").status_code == 403
     assert _do(client, who, "PUT", f"/api/clearance/combos/{d['rows'][0]['id']}", {"status": "Hidden"}).status_code == 403
     assert _do(client, who, "GET", "/api/clearance/settings").status_code == 403
