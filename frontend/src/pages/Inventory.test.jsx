@@ -196,3 +196,45 @@ test("Quick add opens the short form; on a phone Add Item opens it too, and More
   expect($("[data-testid=if-name]").value).toBe("ZZ Recliner");
   delete window.matchMedia;
 });
+
+test("sold-out items are hidden from the stock list until asked for", async () => {
+  window.localStorage.clear();
+  const rows = [row(), row({ id: "i2", sku: "MF-0002", name: "ZZ Chair", qty: 0, status: "Sold" }),
+    row({ id: "i3", sku: "MF-0003", name: "ZZ Table", qty: 0, status: "In Stock" }),
+    row({ id: "i4", sku: "MV-0004", name: "ZZ Catalogue Lamp", qty: 0, virtual: true })];
+  await mount(rows);
+  await act(async () => {});
+
+  // Nothing left to sell: no pieces, or marked Sold. A vendor-catalogue item is never stock, so it stays.
+  expect(document.body.textContent).toContain("ZZ Sofa");
+  expect(document.body.textContent).toContain("ZZ Catalogue Lamp");
+  expect(document.body.textContent).not.toContain("ZZ Chair");
+  expect(document.body.textContent).not.toContain("ZZ Table");
+  const toggle = $("[data-testid=inv-show-sold]");
+  expect(toggle.parentElement.textContent).toContain("Show sold out (2)");
+
+  // One tick brings them back; Clear filters hides them again.
+  await act(async () => { toggle.click(); });
+  expect(document.body.textContent).toContain("ZZ Chair");
+  expect(document.body.textContent).toContain("ZZ Table");
+  await act(async () => { $("[data-testid=inv-clear-filters]").click(); });
+  expect(document.body.textContent).not.toContain("ZZ Chair");
+
+  // Asking for the Sold status shows them without the tick.
+  const sel = $('select[aria-label="Filter by status"]');
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(sel, "Sold");
+    sel.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(document.body.textContent).toContain("ZZ Chair");
+  expect(document.body.textContent).not.toContain("ZZ Sofa");
+});
+
+test("when every item is sold out, the empty list offers to show them", async () => {
+  window.localStorage.clear();
+  await mount([row({ qty: 0, status: "Sold" })]);
+  await act(async () => {});
+  expect(document.body.textContent).toContain("Everything here is sold out.");
+  await act(async () => { $("[data-testid=inv-empty-show-sold]").click(); });
+  expect(document.body.textContent).toContain("ZZ Sofa");
+});

@@ -98,6 +98,10 @@ const canSeeCost = (rows) => rows.some((r) => "cost" in r);
 const MAX_TAGS = 300;                    // price tags per print (the server's limit too)
 const NO_CATEGORY = "__none__";          // the category filter's "No category" choice
 const vendorLabel = (r) => [r.vendor_code, r.vendor].filter(Boolean).join(" · ");
+// Sold out = nothing left to sell: no pieces on hand, or marked Sold (by hand, or every piece held by orders).
+// The stock list leaves these out unless asked (docs/STOCK_SOLD_OUT.md "Hidden from the stock list").
+// Vendor-catalogue items are never stock, so never sold out.
+const isSoldOut = (r) => !r.virtual && (r.status === "Sold" || Number(r.qty) <= 0);
 // Quick add (docs/INVENTORY_REVAMP_PLAN.md step 5): an item may be saved before its supplier is known; it is
 // listed as "Vendor missing" until one is picked. A Receive goods item with no PO vendor carries "-".
 const vendorMissing = (r) => !r.virtual && !(r.vendor_id || "").trim() && ["", "-"].includes((r.vendor_code || "").trim());
@@ -145,8 +149,16 @@ function placesBadges(item) {
   );
 }
 
-function EmptyNote({ total, filtersOn, onClear }) {
+function EmptyNote({ total, filtersOn, onClear, hiddenSold = 0, onShowSold }) {
   if (!total) return "No inventory items";
+  if (hiddenSold && !filtersOn) {
+    return (
+      <span>
+        Everything here is sold out.{" "}
+        <button type="button" onClick={onShowSold} className="text-[var(--brand)] underline" data-testid="inv-empty-show-sold">Show sold out items</button>
+      </span>
+    );
+  }
   if (!filtersOn) return "No inventory items";
   return (
     <span>
@@ -277,6 +289,8 @@ export default function Inventory() {
   const [low, setLow] = useState({ rows: [], count: 0, out: 0 });
   const [lowOnly, setLowOnly] = useState(() => params.get("low") === "1");
   const [noVendorOnly, setNoVendorOnly] = useState(false);
+  // Sold-out items are left out of the list unless asked for; each visit opens with them hidden.
+  const [showSold, setShowSold] = useState(false);
   const lowById = useMemo(() => Object.fromEntries(low.rows.map((r) => [r.id, r])), [low]);
   const loadLow = () => api.get("/inventory/low-stock", { skipCache: true })
     .then(({ data }) => setLow(Array.isArray(data?.rows) ? data : { rows: [], count: 0, out: 0 })).catch(() => {});
@@ -324,7 +338,10 @@ export default function Inventory() {
 
   const filtered = useMemo(() => {
     const q = search.toLowerCase();
+    // Asking for Sold, or for low stock (which counts items run out), brings sold-out items back into view.
+    const keepSold = showSold || fStatus === "Sold" || lowOnly;
     return rows.filter((r) =>
+      (keepSold || !isSoldOut(r)) &&
       (!lowOnly || lowById[r.id]) &&
       (!noVendorOnly || vendorMissing(r)) &&
       (!staleDays || !stale || staleById[r.id]) &&
@@ -335,7 +352,8 @@ export default function Inventory() {
       (!q || (r.name || "").toLowerCase().includes(q) || (r.sku || "").toLowerCase().includes(q) ||
         (r.model_no || "").toLowerCase().includes(q) || vendorLabel(r).toLowerCase().includes(q))
     );
-  }, [rows, search, fStatus, fCat, fLoc, fDiv, lowOnly, lowById, noVendorOnly, staleDays, stale, staleById]);
+  }, [rows, search, fStatus, fCat, fLoc, fDiv, lowOnly, lowById, noVendorOnly, staleDays, stale, staleById, showSold]);
+  const soldOutCount = useMemo(() => rows.filter(isSoldOut).length, [rows]);
   const noVendorCount = useMemo(() => rows.filter(vendorMissing).length, [rows]);
 
   // Selection follows the list: an item filtered out of view is no longer selected.
@@ -383,8 +401,8 @@ export default function Inventory() {
     } finally { setPrinting(false); }
   };
 
-  const filtersOn = lowOnly || noVendorOnly || !!staleDays || !!search || fStatus !== "All" || fCat !== "All" || fLoc !== "All" || fDiv !== "All";
-  const clearFilters = () => { setLowOnly(false); setNoVendorOnly(false); setStaleDays(0); setSearch(""); setFStatus("All"); setFCat("All"); setFLoc("All"); setFDiv("All"); };
+  const filtersOn = showSold || lowOnly || noVendorOnly || !!staleDays || !!search || fStatus !== "All" || fCat !== "All" || fLoc !== "All" || fDiv !== "All";
+  const clearFilters = () => { setShowSold(false); setLowOnly(false); setNoVendorOnly(false); setStaleDays(0); setSearch(""); setFStatus("All"); setFCat("All"); setFLoc("All"); setFDiv("All"); };
 
   // One signal for the whole page: whether the API is sending cost at all.
   // An empty inventory has nothing to reveal either way, so it falls through
@@ -549,6 +567,14 @@ export default function Inventory() {
               <AlertTriangle size={14} /> Low stock ({low.count}{low.out ? ` · ${low.out} out` : ""})
             </button>
           )}
+          {soldOutCount > 0 && fStatus !== "Sold" && (
+            <label className={`px-3 py-2 rounded-lg border text-sm flex items-center gap-1.5 cursor-pointer ${showSold
+              ? "border-[var(--brand)] text-[var(--brand)]" : "bg-[var(--surface)] border-[var(--border)] text-[var(--ink-2)]"}`}
+              title="Items with no stock left, or marked Sold. They are hidden from this list unless you ask for them.">
+              <input type="checkbox" checked={showSold} onChange={(e) => setShowSold(e.target.checked)} data-testid="inv-show-sold" />
+              Show sold out ({soldOutCount})
+            </label>
+          )}
           {(noVendorCount > 0 || noVendorOnly) && (
             <button type="button" onClick={() => setNoVendorOnly((v) => !v)} aria-pressed={noVendorOnly} data-testid="inv-no-vendor"
               title="Items saved before their supplier was known"
@@ -661,7 +687,7 @@ export default function Inventory() {
                 </div>
               </div>
             ))}
-            {filtered.length === 0 && <div className="col-span-full text-center py-12 text-[var(--ink-3)]"><EmptyNote total={rows.length} filtersOn={filtersOn} onClear={clearFilters} /></div>}
+            {filtered.length === 0 && <div className="col-span-full text-center py-12 text-[var(--ink-3)]"><EmptyNote total={rows.length} filtersOn={filtersOn} onClear={clearFilters} hiddenSold={soldOutCount} onShowSold={() => setShowSold(true)} /></div>}
           </div>
         ) : (
           <div className="bg-[var(--surface)] border border-blue-100/80 rounded-2xl overflow-hidden">
@@ -730,7 +756,7 @@ export default function Inventory() {
                     </tr>
                   ))}
                   {filtered.length === 0 && (
-                    <tr><td colSpan={(seesCost ? 15 : 13) + (hasTally ? 1 : 0)} className="text-center py-12 text-[var(--ink-3)]"><EmptyNote total={rows.length} filtersOn={filtersOn} onClear={clearFilters} /></td></tr>
+                    <tr><td colSpan={(seesCost ? 15 : 13) + (hasTally ? 1 : 0)} className="text-center py-12 text-[var(--ink-3)]"><EmptyNote total={rows.length} filtersOn={filtersOn} onClear={clearFilters} hiddenSold={soldOutCount} onShowSold={() => setShowSold(true)} /></td></tr>
                   )}
                 </tbody>
               </table>

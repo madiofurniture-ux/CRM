@@ -521,7 +521,7 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   price tags); "Not updated in N+ days" (`GET /inventory/not-updated`, last touched = created / updated / latest stock move). Mark sold out
   (`POST /inventory/sold-out[/preview]`, edit grant) posts an Adjustment −qty per item, sets qty 0 / status Sold, skips items held by an
   open order; `quantities` {id: pieces} marks only some pieces sold (the rest stay on sale; a held item's free pieces can go); batch kept in `stock_sold_out_runs`, `POST /inventory/sold-out/{run}/undo`. Stock coming back flips Sold → In Stock
-  (`_bump_item_qty`). Item record page `/inventory/:id` (`pages/InventoryItemPage.jsx`, `GET /inventory/{id}/context`).
+  (`_bump_item_qty`). The Inventory list hides sold-out items (qty ≤ 0 or Sold, never `virtual`) unless "Show sold out" is ticked, the Sold status or Low stock is chosen (`isSoldOut`, STOCK_SOLD_OUT.md "Hidden from the stock list"; pickers unchanged). Item record page `/inventory/:id` (`pages/InventoryItemPage.jsx`, `GET /inventory/{id}/context`).
 - MAP Materials (`docs/MATERIAL_STOCK.md`, Stock → MAP Materials, `/materials`, `pages/MapMaterials.jsx`): the accounts team loads a
   partner's invoice PDF (Heuristic Formulations, Tally; `POST /material-receipts/read` → checked → `POST /material-receipts`,
   `material_receipts` MR-YYMM-NNN, one per vendor invoice, PDF kept in Documents, undo while still on the shelf); lines → stock

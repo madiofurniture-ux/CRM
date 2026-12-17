@@ -42,6 +42,19 @@ alone and listed.
 
 When stock comes back to a Sold item (a receipt, a return), `_bump_item_qty` puts it back to **In Stock**.
 
+## Hidden from the stock list
+
+Sold-out items are left out of the Inventory list (owner, Dec 17 2026: "hide sold out options from stock"). Sold out =
+no pieces on hand (`qty` 0 or less) or status Sold (marked sold out, or every piece held by orders); vendor-catalogue
+items (`virtual`) are never stock, so never hidden. Each visit opens with them hidden; **Show sold out (N)** beside the
+filters brings them back, Clear filters hides them again, and choosing the Sold status or the Low stock filter shows them
+too. A list where everything is sold out says so with a "Show sold out items" link. Only the list's view changes: the
+item, its stock and its record page are untouched, and quotation / product pickers are not changed by this.
+
+Salesforce and Dynamics 365 do the same with list views: the everyday view leaves out what has nothing on hand or is
+inactive, another view shows everything, and the record itself is never removed. Frontend only (`isSoldOut` in
+`pages/Inventory.jsx`); the server still sends every item.
+
 ## Item record page
 
 `/inventory/:id` (`pages/InventoryItemPage.jsx`, shared `RecordPage` layout), from the item name in the list / grid or
