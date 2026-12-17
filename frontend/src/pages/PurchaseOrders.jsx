@@ -451,7 +451,7 @@ export default function PurchaseOrders() {
                   <p className="text-xs text-[var(--ink-3)] mt-1">Only for an order that already has its own number (for example AF/26-27/213). It must not exist yet.</p>
                 </div>
               )}
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Vendor *</label>
                   <SearchSelect
@@ -499,7 +499,7 @@ export default function PurchaseOrders() {
                   </div>
                 </div>
                 {editingId && payInfo && (
-                  <div className="col-span-2 text-xs bg-[var(--surface-2)] rounded-lg px-3 py-2 flex flex-wrap gap-x-6 gap-y-1" data-testid="po-paid-summary">
+                  <div className="sm:col-span-2 text-xs bg-[var(--surface-2)] rounded-lg px-3 py-2 flex flex-wrap gap-x-6 gap-y-1" data-testid="po-paid-summary">
                     <span>Value <b className="font-mono">{inrFull(payInfo.value)}</b></span>
                     <span>Paid <b className="font-mono">{inrFull(payInfo.paid)}</b></span>
                     {payInfo.pending > 0 && <span>Awaiting approval <b className="font-mono">{inrFull(payInfo.pending)}</b></span>}
@@ -546,7 +546,7 @@ export default function PurchaseOrders() {
                   </div>
                 )}
                 {canSeeCost && (
-                  <div className="col-span-2" data-testid="po-extra-costs">
+                  <div className="sm:col-span-2" data-testid="po-extra-costs">
                     <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">
                       Other costs of getting the goods here
                     </label>
@@ -591,7 +591,7 @@ export default function PurchaseOrders() {
                     {STATUSES.map((s) => <option key={s}>{s}</option>)}
                   </select>
                 </div>
-                <PF l="Delivery address" v={form.delivery_address} oc={(v) => setForm({ ...form, delivery_address: v })} cls="col-span-2" />
+                <PF l="Delivery address" v={form.delivery_address} oc={(v) => setForm({ ...form, delivery_address: v })} cls="sm:col-span-2" />
               </div>
 
               {/* Line items */}
@@ -603,7 +603,7 @@ export default function PurchaseOrders() {
                   </button>
                 </div>
                 <div className="overflow-x-auto border border-[var(--border-light)] rounded-lg">
-                  <table className="w-full text-sm">
+                  <table className="w-full text-sm" data-no-stack>
                     <thead className="bg-[var(--surface-2)]">
                       <tr className="text-[10px] uppercase tracking-wider text-[var(--ink-3)]">
                         <th className="text-left font-semibold px-2 py-2">Description</th>

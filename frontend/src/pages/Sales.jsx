@@ -107,7 +107,7 @@ export default function Sales() {
       <Topbar title="Sales Register" subtitle={`${filtered.length} sales · ${inrFull(totals.value)} · ₹${totals.balance.toLocaleString("en-IN")} outstanding`} />
       <div className="p-6" data-testid="sales-page">
         <div className="flex flex-wrap gap-2 mb-4">
-          <input placeholder="Search…" value={search} onChange={(e) => setSearch(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm outline-none focus:border-[var(--brand)] w-72" data-testid="sales-search" />
+          <input placeholder="Search…" value={search} onChange={(e) => setSearch(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm outline-none focus:border-[var(--brand)] w-full sm:w-72" data-testid="sales-search" />
           <select value={fDiv} onChange={(e) => setFDiv(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm">
             <option>All</option>
             {divisions.map((d) => <option key={d.id} value={d.slug}>{d.slug}</option>)}

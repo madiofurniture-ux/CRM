@@ -167,7 +167,7 @@ function TransferDialog({ sites, draft, onClose, onSaved }) {
       footer={<><button className="btn-ghost" onClick={onClose}>Cancel</button>
         <button className="btn-primary" onClick={save} disabled={busy || !ready} data-testid="tr-save">Save</button></>}>
       <div className="space-y-3">
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div><label className={lbl} htmlFor="tr-from">From</label>
             <select id="tr-from" value={f.from_site} onChange={(e) => setF((p) => ({ ...p, from_site: e.target.value }))}
               className={input} data-testid="tr-from">

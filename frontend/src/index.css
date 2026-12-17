@@ -811,6 +811,8 @@ main table td a[href^="tel:"] { white-space: nowrap; }
   main table.rt-stack tbody td[data-full-row]::before { content: none; }
   main table.rt-stack tbody td[data-label=""] { justify-content: flex-start; text-align: left; }
   main table.rt-stack tbody td:empty { display: none; }
+  /* A column the page hides on small screens (hidden md:table-cell) stays hidden on the card too. */
+  main table.rt-stack tbody td.hidden { display: none; }
   main table.rt-stack tbody td[data-full-row] { display: block; text-align: center; }
   main table.rt-stack tbody td[data-actions] {
     order: 99; justify-content: flex-end; flex-wrap: wrap; gap: 4px;
@@ -827,3 +829,18 @@ main table td a[href^="tel:"] { white-space: nowrap; }
 @media (max-width: 1023px) {
   .has-mobile-tabbar main { padding-bottom: calc(72px + env(safe-area-inset-bottom, 0px)); }
 }
+
+/* Touch screens: close buttons are at least 40px square so a thumb can hit them (Apple and Google both ask for ~44px). */
+@media (pointer: coarse) {
+  button[aria-label="Close"], button[aria-label="Close dialog"] {
+    min-width: 40px; min-height: 40px; display: inline-flex; align-items: center; justify-content: center;
+  }
+}
+/* Phone: pop-up forms padded for a phone, not a desk (p-6 is 24px on each side of a 360px screen). */
+@media (max-width: 639px) {
+  .fixed.inset-0.flex.items-center.justify-center > .p-6:first-child,
+  .fixed.inset-0.flex.items-center.justify-center > :first-child > .p-6 { padding: 16px; }
+}
+/* Shown only on touch screens, where dragging doesn't work (board "Move to" lists). */
+.touch-only { display: none; }
+@media (pointer: coarse) { .touch-only { display: block; } }
