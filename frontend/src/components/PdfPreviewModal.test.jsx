@@ -67,4 +67,7 @@ test("a MAP line shows 'Available option', never a stock warning", async () => {
   act(() => root.unmount());
   await mount(<StockSplit split={{ available: 0, from_stock: 0, to_order: 911 }} testId="chip" />);
   expect($("[data-testid=chip]").textContent).toContain("Not in stock");
+  act(() => root.unmount());
+  await mount(<StockSplit split={{ available: 2, from_stock: 2, to_order: 1 }} testId="chip" />);
+  expect($("[data-testid=chip]").textContent).toBe("Only 2 free · lower by 1");
 });

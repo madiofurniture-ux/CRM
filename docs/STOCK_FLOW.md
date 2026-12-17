@@ -130,6 +130,36 @@ history ("Sold on SO-…"). The quantity does not change: the issued invoice sti
 
 Tests: `tests/test_sold_on_conversion.py`.
 
+## Never more than is free (2026-12-17)
+
+A stock item can't be put on a quotation, an order or an issued invoice for more pieces than are free to sell.
+**Free** = on hand − what confirmed orders hold (Reservation moves). The same item on several lines counts together,
+and a product set counts as its pieces.
+
+| Where | What happens |
+|---|---|
+| Quotation line (workspace, quote-lines API) | Refused (409) when a sku's quantity goes up past what is free. An older line already short can still be edited as long as its quantity doesn't go up. |
+| Quotations form, Store Walk | Checked before anything is written; the screen stops the save first and names the lines. |
+| Furniture kit → draft quotation | Not checked while drafting (a proposal); checked when it becomes an order. |
+| Clearance combo → quotation | Already refused when its pieces aren't free (unchanged). |
+| Convert quotation → sales order | Every stock line checked; refused if stock was sold since the quotation. |
+| Amend order | Free + what this order already holds; only skus whose quantity goes up. |
+| Invoice issued (Sent / Paid) | Free + what its order holds, and no more than the pieces at the invoice's site (its own, else its order's, else the default) when the company has more than one site. Drafts aren't checked. |
+| Delivery challan | Moves no stock and can't go past the ordered quantity (unchanged). |
+
+Never checked: lines bought for the order (`custom_requisition`, `catalog_specification`), MAP and D&W lines without a
+behavior, Virtual Catalogue (MV) items and lines typed by hand. To quote more than is free, put the extra pieces on a
+separate line typed by hand: it is ordered from the vendor.
+
+How others do it: Dynamics 365 Supply Chain stops issuing or invoicing past on-hand when an item's model group has
+"Physical negative inventory" off, and reserves on sales lines; Business Central has "Prevent Negative Inventory" (blocks
+posting) and a "Stockout Warning" on line entry; Salesforce has no stock in core, and Omnichannel Inventory / Commerce
+won't let a cart take more than available-to-order. MADIO blocks at the first step (the quotation) as well as at posting,
+because a quotation is shown to the customer as available stock.
+
+Code: `lc.stock_over` (pure), `server._stock_wanted`, `_stock_shortfalls`, `_stock_short_text`, `_check_form_lines_stock`;
+screens `StockSplit`, `lib/useStockCheck.js` (`toOrderNames`, `overStockMessage`). Tests: `tests/test_stock_no_oversell.py`.
+
 ## Stock counts (`stock_counts`, workflow entity `stock_count`, 2026-10-23)
 
 > An item kept in several places is counted at the place being counted: see docs/STOCK_PLACES.md.

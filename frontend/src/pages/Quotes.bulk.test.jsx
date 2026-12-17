@@ -17,7 +17,7 @@ jest.mock("@/components/WhatsAppButton", () => () => null);
 jest.mock("@/components/StageBadge", () => ({ stage }) => <span>{stage}</span>);
 jest.mock("@/components/ProductGallery", () => () => null);
 jest.mock("@/components/ProductPicker", () => ({ __esModule: true, default: () => null, StockSplit: () => null, rateFromMrp: () => 0 }));
-jest.mock("@/lib/useStockCheck", () => ({ __esModule: true, default: () => null, isSpecDivision: () => false, toOrderNames: () => [] }));
+jest.mock("@/lib/useStockCheck", () => ({ __esModule: true, default: () => null, isSpecDivision: () => false, toOrderNames: () => [], overStockMessage: () => "" }));
 jest.mock("@/components/LostReasonDialog", () => ({ useWhyLost: () => (fn) => fn({}) }));
 jest.mock("@/hooks/useWorkflow", () => ({ __esModule: true, default: () => ({ labels: ["Quoted", "Negotiation", "Won", "Lost"],
   stageOf: (s) => ({ Quoted: { terminal: false }, Negotiation: { terminal: false }, Won: { terminal: true, won: true },

@@ -6235,6 +6235,7 @@ async def normalize_quote_template(doc: dict, existing: dict | None, user: dict)
         doc.pop("version", None)
         await _refuse_won_quote_money(doc, existing, user)
         await _check_quote_stage_move(doc, existing, user)
+    await _check_form_lines_stock(doc, existing, user)
     if existing is not None and "by_user" in doc:
         # Change owner (Salesforce: Owner is a lookup to a User). A new "Prepared by" on an edit has to be one of the
         # company's active staff, so the PDF, dashboards and own / team scope all point at a real person; an unchanged
@@ -6807,6 +6808,9 @@ def _form_line_picture(src) -> str:
 # check. normalize_quote_line lets that one quote through its owner scope, so handing a quotation to someone else
 # (Prepared by) in the same save doesn't drop its lines (docs/QUOTATIONS.md "Changing Prepared by").
 _FORM_LINES_QUOTE: contextvars.ContextVar = contextvars.ContextVar("form_lines_quote", default="")
+# A furniture kit made into a draft quotation (_kit_build_quote) is a proposal: its stock lines are checked against
+# what is free when the quotation becomes an order, not while the kit is drafted (docs/STOCK_FLOW.md "Never more than is free").
+_KIT_DRAFT_QUOTE: contextvars.ContextVar = contextvars.ContextVar("kit_draft_quote", default="")
 
 
 async def _form_lines_to_quote_lines(doc: dict, user: dict) -> None:
@@ -6832,6 +6836,28 @@ async def _form_lines_to_quote_lines(doc: dict, user: dict) -> None:
         _FORM_LINES_QUOTE.reset(token)
     await db.quotes.update_one(tenancy.scope({"id": doc["id"]}, "quotes", user),
                                {"$set": {"line_items": [], "priced_by_lines": True}})
+
+
+async def _check_form_lines_stock(doc: dict, existing: dict | None, user: dict) -> None:
+    """Before the Quotations form (or Store Walk) saves its products: no stock item for more pieces than are free.
+    Checked here, before anything is written, because the form's lines are rebuilt after the quotation saves."""
+    items = doc.get("line_items")
+    if not isinstance(items, list) or doc.get("sections") or not any(_is_form_line(i) and i.get("sku") for i in items):
+        return
+    qid = (existing or {}).get("id") or ""
+    if qid and await _quote_sale(qid, user):
+        return                               # a won quotation's lines are locked and not rebuilt
+    version = int((existing or {}).get("version") or 1)
+    kept, before = [], []
+    if qid:
+        async for ln in db.quote_lines.find(tenancy.scope({"quote_id": qid, "version": version}, "quote_lines", user),
+                                            {"_id": 0, "sku": 1, "qty": 1, "behavior": 1, "from_form": 1}):
+            before.append(ln)
+            if not ln.get("from_form"):
+                kept.append(ln)              # workspace lines stay; the form's own are replaced
+    form = [{"sku": str(i.get("sku") or "").strip(), "qty": lc.money(i.get("qty")) or 1}
+            for i in items if _is_form_line(i)]
+    await _refuse_quote_over_stock(kept + form, before, doc.get("division", (existing or {}).get("division", "")), user)
 
 
 async def _form_lines_create(doc: dict, items: list, version: int, create_line, user: dict) -> None:
@@ -12457,6 +12483,77 @@ async def quotes_stock_check(payload: StockCheckIn, user: dict = Depends(get_cur
     return {"lines": split, "to_order": sum(1 for x in split if x and x["to_order"] > 0)}
 
 
+# ── Never more than is free (docs/STOCK_FLOW.md "Never more than is free") ──
+# A stock item can't go on a quotation, an order or an issued invoice for more pieces than are free to sell (on hand
+# less what confirmed orders hold). Dynamics 365 refuses to issue or invoice past on-hand when "physical negative
+# inventory" is off, and Business Central's "Prevent negative inventory" does the same; Salesforce's commerce carts
+# won't take more than is available to order. Lines bought for the order, specifications (MAP / D&W) and products
+# that aren't stock items are never checked; a set counts as its pieces.
+
+async def _stock_wanted(lines, user: dict, division: str = "") -> dict:
+    """{piece sku: qty} the stock lines ask for, sets turned into their pieces."""
+    wanted: dict = {}
+    for ln in lines or []:
+        if not isinstance(ln, dict) or not _stock_checked(ln, division):
+            continue
+        sku, qty = str(ln.get("sku") or "").strip(), lc.money(ln.get("qty"))
+        if sku and qty > 0:
+            wanted[sku] = wanted.get(sku, 0) + qty
+    return await _expand_sets(wanted, user) if wanted else {}
+
+
+async def _stock_shortfalls(lines, user: dict, division: str = "", *, before=None, held: dict | None = None,
+                            site_id: str = "") -> list:
+    """[{sku, name, wanted, free, site}] for the stock items `lines` ask for beyond what is free. `before` (the lines
+    as they were) limits the check to items whose quantity went up, so an unrelated edit to an older document is
+    never refused. `held`: pieces the document already holds. `site_id`: the site the pieces leave from (a company
+    with one site has no site check)."""
+    wanted = await _stock_wanted(lines, user, division)
+    if before is not None:
+        was = await _stock_wanted(before, user, division)
+        wanted = {k: q for k, q in wanted.items() if q > lc.money(was.get(k)) + 0.0005}
+    if not wanted:
+        return []
+    positions = await _stock_positions(user, list(wanted))
+    if not positions:
+        return []
+    items = {i["sku"]: i async for i in db.inventory.find(
+        tenancy.scope({"sku": {"$in": list(positions)}}, "inventory", user),
+        {"_id": 0, "sku": 1, "name": 1, "qty": 1, "site_stock": 1, "in_transit": 1})}
+    at_site, site_name = None, ""
+    if site_id:
+        sites = await _stock_sites(user)
+        if len(sites) > 1:
+            site = stsites.site_or_default(sites, site_id)
+            site_name = site.get("name", "")
+            at_site = {k: stsites.qty_at(it, sites, site["id"]) for k, it in items.items()}
+    rows = lc.stock_over(wanted, positions, held, at_site)
+    for r in rows:
+        r["name"] = (items.get(r["sku"]) or {}).get("name", "")
+        r["site"] = site_name if at_site is not None and lc.money(at_site.get(r["sku"])) <= r["free"] + 0.0005 else ""
+    return rows
+
+
+def _stock_short_text(rows: list, fix: str) -> str:
+    """One readable refusal: what was asked, what is free, and what to do."""
+    n = lambda x: f"{lc.money(x):g}"                                            # noqa: E731
+    parts = [f"{r.get('name') or r['sku']} ({r['sku']}): {n(r['wanted'])} asked, "
+             + (f"only {n(r['free'])} at {r['site']}" if r.get("site") else f"only {n(r['free'])} free to sell")
+             for r in rows[:5]]
+    more = f" and {len(rows) - 5} more" if len(rows) > 5 else ""
+    return f"Not enough stock: {'; '.join(parts)}{more}. {fix}"
+
+
+_QUOTE_STOCK_FIX = ("Lower the quantity, or add the extra pieces as a separate line typed by hand so they are "
+                    "ordered from the vendor.")
+
+
+async def _refuse_quote_over_stock(lines, before, division: str, user: dict) -> None:
+    rows = await _stock_shortfalls(lines, user, division, before=before)
+    if rows:
+        raise HTTPException(status_code=409, detail=_stock_short_text(rows, _QUOTE_STOCK_FIX))
+
+
 @api.get("/inventory/lookup/facets")
 async def inventory_lookup_facets(division: str = "", user: dict = Depends(get_current_user)):
     """The filter choices for the product picker: categories, vendors (code, and name for those who may see it),
@@ -12766,7 +12863,18 @@ async def normalize_invoice(doc: dict, existing: dict | None, user: dict) -> Non
         raise HTTPException(status_code=400, detail="This invoice comes from Tally; change it in Tally and it will refresh here.")
     status = doc.get("status", prev.get("status"))
     if status in ("Sent", "Paid") and not prev.get("stock_posted"):
-        doc["stock_warnings"] = await _invoice_stock_warnings(doc.get("line_items", prev.get("line_items") or []), user)
+        inv_lines = doc.get("line_items", prev.get("line_items") or [])
+        sale_id = doc.get("sale_id", prev.get("sale_id")) or ""
+        held = lc.stock_reserved(await db.stock_movements.find(tenancy.scope(
+            {"type": "Reservation", "ref_sale_id": sale_id}, "stock_movements", user),
+            {"_id": 0, "product_id": 1, "type": 1, "qty": 1}).to_list(5000)) if sale_id else None
+        site = await _invoice_site({**prev, **doc}, user)
+        short = await _stock_shortfalls(inv_lines, user, held=held, site_id=site["id"])
+        if short:                            # issuing takes the pieces off the shelf: they have to be there
+            raise HTTPException(status_code=409, detail=_stock_short_text(short, (
+                "Lower the quantity on the invoice, receive the goods first, or move the pieces to this site with "
+                "a stock transfer.")))
+        doc["stock_warnings"] = await _invoice_stock_warnings(inv_lines, user)
     total = doc.get("total", prev.get("total"))
     doc.update(lc.invoice_payment_state(total, prev.get("paid", 0), doc.get("status", prev.get("status")),
                                         prev.get("credited")))
@@ -23073,6 +23181,17 @@ async def normalize_quote_line(doc: dict, existing: dict | None, user: dict) -> 
             merged["specs"] = doc["specs"]
     if isinstance(doc.get("specs"), dict):
         doc["specs"] = await _check_spec_lists(doc["specs"], (existing or {}).get("specs") or {}, preset, user)
+    if quote and merged.get("sku") and _FORM_LINES_QUOTE.get() != merged.get("quote_id") \
+            and _KIT_DRAFT_QUOTE.get() != merged.get("quote_id") \
+            and (existing is None or any(k in doc for k in ("sku", "qty", "behavior"))):
+        # More pieces of a stock item than are free can't go on the quotation (the form's own save checked its lines
+        # before anything was written: _check_form_lines_stock).
+        others = await db.quote_lines.find(tenancy.scope(
+            {"quote_id": merged.get("quote_id"), "version": int(merged.get("version") or quote.get("version") or 1),
+             "id": {"$ne": merged.get("id") or ""}}, "quote_lines", user),
+            {"_id": 0, "sku": 1, "qty": 1, "behavior": 1}).to_list(2000)
+        await _refuse_quote_over_stock(others + [merged], others + ([existing] if existing else []),
+                                       quote.get("division", ""), user)
     await _fill_line_picture(doc, existing, user)
     await _check_line_behavior(doc, existing, user)
 
@@ -27313,6 +27432,11 @@ async def _create_sales_order_and_project(quote: dict, user: dict) -> tuple[dict
     lines = [lc.calc_line(dict(l)) for l in await _quote_lines(quote_id, user)
              if int(l.get("version") or 1) == int(quote.get("version") or 1)]
     await _resolve_behaviors(lines, quote.get("division") or "", user)     # each order line knows its type
+    short = await _stock_shortfalls(lines, user, quote.get("division") or "")
+    if short:                                # stock sold since the quotation was made, or quoted beyond what was free
+        raise HTTPException(status_code=409, detail=_stock_short_text(short, (
+            "The order can't hold pieces that aren't free. Lower the quantity on the quotation, or add the extra "
+            "pieces as a separate line typed by hand so they are ordered from the vendor, then convert again.")))
 
     existing_sales = await db.sales.find(
         tenancy.scope({}, "sales", user), {"sale_no": 1, "_id": 0}).to_list(None)
@@ -39080,11 +39204,15 @@ async def _kit_build_quote(quote: dict, plan: dict, user: dict) -> dict:
             await db.quotes.insert_one(dict(quote))
             made = quote["id"]
         quote.pop("_id", None)
-        for ln in plan["lines"]:
-            line = {"id": new_id(), "created_at": now_iso(), "quote_id": quote["id"], "rate": 0, **ln}
-            await normalize_quote_line(line, None, user)
-            tenancy.stamp(line, "quote_lines", user)
-            await db.quote_lines.insert_one(dict(line))
+        kit_token = _KIT_DRAFT_QUOTE.set(quote["id"])
+        try:
+            for ln in plan["lines"]:
+                line = {"id": new_id(), "created_at": now_iso(), "quote_id": quote["id"], "rate": 0, **ln}
+                await normalize_quote_line(line, None, user)
+                tenancy.stamp(line, "quote_lines", user)
+                await db.quote_lines.insert_one(dict(line))
+        finally:
+            _KIT_DRAFT_QUOTE.reset(kit_token)
         await _refresh_quote_totals(quote["id"], user)
         quote = await db.quotes.find_one(tenancy.scope({"id": quote["id"]}, "quotes", user), {"_id": 0}) or quote
     except BaseException:
@@ -40840,6 +40968,12 @@ async def sale_amend(sale_id: str, payload: dict, user: dict = Depends(get_curre
         if plan["problems"]:
             raise HTTPException(status_code=409, detail=" ".join(plan["problems"]))
         await _resolve_behaviors(plan["lines"], sale.get("division") or "", user)
+        short = await _stock_shortfalls(plan["lines"], user, sale.get("division") or "", before=ctx["lines"],
+                                        held=await _held_for_sale(sale_id, user))
+        if short:                            # a line grew, or was added, past what is free to sell
+            raise HTTPException(status_code=409, detail=_stock_short_text(short, (
+                "Lower the quantity, or add the extra pieces as a separate line typed by hand so they are ordered "
+                "from the vendor.")))
         new_lines = [{k: v for k, v in ln.items() if k not in ("_id", "rate_auto")} for ln in plan["lines"]]
         totals, now = plan["totals"], now_iso()
         number = count + 1

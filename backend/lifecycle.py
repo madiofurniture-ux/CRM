@@ -2122,6 +2122,28 @@ def stock_split(lines: Iterable[dict], positions: dict) -> list:
     return out
 
 
+def stock_over(wanted: dict, positions: dict, held: dict | None = None, at_site: dict | None = None) -> list:
+    """The stock items asked for beyond what is free to sell (docs/STOCK_FLOW.md "Never more than is free"):
+    [{sku, wanted, free}]. `wanted` is {sku: pieces} (sets already turned into their pieces), `positions` the
+    _stock_positions answer (available = on hand − what confirmed orders hold). `held` adds back what the document
+    being checked already holds (an order being amended, an invoice for its own order); `at_site`, when the order or
+    invoice names a site, caps it at the pieces kept there. An sku with no position is not a stock item (made to
+    order, typed by hand) and is never short."""
+    out = []
+    for sku, qty in (wanted or {}).items():
+        pos = positions.get(sku)
+        qty = money(qty)
+        if not pos or qty <= 0:
+            continue
+        free = money(pos.get("available")) + money((held or {}).get(sku))
+        if at_site is not None and sku in at_site:
+            free = min(free, money(at_site[sku]))
+        free = max(0.0, round(free, 3))
+        if qty > free + 0.0005:
+            out.append({"sku": sku, "wanted": round(qty, 3), "free": free})
+    return out
+
+
 def stock_summary(movements, inventory) -> dict:
     """On-hand per product joined to its inventory name, plus movement-type counts."""
     on_hand = stock_on_hand(movements)
