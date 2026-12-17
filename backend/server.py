@@ -41353,7 +41353,11 @@ async def purchase_order_vendor_payments(po_id: str, user: dict = Depends(get_cu
     if hide_cash:
         po = official_po(po)       # the cash part is for the admin and promoters (owner, Dec 16 2026)
     value = lc.po_payable(po)
-    return {"po_id": po_id, "po_no": po.get("po_no", ""), "value": value, **paid, "balance": round(value - paid["paid"], 2)}
+    if not _can_see_vendor_names(user):     # the supplier's name is for "See supplier names" only
+        paid["payments"] = [{k: v for k, v in r.items() if k != "vendor_name"} for r in paid["payments"]]
+    paid["payments"] = [{k: v for k, v in r.items() if k != "tenant_id"} for r in paid["payments"]]
+    return {"po_id": po_id, "po_no": po.get("po_no", ""), "status": po.get("status", ""), "value": value, **paid,
+            "balance": round(value - paid["paid"], 2)}
 
 
 @api.post("/purchase-orders/{po_id}/vendor-payments")
@@ -41373,6 +41377,10 @@ async def purchase_order_vendor_payment_create(po_id: str, payload: VendorPoPaym
     if amount <= 0:
         raise HTTPException(status_code=400, detail="Payment amount must be greater than zero")
     mode = payload.mode if payload.mode in VENDOR_PAYMENT_MODES else "Other"
+    hide_cash = not perm.has_special(user, "view_cash")
+    if hide_cash and pulse.is_cash({"mode": mode}):
+        # Cash going out is for the admin and promoters to record (owner, Dec 16 2026).
+        raise HTTPException(status_code=403, detail="Record this payment by bank, UPI or cheque")
     async with _tenant_turn(_MO_PAY_LOCKS, user):
         if payload.request_id:
             again = await db.vendor_payments.find_one(tenancy.scope({"request_id": payload.request_id}, "vendor_payments",
@@ -41381,6 +41389,10 @@ async def purchase_order_vendor_payment_create(po_id: str, payload: VendorPoPaym
                 return again
         paid = await _po_paid(po_id, user)
         balance = round(lc.po_payable(po) - paid["paid"], 2)
+        if hide_cash:
+            # Without view_cash the cap is the vendor's bill alone, so the message can't give away the cash part.
+            seen = await _po_paid(po_id, user, hide_cash=True)
+            balance = min(balance, round(lc.po_payable(official_po(po)) - seen["paid"], 2))
         if amount > balance + 0.005:
             raise HTTPException(status_code=400, detail=f"Only ₹{max(balance, 0):,.2f} is still payable on {po.get('po_no', 'this PO')}")
         kind = str(payload.kind or "").lower()
@@ -41419,6 +41431,8 @@ async def purchase_order_vendor_payment_create(po_id: str, payload: VendorPoPaym
                           note=f"Vendor payment ({kind}) ₹{amount:,.2f}")
     await _auto_queue_tally("vendor_payment", vp, user)
     vp.pop("tenant_id", None)
+    if not _can_see_vendor_names(user):
+        vp = {k: v for k, v in vp.items() if k != "vendor_name"}
     return vp
 
 
@@ -41429,6 +41443,8 @@ async def vendor_payment_cancel(payment_id: str, user: dict = Depends(get_curren
     await _require_permission("cashbook", "approve", user)
     owned = tenancy.scope({"id": payment_id, "status": "Recorded"}, "vendor_payments", user)
     vp = await db.vendor_payments.find_one(owned, {"_id": 0})
+    if vp and not perm.has_special(user, "view_cash") and pulse.is_cash({"mode": vp.get("mode")}):
+        vp = None                       # a cash payment is not shown to them, so it is not theirs to cancel
     if not vp:
         raise HTTPException(status_code=404, detail="No recorded vendor payment with that id")
     res = await db.vendor_payments.update_one(owned, {"$set": {"status": "Cancelled", "cancelled_by": user.get("name", ""),

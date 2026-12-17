@@ -81,3 +81,25 @@ API: `GET /api/finance/payables?as_of=&mask_other=`,
 Logic: `backend/payables.py` (statement totals reuse
 `backend/customer_statement.py`). Tests: `backend/tests/test_payables.py`,
 `frontend/src/components/finance/PayablesAgeing.test.jsx`.
+
+## Paying a vendor against a purchase order (Purchase Orders → Payments)
+
+Open a purchase order and press **Payments** (needs Cashbook view). The dialog shows what is payable, what has been
+paid and the balance, with every vendor payment recorded against the PO.
+
+- **Record a payment** (Cashbook create): amount, date, paid by (Bank, UPI, Cheque), advance / part / balance (or let
+  the CRM work it out), UTR or cheque number, and optionally the CRM wallet it went out of (that wallet's balance
+  moves; a wallet that follows Tally is paid in Tally). Only an Issued or Received PO takes payments, and never more
+  than the balance. The same press twice records once.
+- **Cancel** (Cashbook approve) undoes a payment recorded by mistake and gives its wallet the money back. One already
+  sent to Tally is cancelled in Tally too.
+- **Landing prices and cash** (owner, Dec 16 2026): only the admin and promoters (view_cash) see or record cash. For
+  everyone else the payable, paid and balance are the vendor's bill alone, cash payments are left out, Cash and Other
+  are not offered (the server refuses them), the "only ₹X is still payable" message uses the bill's balance, and a
+  cash payment can't be cancelled.
+- **Supplier names** stay behind "See supplier names": the payment rows carry no vendor name without it.
+
+How others do it: Salesforce has no vendor payments of its own (it leaves them to the ERP behind it); Dynamics 365
+Business Central records payments in a payment journal and applies them to the purchase invoice, with a "remaining
+amount" on the vendor ledger. MADIO borrows the apply-to-document idea (each payment sits on its PO, with the balance
+beside it) without a separate journal screen.
