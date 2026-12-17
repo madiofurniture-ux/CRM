@@ -108,8 +108,8 @@ def funnel(*, visitors: Optional[list], leads: Optional[list], quotes: Optional[
     lead_ids: dict = {}
     no_lead = 0
     if leads is not None:
-        for l in _dated_between(leads, start, end, division):
-            lead_ids[l.get("id") or id(l)] = l
+        for n, l in enumerate(_dated_between(leads, start, end, division)):
+            lead_ids[l.get("id") or f"#{n}"] = l          # a row with no id still counts once
         pool = list(leads) + list(older_leads or [])
         for q in month_quotes:
             hit = lead_for(q, pool)
@@ -119,7 +119,7 @@ def funnel(*, visitors: Optional[list], leads: Optional[list], quotes: Optional[
                 no_lead += 1
     from_earlier = sum(1 for l in lead_ids.values() if not (start <= (lc.parse_date(l.get("date")) or date.min) <= end))
     if visitors is not None:
-        seen = {v.get("id") or id(v): v for v in _dated_between(visitors, start, end, division)}
+        seen = {v.get("id") or f"#{n}": v for n, v in enumerate(_dated_between(visitors, start, end, division))}
         vpool = {v.get("id"): v for v in list(visitors) + list(older_visitors or []) if v.get("id")}
         for l in lead_ids.values():
             v = vpool.get(l.get("visitor_id"))
