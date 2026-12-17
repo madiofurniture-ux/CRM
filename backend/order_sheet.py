@@ -209,6 +209,85 @@ def summary(sheet: dict) -> dict:
             "finishes": ", ".join(" / ".join(_lines(r.get("finish"))) for r in rows[:4] if r.get("finish"))[:200]}
 
 
+# ── Reading the MAP team's Excel back in ───────────────────────────────────
+# Headings as people type them. The order sheet's own (S no | Finish | Colour | Material Quantity | PO no | Remarks),
+# or a plain item list (Item / Description | Qty | Unit), which becomes one material per row.
+_HEAD_KEYS = {
+    "finish": ("finish", "finishes", "texture", "product"),
+    "colour": ("colour", "color", "colours", "colors", "shade"),
+    "materials": ("material quantity", "materials quantity", "material qty", "materials", "material"),
+    "po_no": ("po no", "po no.", "po number", "po", "p.o. no", "p.o no", "purchase order", "po #"),
+    "remarks": ("remarks", "remark", "notes", "note", "comments"),
+    "item": ("item", "items", "description", "item description", "particulars", "product name", "item name"),
+    "qty": ("qty", "quantity", "qty.", "nos"),
+    "unit": ("unit", "uom", "units"),
+}
+
+
+def _head(cell: Any) -> str:
+    text = re.sub(r"\s+", " ", str(cell or "")).strip().lower().rstrip(":")
+    for key, names in _HEAD_KEYS.items():
+        if text in names:
+            return key
+    return ""
+
+
+def rows_from_sheet(cells: list) -> dict:
+    """The order sheet's rows from a spreadsheet's cells (po_reader.sheet_rows): the first row whose headings name
+    Finish, Colour or Material Quantity (or Item and Qty), then every row under it until a "Note:" row, which becomes
+    the note. {"rows", "note", "layout": "sheet" | "items" | ""}; nothing found gives no rows."""
+    top, cols = -1, {}
+    for i, row in enumerate(cells[:40]):
+        found = {}
+        for c, cell in enumerate(row):
+            key = _head(cell)
+            if key and key not in found:
+                found[key] = c
+        if {"finish", "colour", "materials"} & set(found) and len(found) >= 2 or {"item", "qty"} <= set(found):
+            top, cols = i, found
+            break
+    if top < 0:
+        return {"rows": [], "note": "", "layout": ""}
+    sheet_layout = bool({"finish", "colour", "materials"} & set(cols))
+
+    def at(row: list, key: str) -> str:
+        c = cols.get(key)
+        if c is None or c >= len(row):
+            return ""
+        v = row[c]
+        return f"{v:g}" if isinstance(v, float) else str(v or "")
+
+    out, note = [], ""
+    for row in cells[top + 1:]:
+        texts = [str(v).strip() for v in row if str(v).strip()]
+        if not texts:
+            continue
+        first = texts[0]
+        if re.match(r"^note\s*[:\-]", first, re.I):
+            note = _text(re.sub(r"^note\s*[:\-]\s*", "", first, flags=re.I), 300)
+            break
+        if sheet_layout:
+            # A spreadsheet reader may run a cell's lines together: "1) Pearl polo 4kg 2) ABC 2kg" is two lines.
+            materials = re.sub(r"\s+(?=\(?\d{1,2}\)\s)", "\n", at(row, "materials"))
+            raw = {"finish": at(row, "finish"), "colour": at(row, "colour"), "materials_text": materials,
+                   "po_no": at(row, "po_no"), "remarks": at(row, "remarks")}
+        else:
+            qty, unit = _num(at(row, "qty")), _text(at(row, "unit"), 10).lower()
+            name = _text(at(row, "item"), 120)
+            if not name:
+                continue
+            raw = {"finish": "", "colour": "", "materials": [{"name": name, "qty": qty, "unit": unit}],
+                   "po_no": at(row, "po_no"), "remarks": at(row, "remarks")}
+        if raw.get("materials_text", "") or raw.get("materials") or raw["finish"] or raw["colour"]:
+            out.append(raw)
+        if len(out) >= MAX_ROWS:
+            break
+    rows = clean_rows(out)
+    for r in rows:                              # new rows: the screen gives them its own ids
+        r.pop("id", None)
+    return {"rows": rows, "note": note, "layout": "sheet" if sheet_layout else "items"}
+
+
 # ── Excel, laid out like the MAP team's own sheet ──────────────────────────
 ORANGE, RED, GRID = "F79646", "FF0000", "808080"
 HEADINGS = (("S no", 7), ("Finish", 32), ("Colour", 22), ("Material Quantity", 32), ("PO no", 20))
@@ -260,6 +339,8 @@ def xlsx(sheet: dict, company: str = "") -> bytes:
             ws.cell(row=at, column=c).border = box
             ws.cell(row=at, column=c).fill = fill
         ws.row_dimensions[at].height = 26
+    from po_excel import plain_text
+    plain_text(ws)
     ws.print_options.horizontalCentered = True
     ws.page_setup.orientation = "portrait"
     ws.page_setup.fitToWidth = 1

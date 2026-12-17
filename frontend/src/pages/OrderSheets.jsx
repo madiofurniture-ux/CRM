@@ -12,7 +12,7 @@ import { downloadFile } from "@/lib/pdf";
 import {
   SHEET_COLUMNS, blankRow, isBlank, moveCell, parseClipboard, pasteInto, duplicateRow, insertRow, deleteRow, rowsForSave, printHtml,
 } from "@/lib/orderSheetGrid";
-import { ArrowLeft, Copy, FileSpreadsheet, Loader2, Plus, Printer, Save, Send, Trash2, ListPlus } from "lucide-react";
+import { ArrowLeft, Copy, FileSpreadsheet, Loader2, Plus, Printer, Save, Send, Trash2, ListPlus, Upload } from "lucide-react";
 import { toast } from "sonner";
 
 const ORANGE = "#F79646";
@@ -81,6 +81,7 @@ function SheetEditor({ sheetId }) {
   const [busy, setBusy] = useState("");
   const [dirty, setDirty] = useState(false);
   const gridRef = useRef(null);
+  const fileRef = useRef(null);
   const canEdit = canDo("inventory", isNew ? "create" : "edit");
 
   const load = useCallback((data) => {
@@ -163,6 +164,27 @@ function SheetEditor({ sheetId }) {
     toast.success(`Pasted ${block.length} row${block.length === 1 ? "" : "s"}`);
   };
 
+  // An order typed in Excel: its rows go under the ones already on the sheet, to check and save.
+  const readExcel = async (file) => {
+    if (!file) return;
+    setBusy("read");
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const { data } = await api.post("/order-sheets/read", form, { timeout: 120000 });
+      const kept = rows.filter((r) => !isBlank(r));
+      change([...kept, ...data.rows.map((r) => ({ ...blankRow(), finish: r.finish || "", colour: r.colour || "",
+        materials_text: r.materials_text || "", po_no: r.po_no || "", remarks: r.remarks || "" })), blankRow()]);
+      if (data.note && (!sheet.note || sheet.note === DEFAULT_NOTE)) setHead({ note: data.note });
+      toast.success(`Read ${data.rows.length} row${data.rows.length === 1 ? "" : "s"} from ${file.name}. Check them and save.`);
+    } catch (e) {
+      toast.error(formatApiError(e?.response?.data?.detail) || "Couldn't read that file");
+    } finally {
+      setBusy("");
+      if (fileRef.current) fileRef.current.value = "";
+    }
+  };
+
   const save = async (extra = {}) => {
     if (!sheet?.vendor_id) { toast.error("Pick the vendor this sheet goes to"); return null; }
     setBusy(extra.status === "Sent" ? "send" : "save");
@@ -225,6 +247,17 @@ function SheetEditor({ sheetId }) {
         subtitle={sheet.status === "Sent" ? `Sent${sheet.sent_by ? ` by ${sheet.sent_by}` : ""}` : "Draft"}
         actions={(
           <>
+            {canEdit && (
+              <>
+                <input ref={fileRef} type="file" className="hidden" data-testid="sheet-upload-file"
+                       accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
+                       onChange={(e) => readExcel(e.target.files?.[0])} />
+                <button type="button" className="btn-ghost text-sm" disabled={!!busy} onClick={() => fileRef.current?.click()}
+                        title="Fill the sheet from an Excel file (Finish, Colour, Material Quantity, PO no; or Item, Qty, Unit)" data-testid="sheet-upload">
+                  {busy === "read" ? <Loader2 size={15} className="animate-spin" /> : <Upload size={15} />}<span className="hidden sm:inline">Upload Excel</span>
+                </button>
+              </>
+            )}
             {!isNew && <button type="button" className="btn-ghost text-sm" onClick={excel} data-testid="sheet-excel"><FileSpreadsheet size={15} /><span className="hidden sm:inline">Excel</span></button>}
             <button type="button" className="btn-ghost text-sm" onClick={print} data-testid="sheet-print"><Printer size={15} /><span className="hidden sm:inline">Print</span></button>
             {canEdit && !isNew && sheet.status !== "Sent" && (

@@ -73,5 +73,18 @@ total when every line has the same unit (Pearl 4 kg + ABC 2 kg = 6 kg), otherwis
 - **Salesforce** has no purchasing module of its own (procurement comes from AppExchange or ERP links). Its spreadsheet-like editing is
   the CPQ *Quote Line Editor* and Lightning inline edit in list views: keyboard editing in place, add / clone / delete lines. Those
   keyboard habits are what the grid follows.
-- Left out for now: a separate approval step for the sheet itself (the PO's own sign-off still applies) and Excel upload of a whole
-  file (paste covers it).
+- Left out for now: a separate approval step for the sheet itself (the PO's own sign-off still applies).
+
+## Excel in and out (2026-12-13)
+
+- **Upload Excel** on the sheet reads an `.xlsx`, `.xls` or `.csv` into the grid, under any rows already there, to check and
+  save (`POST /order-sheets/read`; nothing is saved by the read). Two layouts are understood from their heading row: the team's own
+  (Finish | Colour | Material Quantity | PO no, the same file **Excel** downloads, so a sheet can go out and come back), or a plain
+  item list (Item / Description | Qty | Unit, with an optional PO column), where each row becomes one material. A "Note:" row at
+  the foot becomes the sheet's note when it has none of its own. Numbered material lines run together by a spreadsheet
+  ("1) Pearl polo 4kg 2) ABC 2kg") are split back. A Remarks column is read but not shown on the screen yet.
+- **Purchase orders** have an Excel download beside the PDF (`GET /purchase-orders/{id}/xlsx`, `po_excel.py`): the same lines and
+  totals, numbers as numbers and the amount as a formula, so the vendor or accounts can work in it. The cash part of a half-billed
+  PO is left out for people who don't see landing prices, as on the screen.
+- Dynamics 365's *Open in Excel* edits records live through an add-in; here the file is read into the grid and saved from there,
+  which keeps every check a save makes (PO locks, vendor, numbering).

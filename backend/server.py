@@ -62,6 +62,7 @@ import vendor_catalogue as vcat
 import pictures as picmod
 import po_import
 import order_sheet as osheet
+import po_excel
 import vendor_order_import as vo_import
 import vendor_rfq as rfq_mod
 import role_access
@@ -10242,6 +10243,20 @@ async def purchase_order_pdf(po_id: str, user: dict = Depends(get_current_user))
     )
 
 
+@api.get("/purchase-orders/{po_id}/xlsx")
+async def purchase_order_xlsx(po_id: str, user: dict = Depends(get_current_user)):
+    """The PO as an Excel file: its lines and totals, as on the PDF (po_excel.py)."""
+    await _require_permission("inventory", "view", user)
+    po = await db.purchase_orders.find_one(tenancy.scope({"id": po_id}, "purchase_orders", user), {"_id": 0})
+    if not po:
+        raise HTTPException(status_code=404, detail="Purchase order not found")
+    tenant = await db.tenants.find_one({"id": tenancy.tenant_of(user)}, {"_id": 0, "name": 1}) or {}
+    name = re.sub(r"[^A-Za-z0-9._-]+", "-", f"Purchase order {po.get('po_no') or po_id}").strip("-")
+    return Response(content=po_excel.xlsx(redact_purchase_order(po, user), tenant.get("name") or ""),
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{name}.xlsx"'})
+
+
 # ---------- Order sheets (docs/ORDER_SHEETS.md) ----------
 # The MAP team's material order to a vendor, entered like their Excel sheet: S no | Finish | Colour | Material Quantity
 # | PO no, and a note at the foot. Each row is a purchase order line; saving writes those lines onto the POs named in
@@ -10486,6 +10501,32 @@ async def order_sheet_delete(sheet_id: str, user: dict = Depends(get_current_use
     await db.order_sheets.delete_one(owned)
     await record_activity("order_sheet", sheet_id, "delete", user, before=osheet.summary(sheet))
     return {"ok": True}
+
+
+@api.post("/order-sheets/read")
+async def order_sheet_read(file: UploadFile = File(...), user: dict = Depends(get_current_user)):
+    """An order sheet typed in Excel (.xlsx, .xls or .csv), read into rows for the grid: the MAP team's own layout
+    (Finish | Colour | Material Quantity | PO no) or a plain item list (Item | Qty | Unit). Nothing is saved: the rows
+    go into the sheet on screen, to check and save. It saves nothing, so making or changing a sheet is enough."""
+    await _require_any_action("inventory", ("create", "edit"), user)
+    raw = await file.read(po_reader.MAX_BYTES + 1)
+    if not raw:
+        raise HTTPException(status_code=400, detail="The file is empty.")
+    if len(raw) > po_reader.MAX_BYTES:
+        raise HTTPException(status_code=413, detail="That file is over 15 MB.")
+    kind = po_reader.sniff_sheet(raw, file.filename or "")
+    if not kind:
+        raise HTTPException(status_code=415, detail="Upload an Excel sheet (.xlsx, .xls) or a .csv file.")
+    try:
+        cells, _pics = await asyncio.to_thread(po_reader.sheet_rows, raw, kind)
+    except po_reader.ReadError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    got = osheet.rows_from_sheet(cells)
+    if not got["rows"]:
+        raise HTTPException(status_code=422, detail="No rows could be read. Check the sheet has a heading row "
+                                                    "(Finish, Colour, Material Quantity, PO no, or Item and Qty) "
+                                                    "above the rows.")
+    return got
 
 
 @api.get("/order-sheets/{sheet_id}/xlsx")
