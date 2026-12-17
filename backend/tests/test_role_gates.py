@@ -110,7 +110,8 @@ def _headers(who):
     return {"Authorization": "Bearer " + auth.create_token(uid, who, role)}
 
 
-PAY = {"date": "2026-10-02", "amount": 111, "against_sale_id": "s1"}
+# By bank: a cash ("Other", the model default) receipt is the admin's and promoters' alone (test_cash_receipts_admin_only.py).
+PAY = {"date": "2026-10-02", "amount": 111, "against_sale_id": "s1", "mode": "Bank"}
 SPLIT = {"payment_mode": "BANK_TRANSFER", "receipt_date": "2026-10-02",
          "bank_transfer_component": {"taxable_amount": 1000, "gst_rate": 18}}
 LOG = {"project_id": "p1", "log_date": "2026-10-02", "supervisor_name": "X", "work_completed_today": "Boxed up"}

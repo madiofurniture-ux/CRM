@@ -168,3 +168,10 @@ test("the app follows the page, and Daily Planner's home is Team", () => {
   expect(appForPage(apps, "", "expenses").id).toBe("finance");
   expect(appForPage(apps, "stock", "nowhere").id).toBe("stock");              // a page no app lists keeps the chosen app
 });
+
+test("Petty Cash sits next to Wallets & Cashbooks, and buying shares one strip", () => {
+  expect(TAB_GROUPS.cashbook[0]).toBe("petty");
+  expect(TAB_GROUPS["purchase-orders"]).toEqual(["manufacturer-orders", "procurement"]);
+  const ids = NAV.map((n) => n.id);
+  expect(ids.indexOf("petty")).toBe(ids.indexOf("cashbook") + 1);
+});

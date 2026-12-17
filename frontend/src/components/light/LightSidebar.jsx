@@ -39,8 +39,8 @@ const SECTIONS = [
   { label: "Team", ids: ["attendance", "payroll", "roles"] },
   { label: "Reports", ids: ["reports", "executive", "record-chain"] },
   { label: "Delivery", ids: ["projects", "dwsurvey", "service", "outstanding"] },
-  { label: "Inventory", ids: ["inventory", "stock-ledger", "purchase-orders", "manufacturer-orders", "inv-analytics"] },
-  { label: "Finance", ids: ["expenses", "cashbook", "pnl", "project-pnl", "finance-payments", "invoice-gen", "incentives", "petty"] },
+  { label: "Inventory", ids: ["inventory", "stock-ledger", "purchase-orders", "manufacturer-orders", "procurement", "inv-analytics"] },
+  { label: "Finance", ids: ["expenses", "cashbook", "petty", "pnl", "project-pnl", "finance-payments", "invoice-gen", "incentives"] },
   { label: "Admin", ids: ["data-centre", "discussions", "audit-trail", "workflows", "flows", "go-live"] },
 ];
 

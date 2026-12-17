@@ -61,10 +61,13 @@ export const TAB_GROUPS = {
   catalogues: ["virtual-catalogue", "architect-studio", "vendor-brochures", "samples"],
   service: ["feedback"],
   inventory: ["product-sets", "map-materials", "inv-analytics"],
+  // All buying in one place (owner's choice, Dec 17 2026): the Purchase Orders page lists vendor orders and vendor
+  // quote requests too ("All buying", components/purchasing/AllBuying.jsx); each keeps its own page on this strip.
   "purchase-orders": ["manufacturer-orders", "procurement"],
   "stock-transfers": ["stock-counts", "stock-ledger"],
   "invoice-gen": ["finance-payments", "eway-bills"],
-  cashbook: ["expenses", "tally", "petty"],
+  // Petty Cash right after Wallets & Cashbooks (owner's choice, Dec 17 2026).
+  cashbook: ["petty", "expenses", "tally"],
   pnl: ["project-pnl", "incentives"],
   attendance: ["payroll"],
   "sales-charts": ["sales-dashboard"],
@@ -101,7 +104,7 @@ export function launcherSections(apps, visible) {
 // Words people search by that aren't in a page's name, so "e-way", "GRN" or "wallet" find the right page.
 export const PAGE_KEYWORDS = {
   "invoice-gen": "gst tax invoice", "eway-bills": "e-way eway bill ewb transport vehicle extend", "delivery-challans": "e-way eway bill dispatch challan dc",
-  "goods-receipts": "grn receive receiving inward vendor bill", "purchase-orders": "po buy buying vendor supplier",
+  "goods-receipts": "grn receive receiving inward vendor bill", "purchase-orders": "po buy buying vendor supplier vendor order rfq procurement all buying",
   "manufacturer-orders": "vendor supplier factory", procurement: "rfq vendor supplier quote",
   "stock-transfers": "transfer move godown bollaram kondapur site", inventory: "stock items product godown",
   cashbook: "wallet cash bank", expenses: "money request reimbursement advance", petty: "cash petty",

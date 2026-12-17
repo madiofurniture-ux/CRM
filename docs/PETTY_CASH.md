@@ -201,3 +201,9 @@ few entries first (one with GST, one on a project) and check them in Tally.
   - `backend/tests/test_petty_cash_tally.py`, `backend/tests/test_petty_tally_gst_costcentre.py`.
   - `frontend/src/components/finance/pettyCash.test.jsx`.
   - `backend/tests/test_petty_cash_links.py`, `frontend/src/components/finance/pettyCashLinks.test.jsx`.
+
+## Where it sits (Dec 17 2026)
+
+Petty Cash now sits right after Wallets & Cashbooks in every menu (side menu, bottom strip, shortcut codes) and is
+the first tab on the Cash strip, because petty cash is a small cashbook. Salesforce keeps related lists next to their
+parent record; Dynamics groups petty cash with cash and bank journals. Same idea: one place for cash.
