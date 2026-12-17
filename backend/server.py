@@ -153,6 +153,7 @@ import flows as flowlib
 import analytics as an
 import analytics_plus as ap
 import business_pulse as pulse
+import home_overview as home_ov
 import voice_lead
 import lead_chat
 import expenses as ex
@@ -19843,6 +19844,94 @@ async def analytics_division_metrics(user: dict = Depends(get_current_user)):
     return out
 
 
+@api.get("/home/overview")
+async def home_overview(division: str = "", user: dict = Depends(get_current_user)):
+    """The top of Home (home_overview.py, docs/HOME_OVERVIEW.md): this month from visitor to payment, four money
+    totals and the cards worth a look. Every part follows the caller's own access: a step, total or card they may not
+    open is left out, never shown as zero. "We owe vendors" is purchase cost, so it needs landing-price access as well
+    as company-wide Cashbook (owner, Dec 16 2026); its cash part only for view_cash holders."""
+    from datetime import timedelta
+    if division and division not in lc.DIVISIONS:
+        raise HTTPException(status_code=400, detail=f"Unknown division '{division}'")
+    roles = await _roles_for(user)
+    today = _ist_today()
+    start, end, prev_start, prev_end = home_ov.month_bounds(today)
+
+    async def scoped(coll: str, module: str, owner_field: str, query: dict, projection: dict) -> Optional[list]:
+        if not perm.can(user, roles, module, "view"):
+            return None
+        q = dict(query)
+        owners = await _scope_owners(user, roles, module)
+        if owners is not None:
+            q[owner_field] = {"$in": owners}
+        q = _merge_visibility(q, _division_clause(user, roles, module))
+        return await db[coll].find(tenancy.scope(q, coll, user), {"_id": 0, **projection}).to_list(20000)
+
+    month = {"date": {"$gte": start.isoformat()}}
+    when = {"date": 1, "division": 1, "divisions": 1}
+    sale_p = {**when, "id": 1, "value": 1, "balance": 1, "status": 1, "stage": 1, "delivery_status": 1,
+              "fulfilment_status": 1}
+    visitors, leads, quotes, sales = await asyncio.gather(
+        scoped("visitors", "visitors", "attend_person", month, when),
+        scoped("leads", "leads", "assigned_to", month, when),
+        scoped("quotes", "quotes", "by_user", month, when),
+        scoped("sales", "sales", "by_user", {"date": {"$gte": prev_start.isoformat()}}, sale_p))
+    out: dict = {"today": today.isoformat(), "division": division,
+                 "funnel": home_ov.funnel(visitors=visitors, leads=leads, quotes=quotes, sales=sales,
+                                          start=start, end=end, division=division),
+                 "money": {}, "attention": []}
+    money = out["money"]
+    if sales is not None:
+        money["booked"] = home_ov.booked(sales, start=start, end=end, prev_start=prev_start, prev_end=prev_end,
+                                         division=division)
+    try:
+        await _require_any_permission(RECEIPT_MODULES, "view", user, company_wide=True)
+        owing = await db.sales.find(tenancy.scope({"balance": {"$gt": 0}}, "sales", user), sale_p).to_list(20000)
+        money["customers_owe"] = home_ov.customers_owe(owing, today=today, division=division)
+    except HTTPException:
+        pass
+    if _can_see_cost_prices(user) and not division:
+        try:
+            cred = await creditors_ageing(as_of="", mask_other=False, user=user)
+            t = cred.get("totals") or {}
+            money["vendors_owed"] = {"value": round(lc.money(t.get("owed"))), "on_order": round(lc.money(t.get("on_order"))),
+                                     "cash_hidden": bool(cred.get("privacy"))}
+        except HTTPException:
+            pass
+    try:
+        ref = await list_referral_payouts(status="", architect_id="", user=user)
+        rows = [r for r in ref.get("rows") or [] if not division or lc.norm_division(r.get("division")) == division]
+        money["commissions"] = {"payable_now": round(sum(lc.money(r.get("payable_now")) for r in rows)),
+                                "pending": round(sum(lc.money(r.get("share")) for r in rows if r.get("status") != "Paid"))}
+    except HTTPException:
+        pass
+
+    cold = risks = keen = None
+    if perm.can(user, roles, "quotes", "view") or perm.can(user, roles, "leads", "view"):
+        try:
+            cold = home_ov.cold_quotes((await _going_cold(user, division=division)).get("rows") or [])
+        except HTTPException:
+            cold = None
+    soon = (today + timedelta(days=home_ov.RISK_DAYS)).isoformat()
+    orders = await scoped("manufacturer_orders", "vendor-orders", "by_user",
+                          {"status": {"$in": list(home_ov.VENDOR_NOT_READY)}, "promised_date": {"$nin": ["", None], "$lte": soon}},
+                          {"id": 1, "order_code": 1, "vendor_code": 1, "status": 1, "promised_date": 1, "sale_id": 1,
+                           "division": 1})
+    if orders is not None:
+        risks = home_ov.vendor_risks(orders, today=today, division=division)
+    if perm.can(user, roles, "quotes", "view"):
+        week_ago = (today - timedelta(days=7)).isoformat()
+        shares = await db.quote_shares.find(tenancy.scope({"last_viewed_at": {"$gte": week_ago}}, "quote_shares", user),
+                                            {"_id": 0, "quote_id": 1, "opens": 1}).to_list(5000)
+        ids = list({s.get("quote_id") for s in shares if s.get("quote_id")})
+        mine = await scoped("quotes", "quotes", "by_user", {"id": {"$in": ids}},
+                            {"id": 1, "quote_no": 1, "customer": 1, "stage": 1, "status": 1, "grand_total": 1,
+                             "value": 1, "division": 1, "divisions": 1}) if ids else []
+        keen = home_ov.keen_quotes(mine or [], shares, today=today, division=division)
+    out["attention"] = home_ov.attention(cold=cold, risks=risks, keen=keen)
+    return out
+
+
 @api.get("/analytics/tracker")
 async def analytics_tracker(division: str = "MAP", start: str = "", end: str = "",
                             user: dict = Depends(get_current_user)):
@@ -34110,7 +34199,9 @@ async def public_quote_pdf(token: str, download: bool = False):
                                  "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
     owned = tenancy.scope({"id": share["id"]}, "quote_shares", viewer)
     now = now_iso()
-    update = {"$inc": {"views": 1}, "$set": {"last_viewed_at": now}}
+    # `opens` keeps the last 50 times, so Home can see a customer opening the quotation again and again this week
+    # (home_overview.keen_quotes); `views` stays the running count.
+    update = {"$inc": {"views": 1}, "$set": {"last_viewed_at": now}, "$push": {"opens": {"$each": [now], "$slice": -50}}}
     if wac.should_log_view(share):
         update["$set"]["last_logged_view_at"] = now
         entry = {"at": now, "by": "Customer", "by_id": "", "kind": "quote-viewed",
