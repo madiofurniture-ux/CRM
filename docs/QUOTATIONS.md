@@ -747,3 +747,20 @@ per GST, place of supply), and text starting with "=" is kept as text, never run
 Left for later: D&W invoices made from an order bill to 2 decimals of sft and don't round down as the quotation does;
 Telugu and Hindi text prints as boxes (the PDF fonts have no Indian scripts); expired quotations can still be
 converted.
+
+## Deal health and readiness
+
+From the MADIO CRM redesign page (Dec 17 2026). An open quotation's page shows, under its stage path:
+
+- **Deal health**: Good, Fair or Poor with the reasons. Fair after 7 days with no call, visit, WhatsApp, note or
+  follow-up task done (calls on its lead or customer count), after 3 revisions, or when the offer runs out within
+  3 days. Poor after 14 quiet days, 45 days since it was raised, or once the offer has run out. Also a highlight.
+- **Next step**: one plain line (call today, revise the offer, what an order still needs, or ask for the order).
+- **Stage tip**: what to do at this stage (New, Qualified, Quoted, Negotiation).
+- **Needed before sales order**: customer linked, GSTIN (business buyers only), delivery address, discount approved,
+  offer still valid. Advice only: Convert is not blocked. After it's won, the side panel shows the order money,
+  vendor POs, invoices, project and the architect's share as before.
+
+Salesforce Path (key fields and guidance per stage) and Dynamics business process flows (fields each stage needs,
+optionally blocking) are the models; Einstein opportunity scores need paid add-ons, so the rating here is rules.
+Nothing in the panel reads prices, costs or cash (backend/quote_health.py).
