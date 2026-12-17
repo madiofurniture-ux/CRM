@@ -103,6 +103,7 @@ import attendance_rules as ar
 import work_schedule as ws
 import stock_flow as stockflow
 import stock_counts as scx
+import stock_sites as stsites
 import stock_sold_out as sso
 import product_sets as psets
 import fulfilment as ffl
@@ -4393,6 +4394,21 @@ async def normalize_inventory(doc: dict, existing: dict | None, user: dict) -> N
 
     for field, label in (("qty", "Quantity"), ("cost", "Cost"), ("mrp", "MRP")):
         _inv_num(doc, field, label)
+    doc.pop("in_transit", None)            # only a transfer moves pieces onto the road (docs/STOCK_SITES.md)
+    if "site_stock" in doc or (doc.get("qty") is not None and (existing or {}).get("site_stock")):
+        # Pieces kept at the other sites: tidied, and never more than is in stock less what is on the way.
+        qty = doc["qty"] if doc.get("qty") is not None else (existing or {}).get("qty", 0)
+        transit = (existing or {}).get("in_transit") or 0
+        if "site_stock" in doc:
+            try:
+                doc["site_stock"] = stsites.clean_site_stock(doc.get("site_stock"), await _stock_sites(user), qty,
+                                                             transit)
+            except ValueError as err:
+                raise HTTPException(status_code=400, detail=str(err))
+        else:
+            kept = stsites.trim_site_stock(existing["site_stock"], qty, transit)
+            if kept != existing["site_stock"]:
+                doc["site_stock"] = kept
     if any(f in doc for f in ("places", "qty", "location")):
         # Pieces kept in other places: tidied, and never more than is in stock (docs/STOCK_PLACES.md).
         main = doc["location"] if doc.get("location") is not None else (existing or {}).get("location", "")
@@ -9785,6 +9801,272 @@ async def stock_count_stage(count_id: str, payload: dict, user: dict = Depends(g
     return await _sc_view(rec, user)
 
 
+# ---------- Stock sites and transfers (stock_sites.py, docs/STOCK_SITES.md) ----------
+# Sites (Kondapur showroom, Bollaram godown) are a company setting (`stock_sites`), not the attendance `sites`
+# (work locations for check-in). An item's `qty` stays the stock of record; `site_stock` holds the pieces at the
+# non-default sites, `in_transit` the pieces on a dispatched transfer, the default site the rest. A transfer moves
+# pieces between two sites: Draft -> Dispatched (on the way) -> Received, or Draft -> Cancelled. Its ledger rows are a
+# Transfer out + Receipt in pair (net 0, as the Stock Ledger's own Transfer), recorded without moving `qty`.
+_STOCK_TRANSFER_LOCKS: dict = {}
+
+
+async def _stock_sites(user: dict) -> list:
+    saved = await db.settings.find_one(tenancy.scope({"key": stsites.SETTINGS_KEY}, "settings", user), {"_id": 0})
+    return stsites.sites_of(saved)
+
+
+@api.get("/stock-sites")
+async def stock_sites_get(user: dict = Depends(get_current_user)):
+    await _require_permission("inventory", "view", user)
+    return {"sites": await _stock_sites(user)}
+
+
+@api.put("/stock-sites")
+async def stock_sites_put(payload: dict, user: dict = Depends(require_admin)):
+    """Save the company's sites. A site that still holds stock, or is on an open transfer, can't be removed, and the
+    default site can't change while stock is split across sites (the default holds "the rest")."""
+    before = await _stock_sites(user)
+    try:
+        sites = stsites.clean_sites(payload.get("sites"), before)
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+    kept = {s["id"] for s in sites}
+    gone = [s for s in before if s["id"] not in kept]
+    split = await db.inventory.count_documents(tenancy.scope(
+        {"$or": [{"site_stock.qty": {"$gt": 0}}, {"in_transit": {"$gt": 0}}]}, "inventory", user))
+    if stsites.default_site(sites)["id"] != stsites.default_site(before)["id"] and split:
+        raise HTTPException(status_code=400, detail=(
+            "Stock is split across sites, so the main site can't change. Move it back to the main site first."))
+    for s in gone:
+        if s.get("default") and split:
+            raise HTTPException(status_code=400, detail=f"{s['name']} is the main site and stock is split; keep it")
+        held = await db.inventory.count_documents(tenancy.scope(
+            {"site_stock": {"$elemMatch": {"site_id": s["id"], "qty": {"$gt": 0}}}}, "inventory", user))
+        moving = await db.stock_transfers.count_documents(tenancy.scope(
+            {"status": {"$in": list(stsites.OPEN)}, "$or": [{"from_site": s["id"]}, {"to_site": s["id"]}]},
+            "stock_transfers", user))
+        if held or moving:
+            raise HTTPException(status_code=400, detail=(
+                f"{s['name']} still holds stock or is on an open transfer, so it can't be removed"))
+    await db.settings.update_one(
+        tenancy.scope({"key": stsites.SETTINGS_KEY}, "settings", user),
+        {"$set": tenancy.stamp({"key": stsites.SETTINGS_KEY, "sites": sites}, "settings", user)}, upsert=True)
+    await record_activity("settings", stsites.SETTINGS_KEY, "update", user, before={"sites": before},
+                          after={"sites": sites})
+    return {"sites": sites}
+
+
+_TR_ITEM_FIELDS = {"_id": 0, "id": 1, "sku": 1, "name": 1, "unit": 1, "qty": 1, "site_stock": 1, "in_transit": 1,
+                   "status": 1}
+
+
+async def _tr_or_404(transfer_id: str, user: dict) -> dict:
+    tr = await db.stock_transfers.find_one(tenancy.scope({"id": transfer_id}, "stock_transfers", user), {"_id": 0})
+    if not tr:
+        raise HTTPException(status_code=404, detail="Transfer not found")
+    return tr
+
+
+async def _tr_items(ids, user: dict) -> dict:
+    rows = await db.inventory.find(tenancy.scope({"id": {"$in": list(ids)}}, "inventory", user),
+                                   _TR_ITEM_FIELDS).to_list(stsites.MAX_LINES)
+    return {r["id"]: r for r in rows}
+
+
+async def _tr_shape(payload: dict, user: dict, sites: list) -> dict:
+    """From / to sites and the lines of a draft, checked; each line carries the item's code, name and unit."""
+    ids = {s["id"] for s in sites}
+    frm, to = str(payload.get("from_site") or ""), str(payload.get("to_site") or "")
+    if frm not in ids or to not in ids:
+        raise HTTPException(status_code=400, detail="Pick the site the stock leaves and the site it goes to")
+    if frm == to:
+        raise HTTPException(status_code=400, detail="The two sites must be different")
+    raw = [dict(l) for l in payload.get("lines") or [] if isinstance(l, dict)]
+    by_code = {str(l.get("sku") or "").strip() for l in raw if not l.get("inventory_id") and l.get("sku")}
+    if by_code:   # a line may name the stock code instead of the item id (the screen's search gives codes)
+        found = await db.inventory.find(tenancy.scope({"sku": {"$in": list(by_code)}}, "inventory", user),
+                                        {"_id": 0, "id": 1, "sku": 1}).to_list(stsites.MAX_LINES + 1)
+        ids_by_code = {r["sku"]: r["id"] for r in found}
+        for l in raw:
+            if not l.get("inventory_id") and l.get("sku"):
+                l["inventory_id"] = ids_by_code.get(str(l["sku"]).strip(), "?" + str(l["sku"]))
+    try:
+        lines = stsites.clean_lines(raw)
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+    items = await _tr_items([l["inventory_id"] for l in lines], user)
+    missing = [l["inventory_id"] for l in lines if l["inventory_id"] not in items]
+    if missing:
+        raise HTTPException(status_code=400, detail="An item on the transfer wasn't found in stock")
+    for l in lines:
+        it = items[l["inventory_id"]]
+        l.update({"sku": it.get("sku", ""), "name": it.get("name", ""), "unit": it.get("unit") or "pcs"})
+    return {"from_site": frm, "to_site": to, "lines": lines,
+            "note": str(payload.get("note") or "").strip()[:500],
+            "date": str(payload.get("date") or "").strip()[:10] or lc.today_iso()}
+
+
+def _tr_view(tr: dict, sites: list, items: dict | None = None) -> dict:
+    names = {s["id"]: s["name"] for s in sites}
+    out = {**tr, "from_name": names.get(tr.get("from_site"), tr.get("from_site", "")),
+           "to_name": names.get(tr.get("to_site"), tr.get("to_site", "")),
+           "pieces": round(sum(lc.money(l.get("qty")) for l in tr.get("lines") or []), 3)}
+    if items is not None and tr.get("status") == "Draft":
+        out["lines"] = [{**l, "at_source": stsites.qty_at(items[l["inventory_id"]], sites, tr["from_site"])
+                         if l["inventory_id"] in items else 0} for l in tr.get("lines") or []]
+    return out
+
+
+@api.get("/stock-transfers")
+async def stock_transfers_list(status: str = "open", user: dict = Depends(get_current_user)):
+    """Transfers newest first: "open" (Draft / Dispatched), "all", or one status."""
+    await _require_permission("inventory", "view", user)
+    q: dict = {}
+    if status == "open":
+        q["status"] = {"$in": list(stsites.OPEN)}
+    elif status in stsites.STATUSES:
+        q["status"] = status
+    rows, sites = await asyncio.gather(
+        db.stock_transfers.find(tenancy.scope(q, "stock_transfers", user), {"_id": 0}).sort(
+            lc.list_order("stock_transfers")).to_list(500),
+        _stock_sites(user))
+    return {"rows": [_tr_view(r, sites) for r in rows], "sites": sites}
+
+
+@api.get("/stock-transfers/{transfer_id}")
+async def stock_transfer_get(transfer_id: str, user: dict = Depends(get_current_user)):
+    await _require_permission("inventory", "view", user)
+    tr, sites = await asyncio.gather(_tr_or_404(transfer_id, user), _stock_sites(user))
+    items = await _tr_items([l["inventory_id"] for l in tr.get("lines") or []], user)
+    return _tr_view(tr, sites, items)
+
+
+@api.post("/stock-transfers")
+async def stock_transfer_create(payload: dict, user: dict = Depends(get_current_user)):
+    """A Draft transfer. Nothing moves until it is dispatched. A `request_id` saves it once."""
+    await _require_permission("inventory", "create", user)
+    sites = await _stock_sites(user)
+    shaped = await _tr_shape(payload, user, sites)
+    rid = str(payload.get("request_id") or "")[:80]
+    async with _tenant_turn(_STOCK_TRANSFER_LOCKS, user):
+        if rid:
+            again = await db.stock_transfers.find_one(
+                tenancy.scope({"request_id": rid}, "stock_transfers", user), {"_id": 0})
+            if again:
+                return _tr_view(again, sites)
+        today = lc.today_iso()
+        existing = await db.stock_transfers.find(tenancy.scope({}, "stock_transfers", user),
+                                                 {"_id": 0, "transfer_no": 1}).to_list(50000)
+        no = await _claim_series_no("stock_transfers", "transfer_no",
+                                    stsites.next_transfer_no(existing, fy_of(today)), user)
+        doc = {"id": new_id(), "transfer_no": no, "fy": fy_of(today), "status": "Draft", **shaped,
+               "request_id": rid, "created_at": now_iso(), "updated_at": now_iso(),
+               "by_user": user.get("name", ""), "by_user_id": user.get("id", "")}
+        tenancy.stamp(doc, "stock_transfers", user)
+        await db.stock_transfers.insert_one(dict(doc))
+    doc.pop("_id", None)
+    await record_activity("stock_transfer", doc["id"], "create", user, after=doc)
+    return _tr_view(doc, sites)
+
+
+@api.put("/stock-transfers/{transfer_id}")
+async def stock_transfer_update(transfer_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    """Change a Draft: sites, lines, date, note. A dispatched transfer is fixed."""
+    await _require_permission("inventory", "edit", user)
+    sites = await _stock_sites(user)
+    shaped = await _tr_shape(payload, user, sites)
+    tr = await _tr_or_404(transfer_id, user)
+    res = await db.stock_transfers.update_one(
+        tenancy.scope({"id": transfer_id, "status": "Draft"}, "stock_transfers", user),
+        {"$set": {**shaped, "updated_at": now_iso()}})
+    if not res.matched_count:
+        raise HTTPException(status_code=409, detail=f"This transfer is {tr.get('status')}; only a draft can change")
+    rec = {**tr, **shaped}
+    await record_activity("stock_transfer", transfer_id, "update", user, before=tr, after=rec)
+    return _tr_view(rec, sites)
+
+
+async def _tr_set_item(item: dict, change: dict, user: dict) -> bool:
+    """Write an item's site_stock / in_transit only if its quantity and split are as read (else someone moved it)."""
+    cond = {"id": item["id"], "qty": item.get("qty"),
+            "in_transit": item.get("in_transit") if item.get("in_transit") else {"$in": [None, 0, 0.0]}}
+    res = await db.inventory.update_one(tenancy.scope(cond, "inventory", user),
+                                        {"$set": {**change, "updated_at": now_iso()}})
+    return bool(res.matched_count)
+
+
+async def _tr_ledger(tr: dict, line: dict, item: dict, frm: str, to: str, user: dict, step: str) -> None:
+    """One Transfer out of `frm` and the matching Receipt into `to` (net 0), recorded without moving `qty`."""
+    base = {"product_id": item.get("sku", ""), "qty": lc.money(line["qty"]), "unit": line.get("unit") or "pcs",
+            "inventory_id": item["id"], "stock_transfer_id": tr["id"], "source_doc": tr.get("transfer_no", ""),
+            "date": lc.today_iso()}
+    await _post_stock_move({**base, "type": "Transfer", "warehouse": frm, "to_warehouse": to,
+                            "reason": f"{step}: {tr.get('transfer_no', '')}"}, user, apply_qty=False)
+    await _post_stock_move({**base, "type": "Receipt", "warehouse": to, "to_warehouse": "",
+                            "reason": f"Transfer from {frm}: {tr.get('transfer_no', '')}"}, user, apply_qty=False)
+
+
+@api.post("/stock-transfers/{transfer_id}/stage")
+async def stock_transfer_stage(transfer_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    """Dispatched (the pieces leave the source site and are on the way; refused if the source hasn't enough),
+    Received (they reach the destination) or Cancelled (a draft only). Edit grant on stock."""
+    await _require_permission("inventory", "edit", user)
+    to = str(payload.get("stage") or "").strip().capitalize()
+    sites = await _stock_sites(user)
+    names = {s["id"]: s["name"] for s in sites}
+    async with _tenant_turn(_STOCK_TRANSFER_LOCKS, user):
+        tr = await _tr_or_404(transfer_id, user)
+        frm_st = tr.get("status")
+        allowed = {"Draft": ("Dispatched", "Cancelled"), "Dispatched": ("Received",)}.get(frm_st, ())
+        if to not in allowed:
+            raise HTTPException(status_code=400, detail=f"A transfer that is {frm_st} can't move to {to or 'that step'}")
+        at, name = now_iso(), user.get("name", "")
+        lines = tr.get("lines") or []
+        if to == "Cancelled":
+            extra = {"cancelled_at": at, "cancelled_by": name}
+        else:
+            for s in (tr["from_site"], tr["to_site"]):
+                if s not in names:
+                    raise HTTPException(status_code=400, detail="A site on this transfer was removed")
+            async with _tenant_turn(_STOCK_MOVE_LOCKS, user):
+                items = await _tr_items([l["inventory_id"] for l in lines], user)
+                if to == "Dispatched":
+                    short = stsites.short_at_source(lines, items, sites, tr["from_site"])
+                    if short:
+                        s0 = short[0]
+                        raise HTTPException(status_code=400, detail=(
+                            f"{names[tr['from_site']]} has {s0['there']:g} of {s0['name'] or s0['sku']}, "
+                            f"so {s0['wanted']:g} can't go"))
+                for l in lines:
+                    it = items.get(l["inventory_id"])
+                    if not it:
+                        raise HTTPException(status_code=400, detail="An item on this transfer was deleted")
+                    q = lc.money(l["qty"])
+                    if to == "Dispatched":
+                        change = stsites.after_move(it, sites, tr["from_site"], -q, transit=q)
+                    else:
+                        change = stsites.after_move(it, sites, tr["to_site"], q, transit=-q)
+                    if not await _tr_set_item(it, change, user):
+                        raise HTTPException(status_code=409, detail="Stock changed meanwhile. Try again.")
+                    if to == "Dispatched":
+                        await _tr_ledger(tr, l, it, names[tr["from_site"]], stsites.IN_TRANSIT, user, "Dispatched")
+                    else:
+                        await _tr_ledger(tr, l, it, stsites.IN_TRANSIT, names[tr["to_site"]], user, "Received")
+            key = to.lower()
+            extra = {f"{key}_at": at, f"{key}_by": name}
+            if to == "Received" and payload.get("note"):
+                extra["receive_note"] = str(payload["note"]).strip()[:500]
+        res = await db.stock_transfers.update_one(
+            tenancy.scope({"id": transfer_id, "status": frm_st}, "stock_transfers", user),
+            {"$set": {"status": to, "updated_at": at, **extra}})
+        if not res.matched_count:
+            raise HTTPException(status_code=409, detail="This transfer changed meanwhile. Reload and try again.")
+    rec = {**tr, "status": to, **extra}
+    await record_activity("stock_transfer", transfer_id, to.lower(), user, before={"status": frm_st},
+                          after={"status": to, **extra})
+    return _tr_view(rec, sites)
+
+
 _PO_CRUD = make_crud(api, "purchase-orders", "purchase_orders", PurchaseOrderCreate, PurchaseOrder,
           module="inventory", owner_field="by_user", normalize=normalize_purchase_order,
           redact=redact_purchase_order, after_delete=_po_after_delete, after_write=_po_after_write,
@@ -10945,7 +11227,8 @@ async def _bump_item_qty(sku: str, delta: float, user: dict) -> None:
     if sku and delta:
         item = await db.inventory.find_one_and_update(
             tenancy.scope({"sku": sku}, "inventory", user), {"$inc": {"qty": round(delta, 3)}},
-            projection={"_id": 0, "id": 1, "qty": 1, "places": 1, "status": 1}, return_document=True)
+            projection={"_id": 0, "id": 1, "qty": 1, "places": 1, "status": 1, "site_stock": 1, "in_transit": 1},
+            return_document=True)
         # The last piece went out (an issued sales invoice, a project issue): the item reads Sold, with the status it
         # had kept beside it so stock coming back puts it back on sale (docs/PRODUCT_SETS_AND_SAMPLES.md).
         if item and delta < 0 and lc.money(item.get("qty")) <= 0 and item.get("status") in SOLD_BY_ORDER_FROM:
@@ -10962,6 +11245,13 @@ async def _bump_item_qty(sku: str, delta: float, user: dict) -> None:
             pos = (await _stock_positions(user, [sku])).get(sku) or {}
             if lc.money(pos.get("available", item.get("qty"))) > 0:
                 await _unmark_sold_by_orders(item["id"], user, note="Stock back on sale")
+        # Stock fell below what the other sites hold (docs/STOCK_SITES.md): the main site's rest went first, then
+        # pieces come off the other sites. Pieces on the way on a transfer are never taken.
+        if item and item.get("site_stock"):
+            kept = stsites.trim_site_stock(item["site_stock"], item.get("qty"), item.get("in_transit"))
+            if kept != item["site_stock"]:
+                await db.inventory.update_one(tenancy.scope({"id": item["id"]}, "inventory", user),
+                                              {"$set": {"site_stock": kept}})
         # Stock fell below what the other places hold: take it off the main location's rest, then the pieces.
         if item and item.get("places") and sum(lc.money(p.get("qty")) for p in item["places"]) > lc.money(item.get("qty")):
             await db.inventory.update_one(tenancy.scope({"id": item["id"]}, "inventory", user),
@@ -11791,8 +12081,10 @@ async def inventory_item_context(item_id: str, user: dict = Depends(get_current_
                 m.pop(k, None)
     shaped = redact_inventory(item, user)
     shaped.pop("image_url", None) if str(shaped.get("image_url") or "").startswith("data:") else None
-    purchases = await _item_purchases(sku, user)
+    purchases, sites = await asyncio.gather(_item_purchases(sku, user), _stock_sites(user))
     return {"item": shaped, "position": lc.stock_position(item.get("qty"), reserved), "orders": orders,
+            "by_site": stsites.by_site(item, sites) if len(sites) > 1 else [],
+            "in_transit": lc.money(item.get("in_transit")),
             "purchases": purchases, "sales": await _item_invoices(sku, user),
             "movements": moves, "movement_count": total, "last_touched": touched,
             "days_untouched": sso.days_since(touched, sso.today()), "reasons": list(sso.REASONS)}

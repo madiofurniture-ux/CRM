@@ -566,6 +566,10 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - Quick add (`docs/STOCK_QUICK_ADD.md`, `components/stock/QuickAddItem.jsx`): Inventory → Quick add (Add Item on a phone) is a short
   photo-first form through the normal `POST /inventory`: name, division, category, MRP, qty, place; code shown before save; "Save & add
   another"; division / category / place remembered per phone (`madio.quickAdd`); same-name hint; never asks or sends `cost`.
+- Stock sites and transfers (`docs/STOCK_SITES.md`, Stock → Stock Transfers `/stock-transfers`, `backend/stock_sites.py`): settings
+  `stock_sites` (admin, one main site); item `site_stock` [{site_id, qty}] + server-owned `in_transit`, the main site holds the rest
+  (`qty` stays the stock of record; `_bump_item_qty` trims other sites when qty falls); `stock_transfers` TR/YY-YY/NNNN Draft →
+  Dispatched (in transit) → Received, each step a Transfer + Receipt pair on the ledger (`apply_qty=False`). Orders / receipts per site: not yet.
 - Reorder levels (`docs/STOCK_REORDER.md`): items carry `reorder_level` / `reorder_qty` (None = not watched); low = on hand −
   order reservations ≤ level (`lc.low_stock`, `GET /inventory/low-stock`); Inventory "Low stock" filter + "Reorder N".
 - Vendor invoice on a PO (`docs/PO_INVOICES.md`): `POST /purchase-orders/{id}/invoice` reads it (same reader) into a

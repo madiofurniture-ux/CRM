@@ -122,6 +122,8 @@ TENANT_COLLECTIONS = {
     "sale_amendments",
     # Stock counts (stock_counts.py, docs/STOCK_FLOW.md): Draft -> Counted -> Approved, variances to the ledger.
     "stock_counts",
+    # Stock sites' transfers (stock_sites.py, docs/STOCK_SITES.md): Draft -> Dispatched -> Received / Cancelled.
+    "stock_transfers",
     # Sold-out batches (stock_sold_out.py): what each "Mark sold out" changed, so it can be undone.
     "stock_sold_out_runs", "stock_status_runs",
     # Product sets and the Sample Library (product_sets.py, samples.py, docs/PRODUCT_SETS_AND_SAMPLES.md).

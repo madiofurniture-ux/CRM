@@ -71,6 +71,7 @@ export const NAV = [
   { app: "stock", id: "goods-receipts", perm: "inventory", to: "/goods-receipts", label: "Goods Receipts", icon: PackageCheck },
   // Stock Counts (docs/STOCK_FLOW.md): count the shelves; stock is corrected once someone else approves.
   { app: "stock", id: "stock-counts", perm: "inventory", to: "/stock-counts", label: "Stock Counts", icon: ClipboardList },
+  { app: "stock", id: "stock-transfers", perm: "inventory", to: "/stock-transfers", label: "Stock Transfers", icon: Truck },
   // MAP Materials (docs/MATERIAL_STOCK.md): partner invoices loaded into stock, material used on projects; rides the inventory grant.
   { app: "stock", id: "map-materials", perm: "inventory", to: "/materials", label: "MAP Materials", icon: PaintBucket },
   // Product sets (docs/PRODUCT_SETS_AND_SAMPLES.md): a sofa 3+1+1 sold as one line, stocked as its pieces; rides the inventory grant.

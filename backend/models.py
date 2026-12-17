@@ -688,6 +688,9 @@ class InventoryBase(BaseModel):
     # Pieces kept somewhere else: [{location, qty}], e.g. 2 on display, 2 on the floor, the rest in the godown
     # (lifecycle.clean_places keeps them tidy and never above `qty`). docs/STOCK_PLACES.md
     places: List[dict] = Field(default_factory=list)
+    # Pieces kept at the company's other stock sites [{site_id, qty}]; the main site holds the rest
+    # (stock_sites.clean_site_stock, docs/STOCK_SITES.md). `in_transit` (on a dispatched transfer) is server-owned.
+    site_stock: Optional[List[dict]] = None
     image_url: Optional[str] = ""
     vendor_code: Optional[str] = ""
     division: Optional[str] = ""  # Division.slug, for the price-tag's division logo/brand color
