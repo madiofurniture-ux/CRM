@@ -155,3 +155,27 @@ def test_admin_sees_the_whole_company_and_what_we_owe_vendors():
 def test_unknown_division_is_refused():
     with pytest.raises(server.HTTPException):
         run(overview(division="Shoes", user=ADMIN))
+
+
+def test_eway_card_for_bills_running_out_on_undelivered_goods():
+    bills = [
+        {"ewb_no": "331000000001", "doc_no": "MF/26-27/0101", "customer": "ZZ Latha", "status": "Generated",
+         "division": "Furniture", "expiry": {"state": "Expiring soon", "hours_left": 5.2, "can_extend": True}},
+        {"ewb_no": "331000000002", "doc_no": "DC-12", "customer": "ZZ Ravi", "status": "Generated",
+         "division": "Furniture", "expiry": {"state": "Expired", "hours_left": -3.0, "can_extend": True}},
+        # Delivered, still valid, cancelled or drafted: nothing to flag.
+        {"ewb_no": "331000000003", "status": "Generated", "expiry": {"state": "Delivered", "hours_left": -30}},
+        {"ewb_no": "331000000004", "status": "Generated", "expiry": {"state": "Valid", "hours_left": 40}},
+        {"ewb_no": "331000000005", "status": "Cancelled", "expiry": {"state": "Expired", "hours_left": -2}},
+        {"ewb_no": "", "status": "Draft"},
+    ]
+    alerts = ho.eway_alerts(bills)
+    assert [a["ewb_no"] for a in alerts] == ["331000000002", "331000000001"]
+    assert ho.eway_alerts(bills, division="MAP") == []
+    cards = ho.attention(cold=None, risks=None, keen=None, eway=alerts)
+    assert [c["id"] for c in cards] == ["eway"]
+    card = cards[0]
+    assert card["tone"] == "negative" and card["count"] == 2 and "ran out 3 hours ago" in card["title"]
+    assert card["to"] == "/eway-bills?q=331000000002" and card["action"] == "Extend on the portal"
+    assert "₹" not in str(card)
+    assert ho.attention(cold=None, risks=None, keen=None, eway=None) == []
