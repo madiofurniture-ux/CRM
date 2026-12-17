@@ -1,4 +1,5 @@
 import { useEffect, useState, useMemo } from "react";
+import { Link } from "react-router-dom";
 import Topbar from "@/components/Topbar";
 import api from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
@@ -216,6 +217,9 @@ export default function StockLedger() {
                     <option value="">Select a floor…</option>
                     {floors.map((f) => <option key={f.id} value={f.name}>{f.name}</option>)}
                   </select>
+                  <p className="text-[11px] text-[var(--ink-3)] mt-1" data-testid="ledger-transfer-hint">
+                    Floors within one site. To move stock between Kondapur and Bollaram, use <Link to="/stock-transfers" className="text-[var(--brand)] underline">Stock Transfers</Link>.
+                  </p>
                 </div>
               )}
               <F l="Source doc" v={form.source_doc} oc={(v) => setForm({ ...form, source_doc: v })} />
