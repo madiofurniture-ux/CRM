@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { Pencil, PackageX, Tag, ShoppingBag, MapPin, Clock, Package, Truck, Receipt } from "lucide-react";
+import { Pencil, PackageX, Tag, ShoppingBag, MapPin, Clock, Package, Truck, Receipt, Warehouse } from "lucide-react";
 import { toast } from "sonner";
 import RecordPage, { RelatedCard, DetailSection } from "@/components/record/RecordPage";
 import StageBadge from "@/components/StageBadge";
@@ -224,6 +224,19 @@ export default function InventoryItemPage() {
                 </ul>
               ) : <div className="text-sm text-[var(--color-text-muted)]">No issued invoice has taken it out yet.</div>}
             </RelatedCard>
+            {(ctx.by_site?.length > 1 || ctx.in_transit > 0) && (
+              <RelatedCard title="Stock by site" icon={Warehouse} testid="item-sites-card">
+                <ul className="divide-y text-sm">
+                  {(ctx.by_site || []).map((s) => (
+                    <li key={s.site_id} className="py-1.5 flex justify-between gap-2"><span>{s.name}</span><span className="font-mono">{num(s.qty)}</span></li>
+                  ))}
+                  {ctx.in_transit > 0 && (
+                    <li className="py-1.5 flex justify-between gap-2"><span>On the way between sites</span><span className="font-mono">{num(ctx.in_transit)}</span></li>
+                  )}
+                </ul>
+                <Link to="/stock-transfers" className="text-xs text-[var(--color-brand)] hover:underline">Move stock between sites</Link>
+              </RelatedCard>
+            )}
             <RelatedCard title="Where it is" count={places.length || undefined} icon={MapPin} testid="item-places-card">
               {places.length ? (
                 <ul className="divide-y text-sm">

@@ -52,7 +52,7 @@ WIPE_COLLECTIONS = (
     "tasks", "meets", "calls", "activities", "record_contacts", "documents", "discussions",
     "whatsapp_messages", "notification_logs", "flow_runs", "approval_requests", "service_tickets",
     "site_surveys", "dw_openings", "dw_surveys", "sites",
-    "commission_payouts", "money_requests", "petty_cash", "cashbooks", "cashbook_entries",
+    "commission_payouts", "referral_shares", "money_requests", "petty_cash", "cashbooks", "cashbook_entries",
     "cashbook_transactions", "wallets", "wallet_transactions",
     "budgets", "budget_lines", "budget_overrides", "budget_transactions",
     "agent_tasks", "agent_conversations",

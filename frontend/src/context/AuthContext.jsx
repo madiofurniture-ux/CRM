@@ -3,37 +3,13 @@ import api from "@/lib/api";
 import { bootstrap, resetBootstrap } from "@/lib/bootstrap";
 import { applyTenantTheme } from "@/lib/theme";
 import { GATED_MODULES, effectiveGrant, specialAccess } from "@/lib/access";
+import { HR_ROLE_BYPASS_MODULES, PAGE_MODULES, pageAccess, ridingHidden, screenOpen } from "@/lib/pageAccess";
 
 const AuthContext = createContext(null);
 
-// Modules the backend gates through the Role permission matrix: one list for every screen (lib/access.js).
-// Every other page id keeps using the legacy `pages` grant, role_id or not.
-// api_hr.py's _can_hr() bypasses the role-permission check entirely for
-// role === "admin" OR "accountant" on these two modules specifically — the
-// literal-role floor this codebase's HR API has always had, never narrowed
-// by the later permissions.py engine. Mirrored here so the UI never shows
-// (or hides) an action the backend would answer differently for.
-const HR_ROLE_BYPASS_MODULES = ["payroll", "leave"];
-
-// "leave" and "hr-attendance" are deliberately absent from server.py's ALL_MODULE_IDS — a company
-// never gets to switch them off, HR's own admin/accountant/Role grant is the only gate — so
-// tenant.enabled_modules (server's effective_enabled_modules, drawn from ALL_MODULE_IDS) can never
-// list them. Without this, canAccess's enabled_modules check below would reject them for every
-// account before the Role grant is even looked at. "payroll" IS in ALL_MODULE_IDS (a company can
-// toggle it off) so it keeps going through that check as before.
-const TENANT_TOGGLE_EXEMPT_MODULES = ["leave", "hr-attendance"];
-// Role modules that are not page ids follow the company switch of the page that shows them: Vendor Orders
-// is switched on or off with the "manufacturer-orders" page (server.ALL_MODULE_IDS never lists "vendor-orders").
-const TENANT_TOGGLE_OF = { "vendor-orders": "manufacturer-orders" };
-
-// Pages whose data comes from another module's routes (server.py checks that module): a Role must grant view on it
-// as well, or the menu would offer a page whose every request is refused (the accounts login opened Stock Ledger,
-// Purchase Orders and Site Survey this way). A list means any one of them.
-export const PAGE_MODULES = {
-  "stock-ledger": "inventory", "purchase-orders": "inventory", "manufacturer-orders": "vendor-orders",
-  "inv-analytics": "inventory", dwsurvey: "quotes", "quote-followups": "quotes", "quote-builder": "quotes",
-  pipeline: "quotes", outstanding: ["sales", "invoice-gen", "cashbook"],
-};
+// Who may open what lives in lib/pageAccess.js (one pure function, shared with the administrator's "Who can open
+// this" list). PAGE_MODULES is re-exported here for the screens that imported it from this file.
+export { PAGE_MODULES };
 
 const SESSION_KEY = "crm_session";
 const readSession = () => {
@@ -161,13 +137,6 @@ export function AuthProvider({ children }) {
   const special = specialAccess(user, roles);
   const hasSpecial = (key) => special.includes(key);
 
-  // A Role's own grant for a module (no page fallback): admins always; legacy (no role_id) accounts as before.
-  const roleGrants = (moduleId, action = "view") => {
-    if (!user || user.role === "admin") return Boolean(user);
-    if (!user.role_id) return true;
-    return !!effectiveGrant(user, roles, moduleId)[action];
-  };
-
   /** True when the Role covers ALL records of one of `modules` (the server's company_wide reports). */
   const canCompanyWide = (modules) => {
     if (!user || user.needs_role) return false;
@@ -179,23 +148,11 @@ export function AuthProvider({ children }) {
     });
   };
 
-  // A list of page ids means any of them (a page several roles share).
-  const canAccess = (pageId) => {
-    if (Array.isArray(pageId)) return pageId.some((p) => canAccess(p));
-    if (!user) return false;
-    // No valid Role (and the administrator has not switched the transition off): the server refuses
-    // every module, so the screens show none rather than pages that would answer 403.
-    if (user.needs_role) return false;
-    if (tenant && Array.isArray(tenant.enabled_modules) && !TENANT_TOGGLE_EXEMPT_MODULES.includes(pageId)
-      && !tenant.enabled_modules.includes(TENANT_TOGGLE_OF[pageId] || pageId)) return false;
-    if (user.role === "admin") return true;
-    if (user.role === "accountant" && HR_ROLE_BYPASS_MODULES.includes(pageId)) return true;
-    if (pageId === "payroll" && hasSpecial("run_payroll")) return true;
-    if (user.role_id && GATED_MODULES.includes(pageId)) return effectiveGrant(user, roles, pageId).view;
-    if (user.role_id && PAGE_MODULES[pageId] && ![].concat(PAGE_MODULES[pageId]).some((m) => roleGrants(m))) return false;
-    if (user.pages == null) return true;
-    return Array.isArray(user.pages) && user.pages.includes(pageId);
-  };
+  // A list of page ids means any of them (a page several roles share). lib/pageAccess.js
+  const canAccess = (pageId) => pageAccess({ user, roles, tenant, special }, pageId);
+  // A menu item (a NAV row): its page grant, and not hidden by the person's Role (screen ticks, lib/screens.js).
+  const canOpen = (item) => screenOpen({ user, roles, tenant, special }, item);
+  const screenHidden = (id) => ridingHidden({ user, roles, tenant, special }, id);
 
   // Per-action counterpart to canAccess (which only ever checks "view").
   // Mirrors permissions.py's LEGACY_IMPLICIT_ACTIONS server-side: an account
@@ -214,6 +171,8 @@ export function AuthProvider({ children }) {
   };
 
   const canSeeCost = !!user && hasSpecial("view_cost");
+  // Catalogue work (pictures, documents, product details): landing-price holders, or "Catalogue work" without prices.
+  const canDoCatalogue = canSeeCost || (!!user && hasSpecial("manage_catalogue"));
 
   // The divisions this person's Role works in, or null for every division (also when the person works in every
   // division, `all_divisions`): the same rule as the server's
@@ -226,8 +185,8 @@ export function AuthProvider({ children }) {
   })();
 
   return (
-    <AuthContext.Provider value={{ user, loading, tenant, roles, refreshTenant: loadTenant, refreshRoles: loadRoles, login, loginWithGoogle, setPassword, hasPendingSecret, signOutOtherDevices, session, logout, canAccess, canDo,
-      canCompanyWide, canSeeCost, hasSpecial, rolesReady, allowedDivisions }}>
+    <AuthContext.Provider value={{ user, loading, tenant, roles, refreshTenant: loadTenant, refreshRoles: loadRoles, login, loginWithGoogle, setPassword, hasPendingSecret, signOutOtherDevices, session, logout, canAccess, canOpen, screenHidden, canDo,
+      canCompanyWide, canSeeCost, canDoCatalogue, hasSpecial, rolesReady, allowedDivisions }}>
       {children}
     </AuthContext.Provider>
   );

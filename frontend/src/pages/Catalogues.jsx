@@ -3,7 +3,7 @@ import { toast } from "sonner";
 import {
   Archive, ArchiveRestore, Download, ExternalLink, Eye, FileImage, FileSpreadsheet, FileText, Globe, Lock,
   MoreHorizontal, Pencil, Share2, ShieldCheck, Trash2, Upload, X, FolderOpen, RefreshCw, PackageOpen, Sparkles,
-  Boxes, PackageCheck, Presentation, Wand2,
+  Boxes, PackageCheck, Presentation, Tags, Wand2,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import Topbar from "@/components/Topbar";
@@ -12,6 +12,7 @@ import PicklistSelect from "@/components/PicklistSelect";
 import VendorSelect from "@/components/VendorSelect";
 import ShareDialog, { downloadPptx, openCatalogueFile } from "@/components/CatalogueShare";
 import { useAuth } from "@/context/AuthContext";
+import { effectiveGrant } from "@/lib/access";
 import { useTenantConfig } from "@/context/TenantConfigContext";
 import api, { formatApiError } from "@/lib/api";
 import { downloadFile } from "@/lib/pdf";
@@ -36,8 +37,8 @@ function useDocsPermission() {
     if (!user) return false;
     if (user.role === "admin") return true;
     if (!user.role_id) return ["view", "create", "edit", "delete"].includes(action);
-    const role = (roles || []).find((r) => r.id === user.role_id);
-    return !!role?.permissions?.find((p) => p.module === "documents")?.[action];
+    // The Role and any permission sets given on top of it (a permission set can grant Documents & Catalogues alone).
+    return !!effectiveGrant(user, roles, "documents")[action];
   }, [user, roles]);
 }
 
@@ -128,6 +129,11 @@ export default function Catalogues({ vendorMode = false }) {
             <button type="button" className="lx-btn inline-flex items-center gap-1" onClick={() => navigate("/catalogues/stock")}
                     title="A catalogue of furniture ready in stock and on its way from vendors" data-testid="catalogue-from-stock">
               <PackageCheck size={14} /> From stock &amp; incoming</button>
+          )}
+          {!vendorMode && (canAccess?.("inventory") || canAccess?.("quotes")) && (
+            <button type="button" className="lx-btn inline-flex items-center gap-1" onClick={() => navigate("/catalogues/clearance")}
+                    title="Ready sets from older stock, priced under ₹1, 1.5 and 2 lakh, that rebuild themselves as stock sells" data-testid="catalogue-clearance">
+              <Tags size={14} /> Clearance combos</button>
           )}
           {!vendorMode && can("create") && (
             <button type="button" className="lx-btn inline-flex items-center gap-1" onClick={() => navigate("/catalogues/rebrand")}

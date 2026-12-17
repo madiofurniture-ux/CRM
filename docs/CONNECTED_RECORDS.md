@@ -58,7 +58,7 @@ become customers.
 
 ## Orders join their project
 
-Approving / converting a quotation made on a project's page adds the order
+Converting a quotation made on a project's page adds the order
 to that project instead of creating another. If the project already has its
 order, the new order is linked to it and the project's own figures are left
 alone. Otherwise an early-started project (by lead) is adopted, else a new

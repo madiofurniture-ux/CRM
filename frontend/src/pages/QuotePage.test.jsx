@@ -26,6 +26,7 @@ jest.mock("@/components/lightning/LightningShell", () => ({ ObjectTile: () => <s
 jest.mock("@/components/guide/GuideProvider", () => ({ HelpButton: () => null }));
 jest.mock("@/components/StagePath", () => ({ __esModule: true, default: ({ value, onChange }) => <button data-testid="path" onClick={() => onChange("Won")}>{value}</button> }));
 jest.mock("@/components/ApprovalBar", () => ({ __esModule: true, default: () => null }));
+jest.mock("@/components/record/ReferralShareCard", () => ({ __esModule: true, default: () => null }));
 jest.mock("@/components/ActivityTimeline", () => ({ __esModule: true, default: ({ record }) => <div data-testid="log">{record.id}</div> }));
 jest.mock("@/components/AttachmentPanel", () => ({ __esModule: true, default: () => <div data-testid="files" /> }));
 jest.mock("@/components/PdfPreviewModal", () => ({ __esModule: true, default: ({ path }) => <div data-testid="pdf">{path}</div> }));
@@ -172,4 +173,16 @@ test("a name-only quotation shows its architect and traces visits, quotations, o
   expect(trace.textContent).toContain("Orders (0)");
   expect($("[data-testid=quote-trace-meets]").textContent).toContain("With the architect");
   expect($("[data-testid=quote-trace-quotes-row]").getAttribute("href")).toBe("/quotes/Q2");
+});
+
+test("the GST row shows the rate at 18% and only the amount at a negotiated rate", async () => {
+  api.get.mockResolvedValue({ data: CONTEXT });
+  await mount();
+  expect($("[data-testid=quote-gst-label]").textContent).toBe("GST (18%)");
+  act(() => root.unmount()); root = undefined; document.body.innerHTML = "";
+  api.get.mockResolvedValue({ data: { ...CONTEXT, quote: { ...CONTEXT.quote, tax_pct: 9 }, totals: { ...CONTEXT.totals, tax_total: 5130 } } });
+  await mount();
+  expect($("[data-testid=quote-gst-label]").textContent).toBe("GST");
+  expect($("[data-testid=quote-lines-totals]").textContent).not.toContain("9%");
+  expect($("[data-testid=quote-lines-totals]").textContent).toContain("5,130");
 });

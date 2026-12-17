@@ -171,7 +171,8 @@ def _converted(db, **quote_gst):
     run(db.quote_lines.insert_one(tenancy.stamp(
         {"id": "L1", "quote_id": "Q1", "version": 1, "description": "Sofa", "qty": 1, "rate": 50000,
          "unit": "pcs", "hsn": "9403", "created_at": "2026-10-01T00"}, "quote_lines", ADMIN)))
-    return run(server.quote_approve("Q1", {"approved": True}, user=ADMIN))["sales_order"]
+    run(server.quote_approve("Q1", {"approved": True}, user=ADMIN))      # signs off only
+    return run(server.quote_to_sale("Q1", user=ADMIN))
 
 
 def test_the_order_and_its_invoice_carry_the_quotations_gst_details(_db):

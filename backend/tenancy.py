@@ -122,13 +122,22 @@ TENANT_COLLECTIONS = {
     "sale_amendments",
     # Stock counts (stock_counts.py, docs/STOCK_FLOW.md): Draft -> Counted -> Approved, variances to the ledger.
     "stock_counts",
+    # Stock sites' transfers (stock_sites.py, docs/STOCK_SITES.md): Draft -> Dispatched -> Received / Cancelled.
+    "stock_transfers",
     # Sold-out batches (stock_sold_out.py): what each "Mark sold out" changed, so it can be undone.
-    "stock_sold_out_runs",
+    "stock_sold_out_runs", "stock_status_runs",
     # Product sets and the Sample Library (product_sets.py, samples.py, docs/PRODUCT_SETS_AND_SAMPLES.md).
     "product_sets", "samples", "sample_checkouts",
     # Architect Studio moodboards (server.py "ARCHITECT STUDIO"); items refer to products by code.
     "moodboards",
+    "studio_kits",
+    # Architect portal (studio_portal.py): architects' links and the client links they make.
+    "studio_partner_links", "studio_client_links",
+    # Stock clearance combos (clearance_combos.py, docs/CLEARANCE_COMBOS.md).
+    "clearance_combos",
     "commission_rules", "commission_payouts",
+    # The referring architect's / interior designer's share on a deal (referral_share.py, docs/REFERRAL_SHARE.md).
+    "referral_shares",
     "teams", "roles", "audit_log", "notification_logs",
     # Call log (cold calls etc.) — server.py "Call log" section.
     "calls",
@@ -136,6 +145,8 @@ TENANT_COLLECTIONS = {
     "profile_photos", "people_links",
     # Team status heartbeats (presence.py).
     "presence",
+    # The promoters' weekly meeting: minutes, topics, decisions, action items and sign-offs (promoter_meetings.py).
+    "promoter_meetings",
     # Pictures of purchase order lines read from a vendor's PDF (po_reader.pdf_row_pictures).
     "po_pictures",
     # Attendance: per-person timings / work locations / tracking, holidays, route points (attendance_rules.py).

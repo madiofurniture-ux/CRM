@@ -4,7 +4,7 @@
 import {
   LayoutDashboard, Bell, Columns3, FileText, Receipt, UserPlus, Sparkles,
   Building2, CalendarDays, Hammer, DoorOpen, Package, BarChart3, ListTodo,
-  Users, IndianRupee, AlertTriangle, FileSpreadsheet, PieChart, Fingerprint,
+  Users, ClipboardCheck, IndianRupee, AlertTriangle, FileSpreadsheet, PieChart, Fingerprint,
   Layers, Database, Contact, PhoneCall, TrendingUp, Wallet, LineChart, CalendarCheck2, HandCoins,
   LayoutTemplate, CalendarClock, PackageCheck, Footprints, Landmark, ShoppingCart, Factory, ClipboardSignature, MessageSquare, PhoneOutgoing,
   AlarmClock, ClipboardList, LifeBuoy, Workflow, Zap, LayoutList, BookOpen, Images, BookLock, Palette, Truck, Link2, Compass,
@@ -27,6 +27,8 @@ export const NAV = [
   { app: "overview", id: "sales-dashboard", perm: ["leads", "quotes", "visitors"], to: "/sales-dashboard", label: "Sales Dashboard", icon: TrendingUp },
   // Lightning-style donut dashboards (docs/SALES_DASHBOARDS.md): rides the same grants as the sales dashboard.
   { app: "overview", id: "sales-charts", perm: ["leads", "quotes", "visitors"], to: "/dashboards", label: "Dashboards", icon: PieChart },
+  // Sales & collections pulse (docs/BUSINESS_PULSE.md): booked vs collected by division, ageing, owing list.
+  { app: "overview", id: "pulse", perm: "analytics", to: "/pulse", label: "Sales & Collections", icon: TrendingUp, pinned: true },
   { app: "overview", id: "sales-tracker", perm: "analytics", to: "/sales-tracker", label: "Sales Tracker", icon: TrendingUp, pinned: true },
   { app: "overview", id: "alerts", to: "/alerts", label: "Follow-Up Alerts", icon: Bell, pinned: true },
   { app: "overview", id: "approvals", to: "/items-to-approve", label: "Items to Approve", icon: CheckCircle2, pinned: true },
@@ -37,12 +39,14 @@ export const NAV = [
   { app: "sell", id: "calls", to: "/calls", label: "Call Log", icon: PhoneOutgoing },
   { app: "sell", id: "whatsapp", to: "/whatsapp", label: "WhatsApp Inbox", icon: MessageCircle },
   { app: "sell", id: "whatsapp-campaigns", perm: "whatsapp", to: "/whatsapp/campaigns", label: "WhatsApp Campaigns", icon: Megaphone },
-  { app: "sell", id: "pipeline", to: "/pipeline", label: "Pipeline", icon: Columns3 },
+  // Deals board (docs/DEALS_BOARD.md): one card per deal (lead + division), read with the Quotations grant like /opportunities.
+  { app: "sell", id: "deals", perm: "quotes", to: "/deals", label: "Deals", icon: Columns3 },
+  { app: "sell", id: "pipeline", to: "/pipeline", label: "Quotation Board", icon: Columns3 },
   { app: "sell", id: "quotes", to: "/quotes", label: "Deals / Quotes", icon: FileText },
   { app: "sell", id: "quote-builder", to: "/quotes/builder", label: "Quote Builder", icon: LayoutTemplate },
   { app: "sell", id: "store-walk", perm: "quotes", to: "/quotes/walk", label: "Store Walk Quote", icon: Footprints },
   { app: "sell", id: "quote-followups", to: "/quotes/followups", label: "Quote Follow-ups", icon: PhoneCall },
-  { app: "sell", id: "catalogues", perm: "quotes", to: "/catalogues", label: "Catalogues", icon: BookOpen },
+  { app: "sell", id: "catalogues", perm: "documents", to: "/catalogues", label: "Catalogues", icon: BookOpen },
   // The showroom's catalogue: whoever quotes, or meets visitors and leads (reception, sales).
   { app: "sell", id: "architect-studio", perm: ["quotes", "visitors", "leads"], to: "/architect-studio", label: "Architect Studio", icon: Palette },
   { app: "sell", id: "virtual-catalogue", perm: ["quotes", "visitors", "leads"], to: "/virtual-catalogue", label: "Virtual Catalogue", icon: Images },
@@ -67,6 +71,7 @@ export const NAV = [
   { app: "stock", id: "goods-receipts", perm: "inventory", to: "/goods-receipts", label: "Goods Receipts", icon: PackageCheck },
   // Stock Counts (docs/STOCK_FLOW.md): count the shelves; stock is corrected once someone else approves.
   { app: "stock", id: "stock-counts", perm: "inventory", to: "/stock-counts", label: "Stock Counts", icon: ClipboardList },
+  { app: "stock", id: "stock-transfers", perm: "inventory", to: "/stock-transfers", label: "Stock Transfers", icon: Truck },
   // MAP Materials (docs/MATERIAL_STOCK.md): partner invoices loaded into stock, material used on projects; rides the inventory grant.
   { app: "stock", id: "map-materials", perm: "inventory", to: "/materials", label: "MAP Materials", icon: PaintBucket },
   // Product sets (docs/PRODUCT_SETS_AND_SAMPLES.md): a sofa 3+1+1 sold as one line, stocked as its pieces; rides the inventory grant.
@@ -110,6 +115,9 @@ export const NAV = [
   { app: "command", id: "payroll", to: "/people/payroll", label: "Payroll", icon: IndianRupee },
   { app: "command", id: "data-centre", to: "/data-centre", label: "Data Centre", icon: Database },
   { app: "command", id: "discussions", to: "/discussions", label: "Discussion Board", icon: MessageSquare },
+  // Promoters' weekly meeting (docs/PROMOTER_MEETINGS.md): administrators and Partner analytics holders only;
+  // perm keeps it off the Role grid, AuthContext.canAccess decides it.
+  { app: "command", id: "promoter-meetings", perm: "promoter-meetings", to: "/promoter-meetings", label: "Promoters' Meeting", icon: ClipboardCheck },
   { app: "command", id: "record-chain", to: "/record-chain", label: "Record Chain", icon: TrendingUp },
   { app: "command", id: "audit-trail", to: "/audit", label: "Audit Trail", icon: AlertTriangle, adminOnly: true },
   { app: "command", id: "roles", to: "/admin/roles", label: "Users & access", icon: Users, adminOnly: true },
@@ -132,11 +140,11 @@ export const ALL_PAGES = NAV.filter((n) => (!n.adminOnly || n.id === "roles") &&
 // this picks the first page in NAV order they can actually open, for
 // ProtectedRoute to send them to instead of a blank "No access" screen.
 // Returns null when nothing is accessible at all (e.g. no Role yet).
-export function firstAccessiblePath(canAccess, isAdmin) {
+export function firstAccessiblePath(canAccess, isAdmin, canOpen) {
   for (const item of NAV) {
     if (item.id === "dashboard" || item.id === "start-here") continue;     // Start here is a guide, not a work page
     if (item.adminOnly && !isAdmin) continue;
-    if (canAccess(item.perm || item.id)) return item.to;
+    if (canOpen ? canOpen(item) : canAccess(item.perm || item.id)) return item.to;
   }
   return null;
 }
@@ -145,9 +153,9 @@ export function firstAccessiblePath(canAccess, isAdmin) {
 // (users.landing_page, a NAV id). Returns the route only if that page still
 // exists and the person can still open it — a Role change since it was set
 // doesn't leave them stuck, it's just not honored, same as a removed grant.
-export function landingPagePath(pageId, canAccess) {
+export function landingPagePath(pageId, canAccess, canOpen) {
   if (!pageId) return null;
   const item = NAV.find((n) => n.id === pageId);
-  if (!item || !canAccess(item.perm || item.id)) return null;
+  if (!item || !(canOpen ? canOpen(item) : canAccess(item.perm || item.id))) return null;
   return item.to;
 }

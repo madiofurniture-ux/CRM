@@ -29,6 +29,47 @@ ignored), which `_can_see_cost_prices`, `_can_see_vendor_names`, `_can_run_payro
 **Nobody's access narrows.** Every existing person keeps their Role, account type, page ticks and "Can see landing
 price"; the accountant keeps all five special accesses; sets and special access can only add. No data migration runs.
 
+## Screens on a Role (2026-12-16)
+
+Every menu screen can now be given to a Role or a permission set, not only to one person at a time. 47 screens have
+no module row of their own (`backend/screens.py`, `frontend/src/lib/screens.js`; `tests/test_screens.py` keeps both
+lists equal to the menu):
+
+* **Riding screens** (24) open through another module's row: Deals and Store Walk ride Quotations, Goods Receipts
+  rides Stock, Catalogues rides Documents & Catalogues. On a Role each one is "As today" or "Hide"; a permission set
+  can tick "Show" to bring it back for its holders. The module row still decides, so a tick never opens more.
+* **Person screens** (23) used to open only through each person's own "Other pages" ticks on Users: Dashboard,
+  Follow-Up Alerts, Items to Approve, Quotation Board, Profit & Loss, Reports, Attendance and the rest. On a Role each
+  is "As today", "On" or "Off"; a permission set can tick "Add". Pages that read another module's data (Stock Ledger
+  needs View on Stock, `PAGE_MODULES`) still need that row.
+
+Nothing changes on the day this ships: every Role starts with no ticks, which means "as today". A Role's "On" or "Off"
+for a person screen applies to everyone with that Role at once.
+
+**Moving people's own ticks.** People & access → "People's own screen ticks" lists everyone with a Role who still opens
+person screens through their own ticks, and one button (`POST /admin/access/screens/move`, preview with `GET`) gives
+each a permission set "Screens: <name>" holding exactly the person screens they open today, and marks them
+`screens_in_sets`. From then on their Role and sets decide those screens and their own ticks are no longer read (they
+are kept, not deleted). Nobody gains or loses a screen. A backup is made first, and putting it back clears
+`screens_in_sets`, so the own ticks decide again. Administrators are never moved or limited. Running it again moves
+only people added since.
+
+**Who can open this.** People & access → "Who can open a screen": pick any screen and see every active account that has
+it in their menu and what gives it (Administrator, the Role's module row, a permission set, a Role tick, or their own
+tick). It is worked out by the same function the menu uses (`lib/pageAccess.js` `pageAccess` / `screenOpen`), so the
+list and each person's menu agree.
+
+How Salesforce and Dynamics do it: Salesforce gives tabs and apps through profiles and permission sets ("Tab settings":
+Default on / Default off / Hidden), and Dynamics 365 shows or hides areas and forms by security role. Ours is the same
+idea: a screen is given to a group, the record rows still guard the data, and a permission set only adds.
+
+Code: `backend/screens.py` (lists, `clean_screens`, `move_plan`), `normalize_role` cleans `screens` on every Role save,
+backups keep `screens` and `screens_in_sets` (`access_review.py`). Frontend: `lib/screens.js` (`screenTick`),
+`lib/pageAccess.js` (what `canAccess`, the new `canOpen(item)` and `screenHidden(id)` in `AuthContext` call),
+`components/ScreenTicks.jsx` (the Role editor's Screens section), `components/ScreensMove.jsx`,
+`components/WhoCanOpen.jsx`; menus call `canOpen(item)`, `ProtectedRoute` closes a hidden riding screen's routes.
+Tests: `backend/tests/test_screens.py`, `src/lib/screens.test.js`.
+
 ## Role ticks the server honours (2026-12-11)
 
 Before this, some ticks on the Role matrix did nothing and some screens showed buttons the server then refused:
@@ -58,7 +99,7 @@ permission set) gets it once per company at start-up (`grant_sales_manager_conve
 `sales-manager-convert-quotes-1`), and `DEFAULT_ROLES` seeds it for new companies; untick it on the Role and it stays off.
 A Lost quotation, or one with nothing priced, can't be converted (409; the button is hidden on a Lost one). The order
 belongs to the quotation's owner (`by_user` / `by_user_id`, as Salesforce keeps the opportunity owner on the order), not to the
-manager who pressed Convert or Approve; their name is kept as `converted_by` / `converted_by_id`. After converting, the page
+manager who pressed Convert; their name is kept as `converted_by` / `converted_by_id`. After converting, the page
 opens the new order.
 Screens: `QuotePage.jsx` / `QuoteWorkspace.jsx` show the button on `hasSpecial("convert_quotes")`. Tests:
 `tests/test_convert_quotes_access.py`.
@@ -130,3 +171,30 @@ Reception: the walk-in form's "Attended by" list no longer depends on the Archit
 **Finding it:** the header of Roles & Permissions has **Back up now** (one click, keeps a copy straight away) and **People &
 access** (jumps to the panel). The panel itself, with the access check and the list of backups to download or put back,
 is at the bottom of that page, under the permissions table.
+
+## Landing prices and cash
+
+The owner, Dec 16 2026: "Except the admin and promoters no one should be able to see landing prices or cash components.
+Have to be cautious with exposure to Audits."
+
+- Three special access keys are **guarded** (`permissions.GUARDED_SPECIAL`): `view_cost` (landing prices and margins),
+  `view_cash` (cash amounts) and `split_payments` (set a sales order's bank / cash split).
+- They come only from an administrator account or a **permission set** given to the person by name. A Role's tick, the
+  Accountant account type and the person's old "Can see landing price" tick no longer grant them.
+- A permission set "Landing prices and cash" with all three is made once per company at start-up; nobody is given it.
+  An administrator adds it to each promoter on Users & access.
+- `view_cash`: every route with the `mask_other` privacy flag keeps cash figures masked for anyone without it, whatever
+  the request asks (`server.cash_masked`); the privacy PIN is refused for them. The payment split card shows nothing
+  without it (`payment_split.without_cash`).
+- Roles & Permissions → People & access → **Landing prices and cash** lists who sees them and what still says so but no
+  longer counts (`GET /admin/access/guarded`).
+- **Catalogue work** (`manage_catalogue`, the owner's choice Dec 16 2026): product pictures, product documents (datasheets),
+  product details (attributes) and editing a virtual item's own fields, without landing prices. The vendor's price,
+  code and markup stay hidden and cannot be changed through it. Anyone whose landing-price access stopped counting
+  (a Role's tick, the old personal tick, the Accountant account type) keeps catalogue work. Importing vendor
+  catalogues, vendor brochures, re-pricing, D&W vendor rates, price lists and project costing stay with landing prices.
+- Not covered yet: single cash receipts on a sales order's payment list (mode Cash / Other) still show to whoever can open
+  the order.
+
+Salesforce: field-level security on cost fields, granted by permission set only. Dynamics 365: column (field) security
+profiles given to named users or teams. Both keep the list of who sees a sensitive field short and named.

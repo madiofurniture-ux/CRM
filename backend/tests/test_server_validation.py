@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import pytest
 from fastapi import HTTPException
 
-from server import validate_partial_update, DC_COLLECTIONS, ALL_MODULE_IDS, TENANT_CONFIG_DEFAULTS
+from server import validate_partial_update, _refuse_vendor_removal, DC_COLLECTIONS, ALL_MODULE_IDS, TENANT_CONFIG_DEFAULTS
 from models import LeadCreate, CustomerCreate, InventoryCreate
 
 
@@ -48,10 +48,12 @@ def test_put_rejects_junk_name_on_the_field_being_edited():
 
 
 def test_put_rejects_blank_vendor_code_when_submitted():
-    with pytest.raises(HTTPException):
-        validate_partial_update(InventoryCreate,
-            {"id": "I1", "sku": "SKU1", "name": "Item", "vendor_code": "V-01"},
-            {"vendor_code": ""})
+    # The vendor is optional on the model now (quick add); removing one that is set is refused by
+    # normalize_inventory, which every inventory write goes through.
+    with pytest.raises(HTTPException) as exc:
+        _refuse_vendor_removal({"vendor_code": ""},
+                               {"id": "I1", "sku": "SKU1", "name": "Item", "vendor_code": "V-01"})
+    assert exc.value.status_code == 400
 
 
 def test_put_does_not_force_vendor_code_onto_untouched_historical_item():
@@ -74,9 +76,17 @@ def test_put_allows_resaving_a_form_that_resends_blank_vendor_code_unchanged():
 
 
 def test_put_still_blocks_blanking_a_vendor_code_that_was_actually_set():
-    item = {"id": "I4", "sku": "SKU4", "name": "Item", "vendor_code": "V-01"}
+    item = {"id": "I4", "sku": "SKU4", "name": "Item", "vendor_id": "v1", "vendor_code": "V-01"}
     with pytest.raises(HTTPException):
-        validate_partial_update(InventoryCreate, item, {"vendor_code": ""})
+        _refuse_vendor_removal({"vendor_id": "", "vendor_code": ""}, item)
+    _refuse_vendor_removal({"vendor_id": "v2"}, item)                     # changing it is fine
+    _refuse_vendor_removal({"qty": 5, "vendor_code": "V-01"}, item)       # resent unchanged is fine
+
+
+def test_new_item_and_old_item_without_a_vendor_are_left_alone():
+    _refuse_vendor_removal({"vendor_id": "", "vendor_code": ""}, None)    # quick add: no vendor yet
+    old = {"id": "I5", "sku": "SKU5", "name": "Old", "vendor_code": ""}    # an item that never had one
+    _refuse_vendor_removal({"vendor_id": "", "vendor_code": ""}, old)
 
 
 # ------------------------------------------------- data-centre CSV mapping

@@ -17,6 +17,8 @@ export default function DashboardTabs({ homeView, onPick }) {
   const { pathname } = useLocation();
   const onHome = pathname === "/";
   const tabs = [...HOME_VIEWS];
+  // Sales & collections (docs/BUSINESS_PULSE.md) for those who may open Analytics.
+  if (canAccess("analytics")) tabs.push({ id: "pulse", to: "/pulse", label: "Sales & collections" });
   if (canAccess("dashboard")) tabs.push({ id: "overview", to: "/overview", label: "Company overview" });
   const lit = (t) => (onHome ? t.id === homeView : pathname === t.to);
   return (

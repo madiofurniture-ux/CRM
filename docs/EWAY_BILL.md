@@ -1,6 +1,7 @@
 # E-way bills and company GST details
 
-Code: `backend/eway_bill.py` (rules, NIC JSON), the E-WAY BILLS block in `backend/server.py`, `frontend/src/components/EWayBillDialog.jsx`,
+Code: `backend/eway_bill.py` (rules, NIC JSON), `backend/eway_provider.py` (how a bill is made: the offline file today, a GSP
+later), the E-WAY BILLS block in `backend/server.py`, `frontend/src/components/EWayBillDialog.jsx` (invoices and delivery challans),
 `frontend/src/components/CompanyGstManager.jsx` (Master Data → Company & GST), `frontend/src/lib/gstPlaces.js`. Tests: `backend/tests/test_eway_bill.py`.
 
 ## Compared with Salesforce and Dynamics 365
@@ -10,6 +11,12 @@ localisation) keeps GST registration per location, checks the e-way bill fields 
 portal, then records the number the portal gives. The CRM follows that model: company and dispatch-place GST details in Master
 Data, Part A taken from the issued tax invoice, a file for the portal's bulk upload, and the number typed back. Direct generation
 through a GST Suvidha Provider (GSP) API can come later; it needs a GSP account and API credentials.
+
+Dec 2026 addition, same comparison: Dynamics 365 India also makes e-way bills on delivery challans and transfer shipments (goods that
+move before or without a tax invoice, sub-type "Others" / "For Own Use" / "Job Work"), lets the vehicle be updated after generation,
+and shows the validity on the document. Salesforce still relies on AppExchange partners (GSP-backed apps) for all of it. The CRM now
+does the same on delivery challans, checks which sub-type goes with which document, prints the number on the invoice and challan,
+and flags bills that are about to expire.
 
 ## Company & GST (Master Data)
 
@@ -48,10 +55,47 @@ The file follows the portal's bulk-upload format (`version`, `billLists`). Servi
 Bill-to-ship-to (transaction type 2) is used when a different ship-to name is given. Test the first file on the portal (Generate →
 Bulk upload) before relying on it.
 
+## Delivery challans (`/delivery-challans/{id}/eway-bill`, rides the `sales` grant like the challan)
+
+Same five routes and statuses as invoices. The challan carries quantities only, so the bill values each challan line at its order's
+own selling rate: the order line (or its quotation's lines of the current version) goes through `lifecycle.invoice_lines_from_sale`,
+exactly as the tax invoice would value it (quotation discount spread as a %, the quotation's GST rate), and the per-unit value is the
+whole order line over its ordered quantity (`eway_bill.challan_document`). Landing prices, cost rates and margins never enter it:
+the screen gets only `eway_bill.SAFE_LINE_FIELDS` for invoices and challans alike. GSTIN and place of supply come from the order,
+else its quotation, else the customer. A line with no price on the order (a typed line) is listed as a problem, and the file is
+refused; use the invoice's e-way bill then. A challan bill always has document type Delivery Challan and starts as Outward ·
+"Others: Delivery to buyer", with ship-to filled from the challan's delivery address (line 1, line 2, town, PIN) and the challan's
+vehicle and transporter. Only Draft and Dispatched challans (goods still to move) can get a file. When the order already has a sent
+or paid tax invoice, the screen says to make the bill on the invoice when the goods go under it. The challan PDF prints
+"E-Way Bill: number (valid till …)" once generated.
+
+## Checks added Dec 2026
+
+- Sub-type and document must match as the portal pairs them (`eway_bill.ALLOWED_DOCS`): a tax invoice is Supply or Others; a
+  challan is Job Work, For Own Use, Exhibition or Fairs, Line Sales, Recipient Not Known, Sales Return (inward) or Others.
+- "Others" needs a description of up to 20 characters (`subSupplyDesc` in the file).
+- When both PIN codes are the same, the distance can be at most 100 km.
+- The screen offers the distance used last time between the same two PIN codes (`from_pin` / `to_pin` saved on each bill).
+
+## Expiry flag
+
+`GET /eway-bills?kind=invoice|challan|all` (invoice is the default, as before) returns each generated bill's `expiry`: Valid,
+Expiring soon (8 hours or less left), Expired, or Delivered (challan delivered, or the invoice's order marked Delivered), with
+`can_extend` inside the portal's window (8 hours either side of expiry). The invoice list, the challan list and the e-way bill screen
+show it; extending is done on the portal (Part B → Extend validity) and the new number typed back.
+
+## GSP option (not set up; needs the owner's OK on cost)
+
+`eway_provider.py` has the seam: `office.eway_provider` = "offline" (default, the free bulk file) or "gsp", whose `Gsp` class
+refuses until an account exists. A GSP (for example Masters India, ClearTax, GSTZen) would generate, update Part B, extend and cancel
+straight from the CRM with an API user made on the e-way bill portal. GSPs charge per bill or by yearly plan; one published price
+(GSTZen, read Dec 16 2026) is 35 paise a bill with storage, on a minimum of 25,000 bills a year per GSTIN (about ₹8,750 a year plus
+GST), and 18 paise without storage on a 50,000 minimum. Small plans are usually quoted on request.
+
 ## Not built yet
 
-E-invoice (IRN) for companies over ₹5 crore turnover; GSP API generation; Part B updates and extensions through an API;
-consolidated e-way bills.
+E-invoice (IRN) for companies over ₹5 crore turnover; GSP API generation (seam only); Part B updates and extensions through an API;
+consolidated e-way bills; transfers between our own places (Bollaram godown to Kondapur showroom) with no order behind them.
 
 ## Where this differs from the spec we were given
 

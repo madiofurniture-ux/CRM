@@ -184,6 +184,29 @@ template from an open quotation starts the new one for the same customer. The se
 no customer, project or lead and a blank or "New Customer" name (`_placeholder_customer` in
 `normalize_quote_template`, 400). Editing an older placeholder quotation is still allowed.
 
+## Quote Builder starts a division quotation (2026-12-15)
+
+jags (2026-12-15): "hide interior template from there. Need furniture, MaP and Doors&Windows quotation options only."
+The Quote Builder's "Choose a Starting Point" sheet used to offer three industry templates from
+`quotation_templates.TEMPLATES` (Interior & Modular Joinery, Architectural Doors & Glazing, Surface Coatings &
+Texture Paint) and a Blank Quote, each opening the drag-and-drop canvas with sample rooms and generic columns. It now
+offers one card per division the person may quote in (the company's division roster, narrowed by their Role's
+divisions, as on the Quotations page): **Furniture Quotation**, **MAP Quotation** (Madio Architectural Plasters) and
+**Doors & Windows Quotation** at MADIO. "Who is it for?" is still asked first. A card makes the quotation in that
+division (`POST /quotes` with `division`; its logo, layout, terms, GST and validity come from the division preset)
+and opens it in the Quote Workspace (`/quotes/ws/:id`), the same screen Leads, Store Walk and New Quotation open.
+
+Blank Quote was dropped: a blank canvas had no division, so it printed on Furniture's default, and each division card
+already starts an empty quotation in the right format. The header button "Load Industry Template" is now
+"New Quotation" and opens the same sheet for the open quotation's customer. Quotations made earlier from a template
+(they carry `sections`) still open in the canvas (`quoteEditPath`), and the server still reads `template_id`, so
+they save and print as before; `GET /quotation-templates` is no longer called by any screen.
+
+How Salesforce and Dynamics do it: neither starts a quote from sample content. In Salesforce (CPQ) a quote is made
+from the opportunity and its price book, and a Quote Template only controls the printed document, chosen per business
+line. In Dynamics 365 Sales a quote is made from the opportunity (or a quick create form) and its look comes from Word
+document templates. Both tie the format to the line of business, which is what a division card does here.
+
 ## The quotations list shows the amount with GST (2026-11-24)
 
 The Quotations list's "Quote Value" column, its sort and filter, and the header's Total Value show each quotation's
@@ -450,8 +473,9 @@ Sales → Store Walk Quote (`/quotes/walk`, also the card at the top of Quotatio
   price per piece before GST, quantity, room and an optional photo (shrunk on the phone to a small JPEG). It becomes
   a typed-rate line (`sku` empty, rate before GST) whose `specs` (size, colour) print under the name and whose photo
   prints beside it. The server keeps only short spec text and a JPEG / PNG / WebP data image up to 350,000
-  characters (`_form_line_specs`, `_form_line_picture`). It is not added to the Virtual Catalogue; importing a
-  vendor's products stays with landing-price holders (Vendor Brochures).
+  characters (`_form_line_specs`, `_form_line_picture`). Since 2026-12-14 it gets the next MV code and joins the
+  Virtual Catalogue (see "Products added by hand get an MV code"); importing a vendor's products with their landing
+  prices stays with landing-price holders (Vendor Brochures).
 - **Find products by place.** Chips for the showroom floors (Ground Floor upwards) and the other places stock stands
   in (Showroom, Warehouse, Godown…: any location two or more items share, grouped however it was typed; status words
   like "Sold" or "Missing" are left out). Earlier only "nth Floor" locations showed, so MADIO's stock (Showroom /
@@ -612,3 +636,114 @@ A quotation keeps who referred it whatever its customer is, a name-only one incl
   other quotations, orders and meetings of the same person or deal, by customer, lead, its walk-in, phone, project, and for a name-only
   quotation the exact same name on records with no customer and no phone; meetings with the quotation's architect are marked. Each list
   only with that module's grant and scope (`_context_records`).
+
+## Products added by hand get an MV code (2026-12-14)
+Jags' ask: "model number for manually added products … should also be auto generated when manually added to a
+quote", and he chose MV numbers. A product typed onto a catalogue-style quotation (Furniture, Kitchens, Wardrobes)
+with no product code, from the Store Walk "By hand" sheet, the Quotations form or the Quote Workspace, gets the next
+MADIO code (`MV-0001` series, `_virtual_codes`, clear of stock codes) on its first save that has a name:
+- the line's `sku` and `model_no` become that code (`hand_code: True`), and the save's answer carries it;
+- a Virtual Catalogue item is made under it (`origin: "quote"`, `source_quote_id`, `source_line_id`, name, MRP = the
+  line's list price or rate, size, colour, photo; cost 0, no vendor), so the product can be found and quoted again;
+- while the item is only that line's, it follows the line (name, price, size, photo); a line deleted before anything
+  else used the code takes the item with it; the Quotations form, which saves its lines afresh, keeps the same item;
+- a save sent with the code blank (a screen holding the line from before its code came) keeps the code.
+
+Not given a code: D&W openings and MAP areas (specifications, not products), service lines (SAC), typology lines and
+lines whose model number was typed. Partner products picked from the Virtual Catalogue now print their MV code as
+their model number (`_products_by_sku`).
+
+Code: `_give_hand_product_code` (from `_quote_line_after_write`, one save per line at a time), `_drop_hand_product_item`
+(after delete), the blank-code guard at the top of `normalize_quote_line`.
+
+How the big CRMs do it: Salesforce needs every quote line to point at a Product (CPQ teams keep a placeholder
+"custom item" product and type over its name, so the item is never reusable); Dynamics 365 "write-in products" have
+no number at all. Giving each hand-added product a real catalogue code is a step past both, and it is the same MV
+series the partner catalogue already uses.
+
+Tests: `backend/tests/test_quote_hand_codes.py`, `backend/tests/test_store_walk.py`.
+
+## Quotation clean-up, December 2026
+
+A review of quotations end to end, for Furniture, Madio Architectural Plasters (MAP) and Doors & Windows (D&W), asked
+for by jags on 2026-12-15. Tests: `backend/tests/test_quote_cleanup.py`.
+
+How the big CRMs do the same things, for comparison:
+
+- **Salesforce CPQ:** quote lines always belong to one quote and are never moved between quotes; a discount past the
+  approval rule's threshold sends the quote back for approval whenever the discount grows (Advanced Approvals
+  re-evaluates on every save); the quote document template prints the company's own tax ID and remittance details
+  from the company profile, and each "quote template" can override them.
+- **Dynamics 365 Sales / Finance (India GST):** the quote prints the legal entity's GSTIN and bank account from the
+  legal entity setup, overridable per operating unit; the customer's GST type (Registered / Unregistered) decides
+  whether a GSTIN is printed; a closed (won) quote is read-only and is reopened only by revising it.
+
+What changed here, in the same spirit:
+
+### Saving the totals keeps what you didn't change
+
+`POST /quotes/{id}/save-total` without `discount` keeps the ₹ discount already on the quotation; only a new `%`
+(different from the saved one) or a deal price replaces it. A negative discount or transport is refused. The
+Quotations form sends the discount % only when it was changed, so re-saving the form no longer wipes a ₹ discount or
+a deal price set in the Quote Workspace.
+
+### Sign-off follows the discount
+
+- A deal price works the discount back from a fixed figure, so lines added after an admin's sign-off raise the
+  discount itself: the quotation asks for sign-off again. A % or ₹ discount on more lines is the same or a smaller
+  share, and its sign-off stands, as before.
+- Typing a bigger subtotal on a plain edit no longer clears a sign-off that is waiting or was refused. Taking the
+  discount down (or off) still does.
+- Convert to Sale checks the sign-off on fresh totals, after `_ready_to_convert` re-totals the lines.
+
+### Quote Builder discounts need sign-off too
+
+A Quote Builder quotation (priced by its sections) now keeps the same totals as any other quotation: `subtotal`,
+`value` (before GST) and `tax_total`, so its order books its GST. Its item discounts go through the same threshold
+(`lc.needs_approval`) and wait for an admin's Approve past it. A revision rechecks them from its sections
+(`_builder_approval`), so revising doesn't drop a waiting sign-off.
+
+### Numbers a line accepts
+
+- Quotation lines: quantity, rate, width, height, MFG rate and list price are 0 or more; wastage is 0 – 100%; a
+  description is up to 1,500 characters (longer ones could not be laid out on the PDF).
+- A line can't be moved to another quotation or another version. A new line goes on the version being worked on.
+- A D&W line sent without `dim_unit` is measured in millimetres (it used to bill 1200 × 1500 as 18 lakh sft).
+- Quote Builder rows: nothing below zero, a discount up to 100%, GST up to 28%. A negative quantity is refused when
+  saved (a blank or 0 one still counts as 1); an older saved row with one prices at nothing, not as one unit.
+- A quotation's version moves only with Revise; a plain edit that sends another version is refused.
+- `GET /quote-lines` lists only the lines of quotations the person may open (own / team / division scope).
+
+### A converted quotation isn't marked Lost
+
+A quotation that became an order can't be moved to a lost stage, and its division can't be changed (the division
+sets how its lines are measured and rounded). The order is cancelled instead. Moving a quotation to Won by hand
+(the Pipeline board) is unchanged.
+
+### Our GSTIN and bank details on every quotation
+
+Every printed quotation (PDF and Excel) shows MADIO's own GSTIN in its header box ("Our GSTIN") and the bank details
+at the end. Each comes from the first place it is saved, and nothing is made up:
+
+1. the division's own, in Master Data → Quotations → "Our GSTIN and bank details on quotations";
+2. the division's standard preset (Furniture's HDFC account, as before);
+3. the company's Company & GST record (the one its tax invoices print).
+
+The header also shows the customer's GSTIN as the quotation's GST details state it: an Unregistered buyer prints
+"NA" even when their customer card holds a GSTIN. The Excel copy now carries the same GST lines as the PDF (name as
+per GST, place of supply), and text starting with "=" is kept as text, never run as a formula.
+
+### Other printing fixes
+
+- A quotation with only a stored amount also prints its "Total Before GST" (MAP), not ₹0.
+
+- A typed or imported quotation with no lines prints the amount it was saved with, not ₹0.
+- A quotation saved without a GST rate prints its terms at 18%, the rate it is billed at.
+- The public link's total is the sent version's when the quotation was revised since.
+- The picture price list layout can be chosen only on Furniture, Kitchens and Wardrobes quotations.
+- A D&W survey whose quotation could not be made is given back, so it can be quoted again; a second click on a survey
+  quoted by someone else says so without opening a quotation the person can't see.
+
+Left for later: D&W invoices made from an order bill to 2 decimals of sft and don't round down as the quotation does;
+Telugu and Hindi text prints as boxes (the PDF fonts have no Indian scripts); expired quotations can still be
+converted.

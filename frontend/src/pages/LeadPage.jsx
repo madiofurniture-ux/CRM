@@ -29,6 +29,7 @@ import api, { formatApiError } from "@/lib/api";
 import { fmtDate, fmtDateTime, inrFull, todayIST } from "@/lib/format";
 import { toast } from "sonner";
 import { telHref, displayPhone } from "@/lib/phone";
+import { LeadScoreCard, LeadScoreChip } from "@/components/LeadScore";
 
 const DEFAULT_STAGES = ["New", "Contacted", "Qualified", "Quoted", "Negotiation", "Won", "Lost"];
 // Linked records the Related tab lists, in this order (each only when there are some).
@@ -139,6 +140,7 @@ export default function LeadPage() {
     const overdue = lead.follow_up_date && lead.follow_up_date < todayIST() && !lw.stageOf(lead.stage)?.terminal;
     return [
       { label: "Stage", value: <StageBadge stage={lead.stage || "New"} wf={lw} />, testid: "lead-hl-stage" },
+      lead.smart_score && { label: "Score", value: <LeadScoreChip score={lead.smart_score} testid="lead-hl-score" /> },
       { label: "Phone", value: lead.phone ? <a href={telHref(lead.phone, lead.phone_country_code)} className="text-[var(--color-primary)] hover:underline">{displayPhone(lead.phone, lead.phone_country_code)}</a> : "", testid: "lead-hl-phone" },
       { label: divisionLabel || "Division", value: divisionsOf(lead).join(", ") },
       { label: "Owner", value: lead.assigned_to },
@@ -291,6 +293,7 @@ export default function LeadPage() {
           </Link>
         </RelatedCard>
       )}
+      <LeadScoreCard score={lead.smart_score} />
       <OpportunitiesCard leadId={lead.id} testid="lead-side-opportunities" />
       <ContactRolesCard entity="lead" id={lead.id} testid="lead-side-contacts" />
       <SamplesCard refType="lead" refId={lead.id} name={lead.name} testid="lead-side-samples" />

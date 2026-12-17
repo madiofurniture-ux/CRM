@@ -168,11 +168,11 @@ export default function StockCatalogue() {
             <input className={`${field} w-full`} value={form.title} onChange={(e) => set({ title: e.target.value })} required data-testid="stockcat-title" /></label>
           <label className="block text-sm space-y-1"><span className="font-medium">Subtitle</span>
             <input className={`${field} w-full`} value={form.subtitle} onChange={(e) => set({ subtitle: e.target.value })} placeholder="e.g. Living room · for Ar. Meera" /></label>
-          <label className="block text-sm space-y-1"><span className="font-medium">About us page</span>
+          <label className="block text-sm space-y-1"><span className="font-medium">About us (first page)</span>
             <textarea className={`${field} w-full min-h-[8rem] text-xs leading-relaxed`} value={form.intro ?? ""} maxLength={1500}
-                      onChange={(e) => set({ intro: e.target.value })} placeholder="A few lines about the company (leave empty for no page)"
+                      onChange={(e) => set({ intro: e.target.value })} placeholder="A few lines about the company (leave empty to leave it out)"
                       data-testid="stockcat-intro" />
-            <span className="block text-xs text-[var(--color-text-muted)]">Printed after the cover. Leave a blank line between paragraphs; empty leaves the page out. Every picture carries the logo as a watermark.</span></label>
+            <span className="block text-xs text-[var(--color-text-muted)]">Printed on the first page with a short note of what is in stock and arriving; the product pictures follow. Leave a blank line between paragraphs; empty leaves it out. Every picture carries the logo as a watermark.</span></label>
           <div className="space-y-1.5 text-sm">
             <label className="flex items-center gap-2"><input type="checkbox" checked={form.show_prices} onChange={(e) => set({ show_prices: e.target.checked })} data-testid="stockcat-prices" /> Show prices (before GST)</label>
             <label className="flex items-center gap-2"><input type="checkbox" checked={form.show_quantities} onChange={(e) => set({ show_quantities: e.target.checked })} data-testid="stockcat-qty" /> Show how many pieces</label>

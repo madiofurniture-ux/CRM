@@ -11,7 +11,7 @@ import {
 
 export const ITEM_FLAG = {
   projects: SHOW_DELIVERY, dwsurvey: SHOW_DELIVERY, outstanding: SHOW_DELIVERY, service: SHOW_DELIVERY,
-  inventory: SHOW_INVENTORY, "stock-ledger": SHOW_INVENTORY, "purchase-orders": SHOW_INVENTORY, "goods-receipts": SHOW_INVENTORY, "stock-counts": SHOW_INVENTORY,
+  inventory: SHOW_INVENTORY, "stock-ledger": SHOW_INVENTORY, "purchase-orders": SHOW_INVENTORY, "goods-receipts": SHOW_INVENTORY, "stock-counts": SHOW_INVENTORY, "stock-transfers": SHOW_INVENTORY,
   "map-materials": SHOW_INVENTORY, "product-sets": SHOW_INVENTORY, "manufacturer-orders": SHOW_INVENTORY, procurement: SHOW_INVENTORY, "inv-analytics": SHOW_INVENTORY,
   "invoice-gen": SHOW_FINANCE, "accounts-home": SHOW_FINANCE, petty: SHOW_FINANCE, cashbook: SHOW_FINANCE, "project-pnl": SHOW_FINANCE,
   "finance-payments": SHOW_FINANCE, expenses: SHOW_FINANCE, pnl: SHOW_FINANCE,
@@ -27,15 +27,15 @@ export const ITEM_FLAG = {
 export const SECTIONS = [
   { id: "today", label: "My Day", ids: ["dashboard", "daily-planner", "start-here", "approvals"] },
   { id: "sell", label: "Sales", ids: ["leads", "store-walk", "quotes", "quote-followups", "visitors", "calls", "whatsapp", "whatsapp-campaigns",
-    "contacts", "customers", "architects", "pipeline", "quote-builder"] },
+    "contacts", "customers", "architects", "deals", "pipeline", "quote-builder"] },
   { id: "orders", label: "Orders & Delivery", ids: ["sales", "delivery-challans", "projects", "dwsurvey", "service",
     "procurement", "manufacturer-orders"] },
   { id: "accounts", label: "Accounts", ids: ["accounts-home", "outstanding", "invoice-gen", "finance-payments", "expenses", "cashbook", "pnl",
     "project-pnl", "incentives", "payroll", "petty"] },
   { id: "catalogue", label: "Catalogues & Studio", ids: ["catalogues", "virtual-catalogue", "architect-studio", "vendor-brochures", "samples"] },
-  { id: "stock", label: "Stock & Purchasing", ids: ["inventory", "product-sets", "map-materials", "stock-ledger", "purchase-orders", "goods-receipts", "stock-counts", "inv-analytics"] },
-  { id: "insights", label: "Reports", ids: ["sales-charts", "sales-tracker", "analytics", "reports", "executive", "record-chain"] },
-  { id: "people", label: "People & Admin", ids: ["attendance", "discussions", "roles", "audit-trail", "recycle-bin", "greetings"] },
+  { id: "stock", label: "Stock & Purchasing", ids: ["inventory", "product-sets", "map-materials", "stock-ledger", "purchase-orders", "goods-receipts", "stock-counts", "stock-transfers", "inv-analytics"] },
+  { id: "insights", label: "Reports", ids: ["pulse", "sales-charts", "sales-tracker", "analytics", "reports", "executive", "record-chain"] },
+  { id: "people", label: "People & Admin", ids: ["attendance", "discussions", "promoter-meetings", "roles", "audit-trail", "recycle-bin", "greetings"] },
   { id: "setup", label: "Setup", ids: ["forms", "workflows", "flows", "data-centre", "go-live", "staff-import", "data-check"] },
 ];
 
@@ -94,11 +94,11 @@ export function buildSections(isVisible, nav = NAV) {
 }
 
 /** The visibility rule shared with the other shells. */
-export function makeVisible({ user, canAccess, canSeeCost }) {
+export function makeVisible({ user, canAccess, canOpen, canSeeCost }) {
   return (item) => {
     if (item.id in ITEM_FLAG && !ITEM_FLAG[item.id]) return false;
     if (item.adminOnly && user?.role !== "admin") return false;
     if (item.costOnly && !canSeeCost) return false;
-    return Boolean(canAccess(item.perm || item.id));
+    return Boolean((canOpen ? canOpen(item) : canAccess(item.perm || item.id)));
   };
 }

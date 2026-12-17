@@ -22,15 +22,16 @@ import { Skeleton } from "@/components/ui/skeleton";
 import useCustomFields from "@/hooks/useCustomFields";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, inr, inrFull, todayIST } from "@/lib/format";
-import { validateIndianPhone, validatePhoneForCountry, COUNTRY_CODES, telHref, displayPhone, phoneMatches } from "@/lib/phone";
+import { validateIndianPhone, validatePhoneForCountry, telHref, displayPhone, phoneMatches } from "@/lib/phone";
+import PhoneField from "@/components/PhoneField";
 import { splitLegacyName } from "@/lib/personName";
 import { toast } from "sonner";
-import { Phone, X, Trash2, Pencil, MessageSquare, Sparkles, Download, Upload, ListChecks, LayoutGrid, List, GripVertical, Mic, FilePlus2 } from "lucide-react";
+import { Phone, X, Trash2, Pencil, MessageSquare, Sparkles, Download, Upload, ListChecks, LayoutGrid, List, GripVertical, Mic, FilePlus2, ChevronDown } from "lucide-react";
 import SortTh from "@/components/SortTh";
 import useTableSort from "@/hooks/useTableSort";
 import WhatsAppButton from "@/components/WhatsAppButton";
 import ListViewPicker from "@/components/ListViewPicker";
-import useListViews, { viewIsDirty, recentRows } from "@/hooks/useListViews";
+import useListViews, { viewIsDirty } from "@/hooks/useListViews";
 import FormDialog from "@/components/forms/FormDialog";
 import usePicklists from "@/hooks/usePicklists";
 import { useTenantConfig } from "@/context/TenantConfigContext";
@@ -40,7 +41,11 @@ import { useWhyLost } from "@/components/LostReasonDialog";
 import { useOpenLeadCheck } from "@/components/OpenLeadDialog";
 import ColorKey from "@/components/ColorKey";
 import DueDate from "@/components/DueDate";
+import ResponseChip from "@/components/ResponseChip";
+import LeadBulkBar from "@/components/LeadBulkBar";
+import { BOARD_SIZE, PAGE_SIZE, lastPage, leadsQuery, pageLabel, stageFacet } from "@/lib/leadsPaging";
 import { toneOf, toneAccentClass, toneDotClass, dueState } from "@/lib/statusColors";
+import { LeadScoreChip } from "@/components/LeadScore";
 
 // Fallback only: the live stage list is the tenant's lead workflow
 // (Admin → Workflows), loaded by useWorkflow below.
@@ -95,12 +100,14 @@ const baseColumns = (divisionLabel) => [
 const LEAD_VIEWS = [
   { id: "recent", scope: "recent", label: "Recently viewed" },
   { id: "mine_open", scope: "mine_open", label: "My open leads" },
+  { id: "not_contacted", scope: "not_contacted", label: "New, not contacted" },
   { id: "all", scope: "all", label: "All leads" },
 ];
 
 const VIEW_EMPTY_HINT = {
   recent: "Leads you open (timeline, edit) show up here, the latest first.",
   mine_open: "No open leads are assigned to you. Leads that are won or lost leave this view.",
+  not_contacted: "Every new lead has been called, messaged or met. A lead leaves this view at its first contact.",
 };
 
 const LEADS_SORT = { date: { first: "desc" }, follow_up_date: { first: "desc" }, value: { first: "desc" } };
@@ -124,10 +131,13 @@ export default function Leads() {
   const { defs: customFieldDefs } = useCustomFields("lead");
   const [customFilters, setCustomFilters] = useState({});
   const { divisions, divisionLabel } = useTenantConfig();
-  const COLUMNS = useMemo(() => baseColumns(divisionLabel), [divisionLabel]);
+  // The Filters panel's choices come from the server (GET /leads/filter-options): the page only holds one page of leads.
+  const [filterOptions, setFilterOptions] = useState({});
+  const COLUMNS = useMemo(() => baseColumns(divisionLabel).map((c) => (
+    c.type === "select" && Array.isArray(filterOptions?.[c.key]) ? { ...c, options: filterOptions[c.key] } : c
+  )), [divisionLabel, filterOptions]);
   const cf = useColumnFilters("leads", COLUMNS);
   const { values: pick } = usePicklists();
-  const applyColumns = cf.apply;
   const [fDivision, setFDivision] = usePersistedState("leads.division", "All");
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -187,18 +197,11 @@ export default function Leads() {
   const [form, setForm] = useState(empty);
 
   const [loadError, setLoadError] = useState(null);
-  const load = async () => {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      const { data } = await api.get("/leads");
-      setRows(data);
-    } catch (e) {
-      setLoadError(e?.response?.status === 401 || e?.response?.status === 403 ? "unauthorized" : "error");
-    } finally { setLoading(false); }
-  };
+  // Leads come one page at a time (docs/LEADS_PAGING.md); `load` reads the page (or the board) again after a change.
+  const [reloadKey, setReloadKey] = useState(0);
+  const load = () => setReloadKey((k) => k + 1);
   useEffect(() => {
-    load();
+    api.get("/leads/filter-options").then(({ data }) => setFilterOptions(data || {})).catch(() => setFilterOptions({}));
     api.get("/architects").then(({ data }) => setArchitects(data)).catch(() => setArchitects([]));
     api.get("/staff").then(({ data }) => setStaff(data)).catch(() => setStaff([]));
     api.get("/users/directory").then(({ data }) => setUsers(data)).catch(() => setUsers([]));
@@ -223,59 +226,38 @@ export default function Leads() {
   const phoneCheck = useMemo(() => validatePhoneForCountry(form.phone, form.phone_country_code), [form.phone, form.phone_country_code]);
   const waCheck = useMemo(() => validateIndianPhone(form.whatsapp), [form.whatsapp]);
 
-  // Type-to-search on the form's own Name fields — on top of, not instead
-  // of, the "Search Existing Customer" box above it. Typing a First Name/
-  // Surname searches the same /customers/search the box uses and offers a
-  // one-click pick, same shape as CustomerResolver's own dropdown.
-  const [nameMatches, setNameMatches] = useState([]);
-  const [showNameMatches, setShowNameMatches] = useState(false);
-  const nameTimer = useRef(null);
+  // Finding the customer (docs/UI_BASELINE.md, as on Log Visitor): the mobile number first. A number that already
+  // belongs to a customer, an earlier lead or a walk-in offers that person ("Use this customer"); without the number to
+  // hand, "Find them by name" opens the customer search. One way in, not three (the old top search box, the name-match
+  // popup and the phone-lookup name prompt are gone).
+  const [findByName, setFindByName] = useState(false);
+  const [phoneOwner, setPhoneOwner] = useState(null);
+  const ownerTimer = useRef(null);
   useEffect(() => {
-    if (!show) return;
-    const q = `${form.first_name} ${form.surname}`.trim();
-    clearTimeout(nameTimer.current);
-    if (q.length < 2) { setNameMatches([]); setShowNameMatches(false); return; }
-    nameTimer.current = setTimeout(async () => {
+    setPhoneOwner(null);
+    clearTimeout(ownerTimer.current);
+    if (!show || editing || form.customer_id) return;
+    const digits = String(phoneCheck.normalized || "").replace(/\D/g, "");
+    if (!phoneCheck.valid || digits.length < 10) return;
+    let current = true;              // a reply for a number since changed (or a customer since picked) is dropped
+    ownerTimer.current = setTimeout(async () => {
       try {
-        const { data } = await api.get(`/customers/search?q=${encodeURIComponent(q)}`);
-        setNameMatches(data);
-        setShowNameMatches(data.length > 0);
-      } catch { setNameMatches([]); setShowNameMatches(false); }
+        const { data } = await api.get(`/customers/search?q=${encodeURIComponent(digits)}&include_walkins=true`, { skipCache: true });
+        if (!current) return;
+        const same = (data || []).filter((c) => phoneMatches(c.phone, digits) || phoneMatches(c.alt_phone, digits) || c.matched_by);
+        setPhoneOwner(same.find((c) => c.id) || same[0] || null);
+      } catch { if (current) setPhoneOwner(null); }
     }, 350);
-    return () => clearTimeout(nameTimer.current);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [form.first_name, form.surname, show]);
-
-  const pickNameMatch = (c) => {
-    setForm((f) => fromCustomer(f, c));
-    setShowNameMatches(false);
+    return () => { current = false; clearTimeout(ownerTimer.current); };
+  }, [show, editing, phoneCheck.normalized, phoneCheck.valid, form.customer_id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const usePhoneOwner = () => {
+    if (!phoneOwner) return;
+    setForm((f) => fromCustomer(f, phoneOwner));
+    setPhoneOwner(null);
   };
-
-  // Phone-match name-correction prompt: typing in a phone that already
-  // belongs to a saved Lead/Customer under a different name spelling
-  // suggests that name — it never overwrites what the rep typed on its own.
-  const [phoneSuggestion, setPhoneSuggestion] = useState(null);
-  const phoneTimer = useRef(null);
-  useEffect(() => {
-    setPhoneSuggestion(null);
-    if (!show) return;
-    const raw = form.phone.trim();
-    if (!raw || !phoneCheck.valid) return;
-    clearTimeout(phoneTimer.current);
-    phoneTimer.current = setTimeout(async () => {
-      try {
-        const params = new URLSearchParams({ phone: raw, country_code: form.phone_country_code || "+91" });
-        if (editing?.id) params.set("exclude_id", editing.id);
-        const { data } = await api.get(`/leads/phone-lookup?${params.toString()}`);
-        if (data?.found) {
-          const typedName = `${form.first_name} ${form.surname}`.trim();
-          if (data.name && data.name.toLowerCase() !== typedName.toLowerCase()) setPhoneSuggestion(data);
-        }
-      } catch { /* best-effort — never blocks typing */ }
-    }, 400);
-    return () => clearTimeout(phoneTimer.current);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [form.phone, form.phone_country_code, phoneCheck.valid, show, editing]);
+  // 2. The architect once: with Source Architect, the architect picked is the Reference too, so the Reference box
+  // folds to one line unless someone else referred them ("Someone else referred them").
+  const [refOther, setRefOther] = useState(false);
 
   // Old links (/leads?open=<id>) open the lead's own page.
   useEffect(() => {
@@ -287,7 +269,7 @@ export default function Leads() {
   const backTo = useRef("");
   useEffect(() => {
     const id = searchParams.get("edit");
-    if (!id || !rows.length) return;
+    if (!id || loading) return;
     const back = searchParams.get("back") ? `/leads/${id}` : "";
     const edit = (l) => { backTo.current = back; openEdit(l); };
     const l = rows.find((r) => r.id === id);
@@ -300,7 +282,7 @@ export default function Leads() {
     }
     searchParams.delete("edit"); searchParams.delete("back");
     setSearchParams(searchParams, { replace: true });
-  }, [searchParams, rows]);   // eslint-disable-line react-hooks/exhaustive-deps
+  }, [searchParams, loading]);   // eslint-disable-line react-hooks/exhaustive-deps
   const leaveEdit = () => {
     const to = backTo.current;
     backTo.current = "";
@@ -337,60 +319,90 @@ export default function Leads() {
     searchParams.delete("quick");
     setSearchParams(searchParams, { replace: true });
   }, [searchParams]);   // eslint-disable-line react-hooks/exhaustive-deps
-  // The chosen list view's own rows, before the filters: "Recently viewed" in the order opened, "My open" = assigned
-  // to me (by staff id, else by the name on older rows) and not in a closed stage (won or lost).
+  // The chosen list view, the search box, the chips, the Filters panel and the sorted heading all go to the server,
+  // which answers one page (lib/leadsPaging.js, backend/lead_paging.py): "Recently viewed" in the order opened,
+  // "My open" = assigned to me and not won or lost, "New, not contacted" most urgent first.
   const recentIds = lv.recentIds;
-  const stageOf = lw.stageOf;
-  const scoped = useMemo(() => {
-    if (scope === "recent") return recentRows(rows, recentIds);
-    if (scope !== "mine_open") return rows;
-    const me = String(user?.name || "").trim().toLowerCase();
-    return rows.filter((r) => {
-      const mine = r.assigned_to_id ? r.assigned_to_id === user?.id
-        : !!me && String(r.assigned_to || "").trim().toLowerCase() === me;
-      return mine && !stageOf(r.stage || "New")?.terminal;
-    });
-  }, [rows, scope, recentIds, user, stageOf]);
-
-  const filtered = useMemo(() => {
-    const q = search.toLowerCase();
-    return applyColumns(scoped.filter((r) => {
-      const stage = String(r.stage || "New").trim().toLowerCase();
-      if (fStage !== "All" && stage !== fStage.toLowerCase()) return false;
-      if (fDivision !== "All" && !divisionsOf(r).includes(fDivision)) return false;
-      // Search the legacy flat remark AND every entry in the history, so a
-      // note added after this change is still findable.
-      const remarkText = [r.remarks || "", ...(r.remarks_history || []).map((e) => e.text || "")].join(" ").toLowerCase();
-      if (q && !(r.name || "").toLowerCase().includes(q) && !remarkText.includes(q)
-          && !String(r.phone || "").includes(q) && !phoneMatches(r.phone, q) && !String(r.email || "").toLowerCase().includes(q)
-          && !String(r.location || "").toLowerCase().includes(q)) return false;
-      for (const [key, val] of Object.entries(customFilters)) {
-        if (!val) continue;
-        if (String((r.custom_fields || {})[key] ?? "") !== String(val)) return false;
-      }
-      return true;
-    }));
-  }, [scoped, search, fStage, fDivision, customFilters, applyColumns]);
+  const [searchSent, setSearchSent] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setSearchSent(search), 300);
+    return () => clearTimeout(t);
+  }, [search]);
   const sorter = useTableSort("leads", LEADS_SORT);
-  const sortedLeads = useMemo(() => sorter.apply(filtered), [sorter, filtered]);
-
-  // Same filter as `filtered`, minus the stage check — the board's columns ARE the stage split,
-  // so narrowing to one stage first would leave every other column empty for no reason.
-  const boardRows = useMemo(() => {
-    const q = search.toLowerCase();
-    return applyColumns(scoped.filter((r) => {
-      if (fDivision !== "All" && !divisionsOf(r).includes(fDivision)) return false;
-      const remarkText = [r.remarks || "", ...(r.remarks_history || []).map((e) => e.text || "")].join(" ").toLowerCase();
-      if (q && !(r.name || "").toLowerCase().includes(q) && !remarkText.includes(q)
-          && !String(r.phone || "").includes(q) && !phoneMatches(r.phone, q) && !String(r.email || "").toLowerCase().includes(q)
-          && !String(r.location || "").toLowerCase().includes(q)) return false;
-      for (const [key, val] of Object.entries(customFilters)) {
-        if (!val) continue;
-        if (String((r.custom_fields || {})[key] ?? "") !== String(val)) return false;
-      }
-      return true;
-    }));
-  }, [scoped, search, fDivision, customFilters, applyColumns]);
+  const base = useMemo(() => ({
+    view: scope, recentIds, search: searchSent, division: fDivision, columns: cf.values, custom: customFilters,
+  }), [scope, recentIds, searchSent, fDivision, cf.values, customFilters]);
+  const queryKey = JSON.stringify([base, boardView ? "" : fStage, boardView ? null : sorter.sort, boardView]);
+  // A new search, filter or sort starts again at page 1.
+  const [pageState, setPageState] = useState({ key: "", page: 1 });
+  // Ticked rows for a bulk action (docs/BULK_ACTIONS.md); a new search, filter or sort starts with none ticked.
+  const [selected, setSelected] = useState(() => new Set());
+  useEffect(() => { setSelected(new Set()); }, [queryKey]);
+  const page = pageState.key === queryKey ? pageState.page : 1;
+  const setPage = (n) => setPageState({ key: queryKey, page: n });
+  const [total, setTotal] = useState(0);
+  const [valueTotal, setValueTotal] = useState(0);
+  const [stageCounts, setStageCounts] = useState([]);
+  const [board, setBoard] = useState({});            // stage -> { rows, page }: the cards each column has loaded
+  const stagesKey = STAGES.join("|");
+  const reqRef = useRef(0);
+  useEffect(() => {
+    const req = ++reqRef.current;
+    const mine = () => req === reqRef.current;
+    setLoading(true);
+    setLoadError(null);
+    const fail = (e) => {
+      if (!mine()) return;
+      setLoadError(e?.response?.status === 401 || e?.response?.status === 403 ? "unauthorized" : "error");
+      setLoading(false);
+    };
+    const read = (params) => api.get(`/leads?${leadsQuery(params)}`, { skipCache: true }).then(({ data }) => data || {});
+    if (!boardView) {
+      read({ ...base, stage: fStage, sort: sorter.sort, page, size: PAGE_SIZE }).then((data) => {
+        if (!mine()) return;
+        setRows(data.rows || []);
+        setTotal(data.total || 0);
+        setValueTotal(data.value_total || 0);
+        setLoading(false);
+      }).catch(fail);
+      return;
+    }
+    // The board: every column's count and value, then its first cards (the stage chip doesn't apply: the columns ARE
+    // the stage split).
+    Promise.all([read({ ...base, size: 1, facets: "stage" }), ...STAGES.map((s) => read({ ...base, stage: s, size: BOARD_SIZE }))])
+      .then(([head, ...cols]) => {
+        if (!mine()) return;
+        setBoard(Object.fromEntries(STAGES.map((s, i) => [s, { rows: cols[i].rows || [], page: 1 }])));
+        setStageCounts(head.stages || []);
+        setTotal(head.total || 0);
+        setValueTotal(head.value_total || 0);
+        setLoading(false);
+      }).catch(fail);
+  }, [queryKey, page, reloadKey, stagesKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [moreLoading, setMoreLoading] = useState("");
+  const loadMore = async (s) => {
+    if (moreLoading) return;
+    const next = (board[s]?.page || 1) + 1;
+    const req = reqRef.current;                       // the board this page belongs to
+    setMoreLoading(s);
+    try {
+      const { data } = await api.get(`/leads?${leadsQuery({ ...base, stage: s, size: BOARD_SIZE, page: next })}`, { skipCache: true });
+      // The search or a filter changed (or the board reloaded) while this page was on its way: it belongs to the
+      // old board, so it's dropped rather than mixed into the new one.
+      if (req !== reqRef.current) return;
+      setBoard((b) => {
+        const have = b[s]?.rows || [];
+        const ids = new Set(have.map((x) => x.id));
+        return { ...b, [s]: { rows: [...have, ...((data?.rows) || []).filter((x) => !ids.has(x.id))], page: next } };
+      });
+    } catch {
+      if (req === reqRef.current) toast.error("Couldn't load more leads");
+    } finally { setMoreLoading(""); }
+  };
+  const boardCards = useMemo(() => Object.values(board).flatMap((c) => c.rows || []), [board]);
+  // Is the list narrowed by anything? Then an empty answer means "nothing matches", not "no leads yet".
+  const narrowed = scope !== "all" || !!String(searchSent).trim() || fDivision !== "All" || (!boardView && fStage !== "All")
+    || (cf.active || []).length > 0 || Object.values(customFilters).some(Boolean);
 
   // What a saved view keeps: the filters and the layout (not the search box, which isn't kept between visits).
   const viewFilters = { scope, division: fDivision, stage: fStage, custom: customFilters, columns: cf.values };
@@ -421,15 +433,21 @@ export default function Leads() {
   const [dragId, setDragId] = useState(null);
   const onBoardDrop = async (stage) => {
     if (!dragId || !canEdit) { setDragId(null); return; }
-    const l = rows.find((x) => x.id === dragId);
+    const l = [...rows, ...boardCards].find((x) => x.id === dragId);
     setDragId(null);
     if (!l || l.stage === stage) return;
     await updateStage(l, stage).catch(() => {});
   };
 
   const today = todayIST();
+  // The "Not contacted" chips move from waiting to due soon to overdue as the minutes pass.
+  const [nowTick, setNowTick] = useState(() => new Date());
+  useEffect(() => {
+    const t = setInterval(() => setNowTick(new Date()), 60000);
+    return () => clearInterval(t);
+  }, []);
 
-  const openNew = () => { setEditing(null); setForm(empty); setArchDraft(null); setAbandonPrompt(false); setShow(true); };
+  const openNew = () => { setEditing(null); setForm(empty); setArchDraft(null); setAbandonPrompt(false); setFindByName(false); setRefOther(false); setShow(true); };
   const openEdit = (l) => {
     setEditing(l);
     const legacy = splitLegacyName(l.name);
@@ -441,6 +459,8 @@ export default function Leads() {
       custom_fields: l.custom_fields || {}, remarks_history: l.remarks_history || [],
     });
     setArchDraft(null);
+    setFindByName(false);
+    setRefOther(false);
     setShow(true);
   };
 
@@ -634,6 +654,7 @@ export default function Leads() {
     const patch = { stage: data.stage, stage_history: data.stage_history, stage_entered_at: data.stage_entered_at,
                     lost_reason: data.lost_reason, lost_note: data.lost_note };
     setRows((p) => p.map((x) => x.id === l.id ? { ...x, ...patch } : x));
+    load();                                          // the page, the board's columns and their counts move with it
   };
   const remove = async (id) => { if (!window.confirm("Delete?")) return; await api.delete(`/leads/${id}`); load(); };
 
@@ -651,7 +672,7 @@ export default function Leads() {
     <>
       <Topbar
         title="Leads"
-        subtitle={`${filtered.length} leads · pipeline ${inrFull(filtered.reduce((a, b) => a + (b.value || 0), 0))}`}
+        subtitle={`${total.toLocaleString("en-IN")} leads · pipeline ${inrFull(valueTotal)}`}
         onAdd={canCreate ? openNew : undefined}
         addLabel="Add Lead"
         actions={
@@ -706,7 +727,7 @@ export default function Leads() {
           ))}
         </div>
         <div className="mb-4">
-          <ColumnFilters filters={cf} rows={rows} shown={filtered.length} testid="leads-filters" />
+          <ColumnFilters filters={cf} rows={rows} shown={total} of={false} testid="leads-filters" />
         </div>
 
         {loadError ? (
@@ -726,8 +747,8 @@ export default function Leads() {
                 </div>
               ))}
             </div>
-          ) : boardRows.length === 0 ? (
-            rows.length > 0 ? (
+          ) : total === 0 ? (
+            narrowed ? (
               <EmptyState icon={Sparkles} title="No leads in this view" hint={VIEW_EMPTY_HINT[scope] || "Nothing matches these filters. Clear them, or pick another list view."} />
             ) : (
               <EmptyState icon={Sparkles} title="No leads yet" hint="New leads you add or capture will show up here."
@@ -739,8 +760,8 @@ export default function Leads() {
               is the real fallback view, not just horizontal scroll. */}
           <div className="hidden md:flex gap-4 overflow-x-auto pb-4">
             {STAGES.map((s) => {
-              const items = boardRows.filter((l) => (l.stage || "New") === s);
-              const total = items.reduce((a, b) => a + (b.value || 0), 0);
+              const items = board[s]?.rows || [];
+              const facet = stageFacet(stageCounts, s);
               return (
                 <div
                   key={s}
@@ -753,9 +774,9 @@ export default function Leads() {
                     <div className="flex items-center gap-2">
                       <span className={toneDotClass(stageTone(s))} aria-hidden="true" />
                       <span className="font-heading font-semibold text-[var(--color-text)] text-sm">{s}</span>
-                      <span className="text-xs text-[var(--color-text-muted)] font-mono">{items.length}</span>
+                      <span className="text-xs text-[var(--color-text-muted)] font-mono" data-testid={`lead-kanban-count-${s}`}>{facet.count}</span>
                     </div>
-                    <span className="text-[11px] font-mono font-semibold text-[var(--color-text-muted)]">{inr(total)}</span>
+                    <span className="text-[11px] font-mono font-semibold text-[var(--color-text-muted)]">{inr(facet.value)}</span>
                   </div>
                   <div className="space-y-2">
                     {items.map((l) => {
@@ -783,6 +804,8 @@ export default function Leads() {
                           </button>
                           <div className="flex flex-wrap items-center gap-1 mb-2">
                             {divisionsOf(l).map((d, i) => <span key={d} className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${i === 0 ? "bg-[var(--color-primary-soft)] text-[var(--color-primary)]" : "bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]"}`}>{d}</span>)}
+                            <LeadScoreChip score={l.smart_score} testid={`lead-kanban-score-${l.id}`} />
+                            <ResponseChip lead={l} now={nowTick} closed={isClosedStage(l.stage)} />
                           </div>
                           <div className="flex items-center justify-between gap-2">
                             <DueDate date={l.follow_up_date} closed={isClosedStage(l.stage)} today={today} empty="no follow-up" icon={false} className="text-[11px] font-mono text-[var(--color-text-muted)]" testid={`lead-kanban-due-${l.id}`} />
@@ -805,6 +828,13 @@ export default function Leads() {
                         Drop leads here
                       </div>
                     )}
+                    {items.length < facet.count && (
+                      <button type="button" onClick={() => loadMore(s)} disabled={moreLoading === s}
+                              className="w-full text-xs font-semibold py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-muted)] disabled:opacity-60"
+                              data-testid={`lead-kanban-more-${s}`}>
+                        {moreLoading === s ? "Loading…" : `Load more (${facet.count - items.length} more)`}
+                      </button>
+                    )}
                   </div>
                 </div>
               );
@@ -812,16 +842,17 @@ export default function Leads() {
           </div>
 
           {/* Stacked list — narrow screens (real fallback, not a resized
-              kanban): same `boardRows` data, grouped by stage. */}
+              kanban): the same columns' cards, grouped by stage. */}
           <div className="md:hidden space-y-6">
             {STAGES.map((s) => {
-              const items = boardRows.filter((l) => (l.stage || "New") === s);
+              const items = board[s]?.rows || [];
+              const facet = stageFacet(stageCounts, s);
               if (items.length === 0) return null;
               return (
                 <div key={s}>
                   <div className="flex items-center gap-2 mb-2 px-1">
                     <StageBadge stage={s} wf={lw} />
-                    <span className="text-xs text-[var(--color-text-muted)] font-mono">{items.length} · {inr(items.reduce((a, b) => a + (b.value || 0), 0))}</span>
+                    <span className="text-xs text-[var(--color-text-muted)] font-mono">{facet.count} · {inr(facet.value)}</span>
                   </div>
                   <div className="space-y-2">
                     {items.map((l) => (
@@ -834,6 +865,7 @@ export default function Leads() {
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div className="font-semibold text-sm text-[var(--color-text)]">{leadDisplayName(l)}</div>
+                          <ResponseChip lead={l} now={nowTick} closed={isClosedStage(l.stage)} className="ml-auto" />
                           <span className="font-mono text-xs font-semibold text-[var(--color-text)]">{inr(l.value)}</span>
                         </div>
                         <div className="flex items-center justify-between gap-2 mt-1 text-[10px] text-[var(--color-text-muted)]">
@@ -842,6 +874,13 @@ export default function Leads() {
                         </div>
                       </button>
                     ))}
+                    {items.length < facet.count && (
+                      <button type="button" onClick={() => loadMore(s)} disabled={moreLoading === s}
+                              className="w-full text-xs font-semibold py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] disabled:opacity-60"
+                              data-testid={`lead-board-more-${s}`}>
+                        {moreLoading === s ? "Loading…" : `Load more (${facet.count - items.length} more)`}
+                      </button>
+                    )}
                   </div>
                 </div>
               );
@@ -850,11 +889,28 @@ export default function Leads() {
           </>
           )
         ) : (
+        <>
+        {canEdit && (
+          <LeadBulkBar selected={selected} setSelected={setSelected} pageIds={rows.map((l) => l.id)} total={total}
+                       query={{ ...base, stage: fStage, sort: sorter.sort }} staffOptions={staffOptions}
+                       stages={STAGES} stageOf={lw.stageOf} onDone={load} />
+        )}
         <div className="bg-[var(--color-surface)] border border-[var(--color-primary-soft)] rounded-[var(--radius-lg)] overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead className="bg-[var(--color-surface-muted)]">
                 <tr className="text-[11px] uppercase tracking-wider text-[var(--color-text-muted)]">
+                  {canEdit && (
+                    <th className="w-8 px-2 py-2.5">
+                      <input type="checkbox" aria-label="Select every lead on this page" data-testid="lead-select-page"
+                             checked={rows.length > 0 && rows.every((l) => selected.has(l.id))}
+                             onChange={(e) => setSelected((cur) => {
+                               const next = new Set(cur);
+                               rows.forEach((l) => (e.target.checked ? next.add(l.id) : next.delete(l.id)));
+                               return next;
+                             })} />
+                    </th>
+                  )}
                   <SortTh sorter={sorter} k="date" className="hidden lg:table-cell text-center font-semibold px-4 py-2.5">Date</SortTh>
                   <SortTh sorter={sorter} k="name" className="text-center font-semibold px-4 py-2.5">Name</SortTh>
                   <th className="hidden md:table-cell text-center font-semibold px-4 py-2.5">Phone</th>
@@ -872,6 +928,7 @@ export default function Leads() {
               <tbody>
                 {loading && Array.from({ length: 6 }).map((_, i) => (
                   <tr key={i} className="border-t border-[var(--color-border)]">
+                    {canEdit && <td className="px-2 py-3" />}
                     <td className="hidden lg:table-cell px-4 py-3"><Skeleton className="h-4 w-16" /></td>
                     <td className="px-4 py-3"><Skeleton className="h-4 w-28" /></td>
                     <td className="hidden md:table-cell px-4 py-3"><Skeleton className="h-4 w-24" /></td>
@@ -887,17 +944,30 @@ export default function Leads() {
                     <td className="px-2 py-3"><Skeleton className="h-6 w-14" /></td>
                   </tr>
                 ))}
-                {!loading && sortedLeads.map((l) => {
+                {!loading && rows.map((l) => {
                   const due = dueState(l.follow_up_date, today, { closed: isClosedStage(l.stage) });
                       const overdue = due === "overdue";
                   return (
                     <tr key={l.id} className={`border-t border-[var(--color-border)] hover:bg-[var(--color-surface-muted)]/50 ${due === "overdue" || due === "today" ? `row-flag--${due}` : ""}`} data-due={due}>
+                      {canEdit && (
+                        <td className="px-2 py-3">
+                          <input type="checkbox" aria-label={`Select ${l.name || "lead"}`} data-testid={`lead-select-${l.id}`}
+                                 checked={selected.has(l.id)}
+                                 onChange={() => setSelected((cur) => {
+                                   const next = new Set(cur);
+                                   if (next.has(l.id)) next.delete(l.id); else next.add(l.id);
+                                   return next;
+                                 })} />
+                        </td>
+                      )}
                       <td className="hidden lg:table-cell px-4 py-3 text-[var(--color-text-muted)] whitespace-nowrap">{fmtDate(l.date)}</td>
                       <td className="px-4 py-3">
                         <Link to={`/leads/${l.id}`} className="font-medium text-left hover:underline" data-testid={`lead-open-${l.id}`}>{leadDisplayName(l)}</Link>
                         <div className="flex flex-wrap items-center gap-1 mt-0.5">
                           {divisionsOf(l).map((d, i) => <span key={d} className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${i === 0 ? "bg-[var(--color-primary-soft)] text-[var(--color-primary)]" : "bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]"}`}>{d}</span>)}
                           {l.priority && PRIORITY_TONE[l.priority] && <span className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${PRIORITY_TONE[l.priority]}`}>{l.priority}</span>}
+                          <LeadScoreChip score={l.smart_score} testid={`lead-score-${l.id}`} />
+                          <ResponseChip lead={l} now={nowTick} closed={isClosedStage(l.stage)} />
                           {l.customer_id && <Link to={`/customers/${l.customer_id}`} className="text-[10px] text-[var(--color-primary)] hover:underline" title="Open the customer">Customer →</Link>}
                           {(l.shortlist || []).length > 0 && (
                             <button type="button" onClick={() => openLead(l)} className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]"
@@ -959,9 +1029,9 @@ export default function Leads() {
                     </tr>
                   );
                 })}
-                {!loading && filtered.length === 0 && (
-                  <tr><td colSpan={9 + customFieldDefs.filter((d) => d.show_table).length}>
-                    {rows.length > 0 ? (
+                {!loading && rows.length === 0 && (
+                  <tr><td colSpan={(canEdit ? 10 : 9) + customFieldDefs.filter((d) => d.show_table).length}>
+                    {narrowed ? (
                       <EmptyState icon={Sparkles} title="No leads in this view" hint={VIEW_EMPTY_HINT[scope] || "Nothing matches these filters. Clear them, or pick another list view."} />
                     ) : (
                     <EmptyState icon={Sparkles} title="No leads yet" hint="New leads you add or capture will show up here."
@@ -972,7 +1042,19 @@ export default function Leads() {
               </tbody>
             </table>
           </div>
+          {total > PAGE_SIZE && (
+            <div className="flex items-center justify-between gap-2 px-4 py-2.5 border-t border-[var(--color-border)] text-xs text-[var(--color-text-muted)]" data-testid="leads-pager">
+              <span data-testid="leads-pager-label">{pageLabel(page, PAGE_SIZE, total)}</span>
+              <div className="flex items-center gap-1.5">
+                <button type="button" onClick={() => setPage(page - 1)} disabled={loading || page <= 1}
+                        className="px-3 py-1.5 rounded-md border border-[var(--color-border)] font-semibold disabled:opacity-50" data-testid="leads-page-prev">Previous</button>
+                <button type="button" onClick={() => setPage(page + 1)} disabled={loading || page >= lastPage(PAGE_SIZE, total)}
+                        className="px-3 py-1.5 rounded-md border border-[var(--color-border)] font-semibold disabled:opacity-50" data-testid="leads-page-next">Next</button>
+              </div>
+            </div>
+          )}
         </div>
+        </>
         )}
       </div>
 
@@ -983,79 +1065,55 @@ export default function Leads() {
               <h3 className="font-heading font-semibold text-lg">{editing ? "Edit Lead" : "New Lead"}</h3>
               <button onClick={attemptClose} className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)]"><X size={16} /></button>
             </div>
-            <div className="px-5 pt-4">
-              <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Search Existing Customer</label>
-              <CustomerResolver includeWalkIns onSelect={(c) => setForm((f) => fromCustomer(f, c))} />
-            </div>
             <div className="p-5 grid grid-cols-2 gap-4">
-              <Fld l="Date" t="date" v={form.date} oc={(v) => setForm({ ...form, date: v })} />
-              <div />
-              <div className="relative">
-                <Fld l="First Name *" v={form.first_name} oc={(v) => setForm({ ...form, first_name: v })} t2="lf-first-name" />
-              </div>
-              <div className="relative">
-                <Fld l="Surname" v={form.surname} oc={(v) => setForm({ ...form, surname: v })} t2="lf-surname" />
-                {showNameMatches && (
-                  <div className="absolute z-20 mt-1 left-0 right-0 bg-white border border-[var(--color-border)] rounded-lg shadow-lg max-h-56 overflow-y-auto" data-testid="lf-name-matches">
-                    {nameMatches.map((c) => (
-                      <button key={c.id} type="button" onClick={() => pickNameMatch(c)}
-                        className="w-full text-left px-3 py-2 hover:bg-[var(--color-surface-muted)] border-b border-[var(--color-border)] last:border-0"
-                        data-testid={`lf-name-match-${c.id}`}>
-                        <div className="text-sm font-medium">{c.name}</div>
-                        <div className="text-xs font-mono text-[var(--color-text-muted)]">{displayPhone(c.phone, c.phone_country_code)}</div>
-                      </button>
-                    ))}
-                    <button type="button" onClick={() => setShowNameMatches(false)}
-                      className="w-full text-left px-3 py-2 text-xs text-[var(--color-text-muted)] hover:bg-[var(--color-surface-muted)]">
-                      None of these
+              {/* 1. The mobile number first: a returning customer is found from it. */}
+              <div className="col-span-2">
+                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1" htmlFor="lf-phone-input">Phone {!form.check_with_manager && "*"}</label>
+                <PhoneField id="lf-phone-input" value={form.phone} code={form.phone_country_code || "+91"} invalid={!phoneCheck.valid} testId="lf-phone"
+                            onChange={(phone) => setForm((f) => ({ ...f, phone }))}
+                            onCodeChange={(c) => setForm((f) => ({ ...f, phone_country_code: c }))} />
+                {!phoneCheck.valid && <div className="text-[11px] text-[var(--color-danger)] mt-1" data-testid="lf-phone-error">{phoneCheck.message}</div>}
+                {phoneOwner && (
+                  <div className="mt-1.5 text-xs bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5" data-testid="lf-phone-owner">
+                    <span>
+                      {phoneOwner.id
+                        ? <>This number belongs to customer <b>{phoneOwner.name}</b>{phoneOwner.code ? ` (${phoneOwner.code})` : ""}.</>
+                        : <>This number is on an earlier {phoneOwner.kind === "lead" ? "lead" : "walk-in"} for <b>{phoneOwner.name}</b>.</>}
+                    </span>{" "}
+                    <button type="button" className="font-semibold text-[var(--color-primary)] underline" onClick={usePhoneOwner} data-testid="lf-phone-owner-use">
+                      Use {phoneOwner.id ? "this customer" : "their details"}
                     </button>
                   </div>
                 )}
-              </div>
-              <div className="col-span-2">
-                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Phone {!form.check_with_manager && "*"}</label>
-                <div className="flex gap-2">
-                  <select
-                    aria-label="Phone country code"
-                    value={form.phone_country_code || "+91"}
-                    onChange={(e) => setForm({ ...form, phone_country_code: e.target.value })}
-                    className="px-2 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm w-28"
-                    data-testid="lf-phone-cc"
-                  >
-                    {COUNTRY_CODES.map((c) => <option key={c.code} value={c.code}>{c.label}</option>)}
-                  </select>
-                  <input
-                    value={form.phone}
-                    onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                    placeholder={form.phone_country_code === "+91" ? "9876543210 or +919876543210" : "Phone number"}
-                    className={`flex-1 px-3 py-2 rounded-lg border bg-[var(--color-surface)] text-sm outline-none ${phoneCheck.valid ? "border-[var(--color-border)] focus:border-[var(--color-primary)]" : "border-[var(--color-danger)] focus:border-[var(--color-danger)]"}`}
-                    data-testid="lf-phone"
-                  />
-                </div>
-                {!phoneCheck.valid && <div className="text-[11px] text-[var(--color-danger)] mt-1" data-testid="lf-phone-error">{phoneCheck.message}</div>}
+                {!form.customer_id && !findByName && (
+                  <button type="button" onClick={() => setFindByName(true)} data-testid="lf-find-by-name"
+                          className="mt-1.5 block text-xs font-medium text-[var(--color-primary)] hover:underline">
+                    Returning customer without their number? Find them by name
+                  </button>
+                )}
+                {findByName && !form.customer_id && (
+                  <div className="mt-2">
+                    <CustomerResolver includeWalkIns onSelect={(c) => { setForm((f) => fromCustomer(f, c)); setFindByName(false); }}
+                      onCreateNew={(query) => { setForm((f) => ({ ...f, first_name: f.first_name.trim() ? f.first_name : query })); setFindByName(false); }} />
+                  </div>
+                )}
+                {!editing && form.customer_id && (
+                  <div className="mt-1.5 text-xs text-[var(--color-text-muted)]" data-testid="lf-linked-customer">
+                    Linked to customer <b>{form.name || form.first_name}</b>.{" "}
+                    <button type="button" className="font-medium text-[var(--color-primary)] hover:underline" data-testid="lf-unlink-customer"
+                            onClick={() => setForm((f) => ({ ...f, customer_id: "", name: "", first_name: "", surname: "" }))}>Not them</button>
+                  </div>
+                )}
                 <label className="flex items-center gap-2 mt-2 text-xs text-[var(--color-text-muted)]">
                   <input type="checkbox" checked={!!form.check_with_manager}
                     onChange={(e) => setForm({ ...form, check_with_manager: e.target.checked })}
                     data-testid="lf-check-with-manager" />
                   Check with manager (phone not available yet)
                 </label>
-                {phoneSuggestion && (
-                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs bg-amber-50 border border-amber-200 rounded-lg px-3 py-2" data-testid="lf-phone-suggestion">
-                    <span>This phone is already saved as <strong>{phoneSuggestion.name}</strong>. Use that name?</span>
-                    <div className="flex gap-3 shrink-0">
-                      <button type="button" className="font-semibold text-[var(--color-primary)] hover:underline"
-                        onClick={() => { setForm((f) => ({ ...f, ...splitLegacyName(phoneSuggestion.name) })); setPhoneSuggestion(null); }}
-                        data-testid="lf-phone-suggestion-use">
-                        Use this name
-                      </button>
-                      <button type="button" className="text-[var(--color-text-muted)] hover:underline"
-                        onClick={() => setPhoneSuggestion(null)} data-testid="lf-phone-suggestion-dismiss">
-                        Keep mine
-                      </button>
-                    </div>
-                  </div>
-                )}
               </div>
+              <Fld l="First Name *" v={form.first_name} oc={(v) => setForm({ ...form, first_name: v })} t2="lf-first-name" />
+              <Fld l="Surname" v={form.surname} oc={(v) => setForm({ ...form, surname: v })} t2="lf-surname" />
+              <Fld l="Location *" v={form.location || ""} oc={(v) => setForm({ ...form, location: v })} t2="lf-location" cls="col-span-2" />
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Source *</label>
                 {/* Master Data → Lists → Lead sources: type to filter, then pick. */}
@@ -1109,64 +1167,38 @@ export default function Leads() {
                   )}
                 </div>
               )}
-              <div>
-                <label htmlFor="lf-reference" className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Reference *</label>
-                <ReferencePicker id="lf-reference" testId="lf-reference"
-                  value={{ reference: form.reference, reference_type: form.reference_type, reference_id: form.reference_id }}
-                  onChange={onReference} />
-                {form.reference_from_last && (
-                  <div className="text-[11px] text-[var(--color-text-muted)] mt-1" data-testid="lf-reference-from-last">From this customer's last enquiry. Change it if someone else referred them.</div>
-                )}
-                {form.source === "Architect" && form.architect_id && form.reference_type === "architect" && form.reference_id === form.architect_id && (
-                  <div className="text-[11px] text-[var(--color-text-muted)] mt-1" data-testid="lf-reference-architect">Same as the architect above.</div>
-                )}
-              </div>
+              {(() => {
+                const sameAsArchitect = form.source === "Architect" && form.architect_id && form.reference_type === "architect"
+                  && form.reference_id === form.architect_id;
+                if (sameAsArchitect && !refOther) {
+                  return (
+                    <div className="col-span-2 text-xs text-[var(--color-text-muted)]" data-testid="lf-reference-architect">
+                      Reference: the architect above.{" "}
+                      <button type="button" className="font-medium text-[var(--color-primary)] hover:underline" onClick={() => setRefOther(true)}
+                              data-testid="lf-reference-other">Someone else referred them</button>
+                    </div>
+                  );
+                }
+                return (
+                  <div>
+                    <label htmlFor="lf-reference" className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Reference *</label>
+                    <ReferencePicker id="lf-reference" testId="lf-reference"
+                      value={{ reference: form.reference, reference_type: form.reference_type, reference_id: form.reference_id }}
+                      onChange={onReference} />
+                    {form.reference_from_last && (
+                      <div className="text-[11px] text-[var(--color-text-muted)] mt-1" data-testid="lf-reference-from-last">From this customer's last enquiry. Change it if someone else referred them.</div>
+                    )}
+                  </div>
+                );
+              })()}
               <div className="sm:col-span-2">
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">{divisionLabel}</label>
                 <DivisionPicker value={divisionsOf(form)} testId="lf-division"
                   onChange={(list) => setForm({ ...form, divisions: list, division: list[0] || "" })} />
               </div>
-              <div>
-                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">WhatsApp (if different)</label>
-                <input value={form.whatsapp || ""} onChange={(e) => setForm({ ...form, whatsapp: e.target.value })} inputMode="tel"
-                  className={`w-full px-3 py-2 rounded-lg border bg-[var(--color-surface)] text-sm outline-none ${waCheck.valid ? "border-[var(--color-border)]" : "border-[var(--color-danger)]"}`} data-testid="lf-whatsapp" />
-                {!waCheck.valid && <div className="text-[11px] text-[var(--color-danger)] mt-1">{waCheck.message}</div>}
-              </div>
-              <Fld l="Email" t="email" v={form.email || ""} oc={(v) => setForm({ ...form, email: v })} t2="lf-email" />
-              <Fld l="Location *" v={form.location || ""} oc={(v) => setForm({ ...form, location: v })} t2="lf-location" />
-              <Fld l="Address (full)" v={form.address || ""} oc={(v) => setForm({ ...form, address: v })} cls="col-span-2" t2="lf-address" />
-              <Fld l="Map Link / Pin" v={form.map_link || ""} oc={(v) => setForm({ ...form, map_link: v })} cls="col-span-2" placeholder="https://maps.app.goo.gl/… or a dropped-pin link" t2="lf-map-link" />
               <Fld l="Requirement" v={form.requirement || ""} oc={(v) => setForm({ ...form, requirement: v })} cls="col-span-2" t2="lf-requirement" />
-              <div>
-                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Priority</label>
-                <select aria-label="Priority" value={form.priority || "Medium"} onChange={(e) => setForm({ ...form, priority: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm" data-testid="lf-priority">
-                  {PRIORITIES.map((p) => <option key={p}>{p}</option>)}
-                </select>
-              </div>
-              <div>
-                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Attended by</label>
-                <select aria-label="Attended by" value={form.attended_by} onChange={(e) => setForm({ ...form, attended_by: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm">
-                  <option value="">— Select —</option>
-                  {/* People only, as on Visitors: a shared role login or a switched-off account attended no one. The saved
-                      choice always stays listed so an older lead keeps it. */}
-                  {users.filter((u) => u.id === form.attended_by || (u.name && !u.shared_login && u.active !== false))
-                    .map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
-                </select>
-              </div>
-              <div>
-                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Stage</label>
-                <select aria-label="Stage" value={form.stage} onChange={(e) => setForm({ ...form, stage: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm">
-                  {STAGES.map((s) => <option key={s}>{s}</option>)}
-                </select>
-              </div>
-              {/* min nudges the picker away from past dates (a date input still displays an
-                  already-overdue value fine even when it's before min — only picking a NEW
-                  earlier one is discouraged); save() is what actually enforces this, and only
-                  for a date being newly changed, so an existing overdue date stays editable. */}
-              <Fld l="Follow up" t="date" v={form.follow_up_date} oc={(v) => setForm({ ...form, follow_up_date: v })} min={todayIST()} />
-              <Fld l="Next action" v={form.next_action || ""} oc={(v) => setForm({ ...form, next_action: v })} cls="col-span-2" t2="lf-next-action" />
-              <div>
-                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Assigned to (Staff)</label>
+              <div className="col-span-2">
+                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Owner</label>
                 <SearchSelect
                   options={staffOptions}
                   value={form.assigned_to_id}
@@ -1181,8 +1213,17 @@ export default function Leads() {
                 <TeamCredit ownerName={form.assigned_to} value={form.team_credit}
                             onChange={(team_credit) => setForm((f) => ({ ...f, team_credit }))} testId="lf-team" />
               </div>
-              <StarRating label="Confidence" testId="lead-confidence" value={form.confidence_level}
-                onChange={(pct) => setForm({ ...form, confidence_level: pct })} />
+              {/* min nudges the picker away from past dates (a date input still displays an
+                  already-overdue value fine even when it's before min — only picking a NEW
+                  earlier one is discouraged); save() is what actually enforces this, and only
+                  for a date being newly changed, so an existing overdue date stays editable. */}
+              <Fld l="Follow up" t="date" v={form.follow_up_date} oc={(v) => setForm({ ...form, follow_up_date: v })} min={todayIST()} />
+              <div>
+                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Priority</label>
+                <select aria-label="Priority" value={form.priority || "Medium"} onChange={(e) => setForm({ ...form, priority: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm" data-testid="lf-priority">
+                  {PRIORITIES.map((p) => <option key={p}>{p}</option>)}
+                </select>
+              </div>
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Estimated budget / value (₹)</label>
                 <CurrencyInput value={form.value} onChange={(n) => setForm({ ...form, value: n })}
@@ -1205,6 +1246,48 @@ export default function Leads() {
                   onChange={(v) => setForm({ ...form, custom_fields: { ...form.custom_fields, [d.key]: v } })}
                 />
               ))}
+              {/* 4. Rarely filled when the lead comes in: folded away, open when editing. */}
+              <details className="col-span-2 group rounded-lg border border-[var(--color-border)]" open={Boolean(editing) || undefined} data-testid="lf-more">
+                <summary className="cursor-pointer select-none px-3 py-2.5 text-sm font-medium text-[var(--color-text-muted)] flex items-center justify-between">
+                  <span>More details <span className="font-normal">· contact, address, stage, confidence</span></span>
+                  <ChevronDown size={14} className="transition group-open:rotate-180" />
+                </summary>
+                <div className="px-3 pb-3 grid grid-cols-2 gap-4">
+                  <Fld l="Date" t="date" v={form.date} oc={(v) => setForm({ ...form, date: v })} t2="lf-date" />
+                  <div>
+                    <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Stage</label>
+                    <select aria-label="Stage" value={form.stage} onChange={(e) => setForm({ ...form, stage: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm">
+                      {STAGES.map((s) => <option key={s}>{s}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">WhatsApp (if different)</label>
+                    <input value={form.whatsapp || ""} onChange={(e) => setForm({ ...form, whatsapp: e.target.value })} inputMode="tel"
+                      className={`w-full px-3 py-2 rounded-lg border bg-[var(--color-surface)] text-sm outline-none ${waCheck.valid ? "border-[var(--color-border)]" : "border-[var(--color-danger)]"}`} data-testid="lf-whatsapp" />
+                    {!waCheck.valid && <div className="text-[11px] text-[var(--color-danger)] mt-1">{waCheck.message}</div>}
+                  </div>
+                  <Fld l="Email" t="email" v={form.email || ""} oc={(v) => setForm({ ...form, email: v })} t2="lf-email" />
+                  <Fld l="Address (full)" v={form.address || ""} oc={(v) => setForm({ ...form, address: v })} cls="col-span-2" t2="lf-address" />
+                  <Fld l="Map Link / Pin" v={form.map_link || ""} oc={(v) => setForm({ ...form, map_link: v })} cls="col-span-2" placeholder="https://maps.app.goo.gl/… or a dropped-pin link" t2="lf-map-link" />
+                  <div>
+                    <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Attended by</label>
+                    {/* Same as the Owner unless someone else met them: left blank, the lists show the Owner. Saved as the
+                        person's user id, as before; any saved value that isn't a current person stays listed. */}
+                    <select aria-label="Attended by" value={form.attended_by || ""} onChange={(e) => setForm({ ...form, attended_by: e.target.value })}
+                            className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm" data-testid="lf-attended-by">
+                      <option value="">{form.assigned_to ? `Same as owner (${form.assigned_to})` : "— Same as owner —"}</option>
+                      {form.attended_by && !users.some((u) => u.id === form.attended_by) && (
+                        <option value={form.attended_by}>{form.attended_by}</option>
+                      )}
+                      {users.filter((u) => u.id === form.attended_by || (u.name && !u.shared_login && u.active !== false))
+                        .map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+                    </select>
+                  </div>
+                  <StarRating label="Confidence" testId="lead-confidence" value={form.confidence_level}
+                    onChange={(pct) => setForm({ ...form, confidence_level: pct })} />
+                  <Fld l="Next action" v={form.next_action || ""} oc={(v) => setForm({ ...form, next_action: v })} cls="col-span-2" t2="lf-next-action" />
+                </div>
+              </details>
             </div>
             <div className="px-5 py-4 border-t flex justify-end gap-2">
               <button className="btn-ghost" onClick={attemptClose}>Cancel</button>

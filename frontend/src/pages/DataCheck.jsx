@@ -66,6 +66,7 @@ export default function DataCheck() {
                 ) : null}
               </div>
             )}
+            <MistakenOrdersTool />
             <PhoneNumbersTool />
             <QuoteLeadsTool />
             <SplitReceiptsTool />
@@ -188,6 +189,97 @@ export default function DataCheck() {
  * lead and walk-in gets its country code (+91 unless the number says otherwise) and the number as bare digits, the
  * way every save now keeps it. Numbers that can't be read are listed for a person to fix on the record. Preview, run,
  * undo. */
+/** Orders that Approve made by mistake: before Dec 13 2026, approving a quotation's discount also made a sales order.
+ * Lists the orders with no Convert on record (and what hangs off each); ticked ones go back to open quotations through
+ * Reopen quotation, which refuses any order with money, an invoice, a PO, a challan or a paid incentive.
+ * docs/LEAD_TO_CASH.md "Orders made by Approve". */
+function MistakenOrdersTool() {
+  const [data, setData] = useState(null);
+  const [ticked, setTicked] = useState({});
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState(null);
+  const call = async (fn) => {
+    setBusy(true);
+    try { await fn(); }
+    catch (e) { toast.error(formatApiError(e?.response?.data?.detail) || "Couldn't do that"); }
+    finally { setBusy(false); }
+  };
+  const look = () => call(async () => { setData((await api.get("/admin/mistaken-orders", { skipCache: true })).data); setTicked({}); });
+  const picked = Object.keys(ticked).filter((k) => ticked[k]);
+  const reopen = () => call(async () => {
+    if (!window.confirm(`Reopen ${picked.length} quotation${picked.length === 1 ? "" : "s"}? Their orders, projects and earned incentives go to the recycle bin and held stock is let go.`)) return;
+    const { data: res } = await api.post("/admin/mistaken-orders/reopen", { quote_ids: picked }, { timeout: 300000 });
+    setResult(res);
+    toast.success(`${res.reopened} quotation${res.reopened === 1 ? "" : "s"} reopened`);
+    setData((await api.get("/admin/mistaken-orders", { skipCache: true })).data);
+    setTicked({});
+  });
+  const rows = data?.orders || [];
+  const groups = rows.reduce((m, r) => { const k = r.division || "Other"; m[k] = [...(m[k] || []), r]; return m; }, {});
+  return (
+    <section className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-4 text-sm space-y-2" data-testid="mistaken-orders-tool">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="font-heading font-semibold text-sm">Orders made by mistake</h2>
+          <p className="text-xs text-[var(--ink-3)]">Until 13 Dec 2026, approving a quotation's discount also turned it into a sales order. These orders have no Convert to Sale on record. Tick the ones that aren't real sales to put their quotations back to Negotiation.</p>
+        </div>
+        {!data && <button type="button" className="btn-ghost text-sm" onClick={look} disabled={busy} data-testid="mistaken-orders-check">{busy ? "Checking…" : "Check"}</button>}
+      </div>
+      {result && (
+        <div className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs text-emerald-900" data-testid="mistaken-orders-result">
+          {result.reopened} reopened.{" "}
+          {result.results.filter((r) => !r.ok).map((r) => `${r.quote_no || r.quote_id}: ${r.why}`).join(" · ")}
+        </div>
+      )}
+      {data && (
+        <>
+          <p data-testid="mistaken-orders-summary">
+            {data.count ? <><b>{data.count}</b> order{data.count === 1 ? "" : "s"} found, <b>{data.can_reopen}</b> with nothing after them (no money, invoice, PO, challan or paid incentive).</> : "No orders made by mistake were found."}
+          </p>
+          {Object.entries(groups).map(([div, list]) => (
+            <div key={div} className="space-y-1">
+              <h3 className="text-xs font-semibold text-[var(--ink-2)] mt-2">{div} · {list.length}</h3>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="text-[var(--ink-3)] text-left">
+                    <tr><th className="py-1 pr-2"></th><th className="pr-2">Quotation</th><th className="pr-2">Order</th><th className="pr-2">Customer</th>
+                      <th className="pr-2 text-right">Value</th><th className="pr-2">Made</th><th className="pr-2">How sure</th><th>What hangs off it</th></tr>
+                  </thead>
+                  <tbody>
+                    {list.map((r) => (
+                      <tr key={r.sale_id} className="border-t border-[var(--border)]" data-testid={`mistaken-order-${r.sale_no}`}>
+                        <td className="py-1 pr-2">
+                          <input type="checkbox" disabled={!r.can_reopen || busy} checked={!!ticked[r.quote_id]}
+                            onChange={(e) => setTicked((t) => ({ ...t, [r.quote_id]: e.target.checked }))} aria-label={`Reopen ${r.quote_no}`} />
+                        </td>
+                        <td className="pr-2"><a className="underline" href={`/quotes/${r.quote_id}`}>{r.quote_no || "—"}</a></td>
+                        <td className="pr-2"><a className="underline" href={`/sales/${r.sale_id}`}>{r.sale_no}</a></td>
+                        <td className="pr-2">{r.customer}</td>
+                        <td className="pr-2 text-right">{inrFull(r.value)}</td>
+                        <td className="pr-2 whitespace-nowrap">{fmtDate(r.date || r.created_at)}</td>
+                        <td className="pr-2">{r.sure === "high" ? "Made by Approve" : "No Convert on record"}</td>
+                        <td className={r.can_reopen ? "text-[var(--ink-3)]" : "text-[var(--danger)]"}>
+                          {r.can_reopen ? "Nothing" : `${r.blockers.join(", ")}${r.paid ? ` (₹${Number(r.paid).toLocaleString("en-IN")} received)` : ""}`}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ))}
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="btn-ghost text-sm" onClick={() => setTicked(Object.fromEntries(rows.filter((r) => r.can_reopen).map((r) => [r.quote_id, true])))} disabled={busy || !data.can_reopen}>Tick all that can be reopened</button>
+            <button type="button" className="btn-primary text-sm disabled:opacity-50" onClick={reopen} disabled={busy || !picked.length} data-testid="mistaken-orders-reopen">{busy ? "Working…" : `Reopen ${picked.length || ""} ticked`}</button>
+            <button type="button" className="btn-ghost text-sm" onClick={look} disabled={busy}>Check again</button>
+            <button type="button" className="btn-ghost text-sm" onClick={() => { setData(null); setResult(null); }}>Close</button>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
 function PhoneNumbersTool() {
   const [preview, setPreview] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -396,8 +488,8 @@ function SplitReceiptsTool() {
 
 // Record page for a duplicate's ids, where the object has one (Salesforce: the duplicate list links to each record).
 const RECORD_PAGES = { leads: "/leads/", quotes: "/quotes/", sales: "/sales/", projects: "/projects/",
-  manufacturer_orders: "/manufacturer-orders/" };
-const OBJECT_NAMES = { leads: "Leads", sales: "Sales orders", invoices: "Invoices", payments: "Payments", quotes: "Quotations",
+  manufacturer_orders: "/manufacturer-orders/", inventory: "/inventory/" };
+const OBJECT_NAMES = { inventory: "Stock items", leads: "Leads", sales: "Sales orders", invoices: "Invoices", payments: "Payments", quotes: "Quotations",
   purchase_orders: "Purchase orders", fulfilment_outbox: "Vendor PO events", credit_notes: "Credit notes", projects: "Projects",
   manufacturer_orders: "Vendor orders", delivery_challans: "Delivery challans", service_tickets: "Service tickets" };
 

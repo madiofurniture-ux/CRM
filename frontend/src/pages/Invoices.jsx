@@ -25,7 +25,7 @@ const COLUMNS = [
   { key: "balance", label: "Balance", type: "number" },
 ];
 import { Trash2, Edit2, Printer, X, Plus, IndianRupee, Undo2, Truck } from "lucide-react";
-import EWayBillDialog, { ewayRequirement } from "@/components/EWayBillDialog";
+import EWayBillDialog, { ewayRequirement, EwayChip } from "@/components/EWayBillDialog";
 import { GST_STATES } from "@/lib/gstPlaces";
 import ProductPicker, { StockBadge, rateFromMrp } from "@/components/ProductPicker";
 import StaffPicker from "@/components/StaffPicker";
@@ -82,7 +82,7 @@ export default function Invoices() {
     setRows(r.data);
     setOffice(s.data);
     api.get("/eway-bills", { skipCache: true })
-      .then(({ data }) => setEways(Object.fromEntries((data || []).map((e) => [e.invoice_id, e])))).catch(() => {});
+      .then(({ data }) => setEways(Object.fromEntries((data || []).filter((e) => e.invoice_id).map((e) => [e.invoice_id, e])))).catch(() => {});
   };
   useEffect(() => { load(); }, []);
 
@@ -240,7 +240,7 @@ export default function Invoices() {
                         <span className="ml-1 due-chip due-chip--overdue" title={`Payment was due ${fmtDate(r.due_date)}`} data-testid={`inv-overdue-${r.id}`}>Overdue</span>)}
                       {r.source !== "tally" && issued(r) && (eways[r.id]?.status || ewayRequirement(r, office.eway_threshold).required) && (
                         <div className={`text-[10px] mt-0.5 ${eways[r.id]?.status === "Generated" ? "text-[var(--ink-3)]" : "text-amber-700 font-semibold"}`} data-testid={`inv-eway-${r.id}`}>
-                          {eways[r.id]?.status === "Generated" ? `E-way bill ${eways[r.id].ewb_no}`
+                          {eways[r.id]?.status === "Generated" ? <EwayChip row={eways[r.id]} />
                             : eways[r.id]?.status === "Cancelled" ? "E-way bill cancelled"
                             : eways[r.id]?.status === "JSON Exported" ? "E-way bill: file downloaded" : "E-way bill needed"}
                         </div>)}
@@ -430,7 +430,7 @@ export default function Invoices() {
         </div>
       )}
 
-      {printRow && <InvoicePrint invoice={printRow} office={office} onClose={() => setPrintRow(null)} />}
+      {printRow && <InvoicePrint invoice={printRow} office={office} eway={eways[printRow.id]} onClose={() => setPrintRow(null)} />}
       {payFor && <RecordPayment invoice={payFor} onClose={() => setPayFor(null)} onSaved={() => { setPayFor(null); load(); }} />}
       {ewayFor && <EWayBillDialog invoice={ewayFor} onClose={() => setEwayFor(null)} onChanged={load} />}
       {creditFor && <CreditNoteDialog invoice={creditFor} office={office} onClose={() => setCreditFor(null)} onChanged={load} />}
@@ -503,7 +503,7 @@ function Fld({ l, v, oc, t = "text", cls = "", t2, ph }) {
   );
 }
 
-function InvoicePrint({ invoice, office, onClose, credit = false }) {
+function InvoicePrint({ invoice, office, onClose, credit = false, eway = null }) {
   useEffect(() => {
     document.body.classList.add("printing");
     return () => document.body.classList.remove("printing");
@@ -527,6 +527,12 @@ function InvoicePrint({ invoice, office, onClose, credit = false }) {
             {credit ? (
               <div className="text-xs text-[var(--ink-3)] mt-0.5" data-testid="cn-against">Against invoice {invoice.invoice_no} of {fmtDate(invoice.invoice_date)}</div>
             ) : invoice.due_date && <div className="text-xs text-[var(--ink-3)] mt-0.5">Due {fmtDate(invoice.due_date)}</div>}
+            {!credit && eway?.status === "Generated" && eway.ewb_no && (
+              <div className="text-xs mt-0.5" data-testid="inv-print-ewb">
+                E-Way Bill <b className="font-mono">{eway.ewb_no}</b>
+                {eway.valid_until && <span className="text-[var(--ink-3)]"> · valid till {new Date(eway.valid_until).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" })}</span>}
+              </div>
+            )}
           </div>
         </div>
 

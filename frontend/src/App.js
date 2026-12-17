@@ -1,7 +1,7 @@
 import "@/App.css";
 import { Suspense, useEffect } from "react";
 import lazyRetry from "@/lib/lazyRetry";
-import { BrowserRouter, Routes, Route, Navigate, useLocation, useParams } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { Toaster } from "sonner";
 
 import { AuthProvider, useAuth } from "@/context/AuthContext";
@@ -17,6 +17,7 @@ import { GuideProvider, isSalesPerson, useGuide } from "@/components/guide/Guide
 import { LostReasonProvider } from "@/components/LostReasonDialog";
 import { UI_THEME, UI_SHELL } from "@/lib/featureFlags";
 import { MenuLayoutSync } from "@/components/MenuLayoutSwitch";
+import { SkinSync } from "@/components/SkinSwitch";
 import { useShell } from "@/lib/menuLayout";
 
 // Login is the only screen every visitor needs before auth, so it stays in
@@ -27,9 +28,11 @@ import Login from "@/pages/Login";
 const CommandCentre = lazyRetry(() => import("@/pages/CommandCentre"));
 const SalesDashboard = lazyRetry(() => import("@/pages/SalesDashboard"));
 const HomeDashboards = lazyRetry(() => import("@/pages/HomeDashboards"));
+const BusinessPulse = lazyRetry(() => import("@/pages/BusinessPulse"));
 const SalesDashboards = lazyRetry(() => import("@/pages/SalesDashboards"));
 const AccountsHome = lazyRetry(() => import("@/pages/AccountsHome"));
 const Pipeline = lazyRetry(() => import("@/pages/Pipeline"));
+const Deals = lazyRetry(() => import("@/pages/Deals"));
 const Quotes = lazyRetry(() => import("@/pages/Quotes"));
 const Sales = lazyRetry(() => import("@/pages/Sales"));
 const DeliveryChallans = lazyRetry(() => import("@/pages/DeliveryChallans"));
@@ -60,6 +63,7 @@ const DailyPlanner = lazyRetry(() => import("@/pages/DailyPlanner"));
 const WorkScheduler = lazyRetry(() => import("@/pages/WorkScheduler"));
 const GoodsReceipts = lazyRetry(() => import("@/pages/GoodsReceipts"));
 const StockCounts = lazyRetry(() => import("@/pages/StockCounts"));
+const StockTransfers = lazyRetry(() => import("@/pages/StockTransfers"));
 const ProductSets = lazyRetry(() => import("@/pages/ProductSets"));
 const ProductSetPage = lazyRetry(() => import("@/pages/ProductSetPage"));
 const Samples = lazyRetry(() => import("@/pages/Samples"));
@@ -85,16 +89,14 @@ const Reports = lazyRetry(() => import("@/pages/Reports"));
 const ExecutiveDashboard = lazyRetry(() => import("@/pages/ExecutiveDashboard"));
 const Alerts = lazyRetry(() => import("@/pages/Alerts"));
 const Discussions = lazyRetry(() => import("@/pages/Discussions"));
+const PromoterMeetings = lazyRetry(() => import("@/pages/PromoterMeetings"));
 const DWSurvey = lazyRetry(() => import("@/pages/DWSurvey"));
 const QuoteWorkspace = lazyRetry(() => import("@/pages/QuoteWorkspace"));
 const QuoteBuilder = lazyRetry(() => import("@/pages/QuoteBuilder"));
 const QuotePage = lazyRetry(() => import("@/pages/QuotePage"));
 const StoreWalk = lazyRetry(() => import("@/pages/StoreWalk"));
-// A price tag's QR code (…/scan/<code>), opened with the phone's own camera: Store Walk with that product added.
-function ScanTag() {
-  const { code } = useParams();
-  return <Navigate to={`/quotes/walk?add=${encodeURIComponent(code || "")}`} replace />;
-}
+// A price tag's QR code (…/scan/<code>): Store Walk for sales, the stock item for store staff (pages/ScanTag.jsx).
+const ScanTag = lazyRetry(() => import("@/pages/ScanTag"));
 const StockLedger = lazyRetry(() => import("@/pages/StockLedger"));
 const DataCentre = lazyRetry(() => import("@/pages/DataCentre"));
 const DataHealth = lazyRetry(() => import("@/pages/DataHealth"));
@@ -132,14 +134,17 @@ const Service = lazyRetry(() => import("@/pages/Service"));
 const SiteVisits = lazyRetry(() => import("@/pages/SiteVisits"));
 const Catalogues = lazyRetry(() => import("@/pages/Catalogues"));
 const StockCatalogue = lazyRetry(() => import("@/pages/StockCatalogue"));
+const ClearanceCombos = lazyRetry(() => import("@/pages/ClearanceCombos"));
 const BrochureRebrand = lazyRetry(() => import("@/pages/BrochureRebrand"));
 const VendorBrochures = lazyRetry(() => import("@/pages/VendorBrochures"));
 const VirtualCatalogue = lazyRetry(() => import("@/pages/VirtualCatalogue"));
 const ArchitectStudio = lazyRetry(() => import("@/pages/ArchitectStudio"));
 const Moodboards = lazyRetry(() => import("@/pages/Moodboards"));
+const StudioKits = lazyRetry(() => import("@/pages/StudioKits"));
 const PublicCatalogue = lazyRetry(() => import("@/pages/PublicCatalogue"));
 const PublicFeedback = lazyRetry(() => import("@/pages/PublicFeedback"));
 const PublicQuote = lazyRetry(() => import("@/pages/PublicQuote"));
+const StudioPortal = lazyRetry(() => import("@/pages/StudioPortal"));
 const Feedback = lazyRetry(() => import("@/pages/Feedback"));
 const FollowUps = lazyRetry(() => import("@/pages/FollowUps"));
 
@@ -208,6 +213,7 @@ function App() {
       <MenuLayoutSync />
       <RouteTracker />
       <TenantConfigProvider>
+      <SkinSync />
       <PrivacyModeProvider>
       <a
         href="#main-content"
@@ -227,6 +233,8 @@ function App() {
           <Route path="/c/:token" element={<PublicCatalogue />} />
           <Route path="/f/:token" element={<PublicFeedback />} />
           <Route path="/q/:token" element={<PublicQuote />} />
+          <Route path="/sp/:token" element={<StudioPortal kind="architect" />} />
+          <Route path="/sc/:token" element={<StudioPortal kind="client" />} />
           <Route
             path="/"
             element={
@@ -247,6 +255,7 @@ function App() {
             }
           />
           <Route path="/pipeline" element={<ProtectedRoute page="pipeline"><Layout><Pipeline /></Layout></ProtectedRoute>} />
+          <Route path="/deals" element={<ProtectedRoute page="quotes"><Layout><Deals /></Layout></ProtectedRoute>} />
           <Route path="/quotes" element={<ProtectedRoute page="quotes"><Layout><Quotes /></Layout></ProtectedRoute>} />
           <Route path="/sales" element={<ProtectedRoute page="sales"><Layout><Sales /></Layout></ProtectedRoute>} />
           <Route path="/sales/:id" element={<ProtectedRoute page="sales"><Layout><SalesOrderPage /></Layout></ProtectedRoute>} />
@@ -255,6 +264,7 @@ function App() {
           <Route path="/calls" element={<ProtectedRoute page="calls"><Layout><Calls /></Layout></ProtectedRoute>} />
           <Route path="/whatsapp" element={<ProtectedRoute page="whatsapp"><Layout><WhatsAppInbox /></Layout></ProtectedRoute>} />
           <Route path="/whatsapp/campaigns" element={<ProtectedRoute page="whatsapp"><Layout><WhatsAppCampaigns /></Layout></ProtectedRoute>} />
+          <Route path="/pulse" element={<ProtectedRoute page="analytics"><Layout><BusinessPulse /></Layout></ProtectedRoute>} />
           <Route path="/analytics" element={<ProtectedRoute page="analytics"><Layout><Analytics /></Layout></ProtectedRoute>} />
           <Route path="/sales-tracker" element={<ProtectedRoute page="analytics"><Layout><SalesTracker /></Layout></ProtectedRoute>} />
           <Route path="/leads" element={<ProtectedRoute page="leads"><Layout><Leads /></Layout></ProtectedRoute>} />
@@ -281,6 +291,7 @@ function App() {
           <Route path="/work-schedule" element={<ProtectedRoute page="tasks"><Layout><WorkScheduler /></Layout></ProtectedRoute>} />
           <Route path="/goods-receipts" element={<ProtectedRoute page="inventory"><Layout><GoodsReceipts /></Layout></ProtectedRoute>} />
           <Route path="/stock-counts" element={<ProtectedRoute page="inventory"><Layout><StockCounts /></Layout></ProtectedRoute>} />
+          <Route path="/stock-transfers" element={<ProtectedRoute page="inventory"><Layout><StockTransfers /></Layout></ProtectedRoute>} />
           <Route path="/materials" element={<ProtectedRoute page="inventory"><Layout><MapMaterials /></Layout></ProtectedRoute>} />
           {/* Product sets and the Sample Library (docs/PRODUCT_SETS_AND_SAMPLES.md). */}
           <Route path="/product-sets" element={<ProtectedRoute page="inventory"><Layout><ProductSets /></Layout></ProtectedRoute>} />
@@ -289,12 +300,15 @@ function App() {
           <Route path="/samples/:id" element={<ProtectedRoute page={["inventory", "quotes"]}><Layout><SamplePage /></Layout></ProtectedRoute>} />
           <Route path="/projects" element={<ProtectedRoute page="projects"><Layout><Projects /></Layout></ProtectedRoute>} />
           <Route path="/projects/:id" element={<ProtectedRoute page="projects"><Layout><ProjectPage /></Layout></ProtectedRoute>} />
-          <Route path="/catalogues" element={<ProtectedRoute page="quotes"><Layout><Catalogues /></Layout></ProtectedRoute>} />
+          <Route path="/catalogues" element={<ProtectedRoute page="documents"><Layout><Catalogues /></Layout></ProtectedRoute>} />
           <Route path="/catalogues/stock" element={<ProtectedRoute page="inventory"><Layout><StockCatalogue /></Layout></ProtectedRoute>} />
-          <Route path="/catalogues/rebrand" element={<ProtectedRoute page="quotes"><Layout><BrochureRebrand /></Layout></ProtectedRoute>} />
+          <Route path="/catalogues/clearance" element={<ProtectedRoute><Layout><ClearanceCombos /></Layout></ProtectedRoute>} />
+          <Route path="/catalogues/rebrand" element={<ProtectedRoute page="documents"><Layout><BrochureRebrand /></Layout></ProtectedRoute>} />
           <Route path="/architect-studio" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><ArchitectStudio /></Layout></ProtectedRoute>} />
           <Route path="/architect-studio/boards" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><Moodboards /></Layout></ProtectedRoute>} />
           <Route path="/architect-studio/boards/:id" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><Moodboards /></Layout></ProtectedRoute>} />
+          <Route path="/architect-studio/kits" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><StudioKits /></Layout></ProtectedRoute>} />
+          <Route path="/architect-studio/kits/:id" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><StudioKits /></Layout></ProtectedRoute>} />
           <Route path="/virtual-catalogue" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><VirtualCatalogue /></Layout></ProtectedRoute>} />
           <Route path="/vendor-brochures" element={<ProtectedRoute page="quotes"><Layout><VendorBrochures /></Layout></ProtectedRoute>} />
           <Route path="/service" element={<ProtectedRoute page="projects"><Layout><Service /></Layout></ProtectedRoute>} />
@@ -321,11 +335,12 @@ function App() {
           <Route path="/items-to-approve" element={<ProtectedRoute page="approvals"><Layout><Approvals /></Layout></ProtectedRoute>} />
           <Route path="/alerts" element={<ProtectedRoute page="alerts"><Layout><Alerts /></Layout></ProtectedRoute>} />
           <Route path="/discussions" element={<ProtectedRoute page="discussions"><Layout><Discussions /></Layout></ProtectedRoute>} />
+          <Route path="/promoter-meetings" element={<ProtectedRoute page="promoter-meetings"><Layout><PromoterMeetings /></Layout></ProtectedRoute>} />
           <Route path="/dw-survey" element={<ProtectedRoute page="dwsurvey"><Layout><DWSurvey /></Layout></ProtectedRoute>} />
           <Route path="/quotes/ws/:id" element={<ProtectedRoute page="quotes"><Layout><QuoteWorkspace /></Layout></ProtectedRoute>} />
           <Route path="/quotes/:id" element={<ProtectedRoute page="quotes"><Layout><QuotePage /></Layout></ProtectedRoute>} />
           <Route path="/feedback" element={<ProtectedRoute page="projects"><Layout><Feedback /></Layout></ProtectedRoute>} />
-          <Route path="/scan/:code" element={<ProtectedRoute page="quotes"><ScanTag /></ProtectedRoute>} />
+          <Route path="/scan/:code" element={<ProtectedRoute page={["quotes", "inventory"]}><Layout><ScanTag /></Layout></ProtectedRoute>} />
           <Route path="/quotes/walk" element={<ProtectedRoute page="quotes"><Layout><StoreWalk /></Layout></ProtectedRoute>} />
           <Route path="/quotes/builder" element={<ProtectedRoute page="quote-builder"><Layout><QuoteBuilder /></Layout></ProtectedRoute>} />
           <Route path="/quotes/builder/:id" element={<ProtectedRoute page="quote-builder"><Layout><QuoteBuilder /></Layout></ProtectedRoute>} />

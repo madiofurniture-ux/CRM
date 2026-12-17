@@ -200,6 +200,35 @@ ORDER_STEPS = [
 ]
 
 
+def summary(rows: Iterable[dict], today: date, show_prices: bool = True) -> list:
+    """The first page's "In this catalogue" lines: how many products are ready now, how many are on their way (and
+    the earliest arrival), the kinds of products, and the price basis. Counts of products, never of pieces, and
+    never a vendor, a PO or a cost."""
+    rows = list(rows)
+    n = counts(rows)
+    out = []
+    if n["stock"]:
+        out.append(f"{n['stock']} product{'s' if n['stock'] != 1 else ''} ready now at our store")
+    if n["incoming"]:
+        dates = sorted(r["expected_date"] for r in rows if r.get("kind") == "incoming" and r.get("expected_date"))
+        when = _when(dates[0], today) if dates else ""
+        first = f", the first {when}" if when and when != "soon" else (", the first soon" if when else "")
+        out.append(f"{n['incoming']} product{'s' if n['incoming'] != 1 else ''} on the way to us{first}: "
+                   "book them now")
+    cats: dict = {}
+    for r in rows:
+        name = str(r.get("category") or "").strip()
+        if name:
+            cats[name] = cats.get(name, 0) + 1
+    if cats:
+        top = [c for c, _ in sorted(cats.items(), key=lambda kv: (-kv[1], kv[0].lower()))]
+        more = len(top) - 6
+        out.append("Includes " + ", ".join(top[:6]) + (f" and {more} more" if more > 0 else ""))
+    if show_prices and rows:
+        out.append("Prices shown are before GST")
+    return out
+
+
 def counts(rows: Iterable[dict]) -> dict:
     rows = list(rows)
     return {"total": len(rows), "stock": sum(1 for r in rows if r.get("kind") == "stock"),

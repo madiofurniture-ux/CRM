@@ -1,0 +1,489 @@
+/* Looks (docs/THEMES.md). Each look is a palette, a font pairing and a corner style, drawn only from free Google
+   fonts and CSS variables. lib/skin.js sets <html data-skin="…"> (the person's own pick, else the company's, else
+   Pebble) and loads that look's fonts. "classic" is today's Lightning look and changes nothing here. Every look
+   keeps WCAG AA contrast for body text, muted text and the brand colour on its surfaces (checked in
+   docs/THEMES.md). The selectors carry [data-ui-theme="light"] so they outrank the shell blocks in index.css. */
+
+html[data-skin="pebble"][data-ui-theme="light"] {
+  --sk-font-head: 'Nunito', ui-sans-serif, system-ui, sans-serif;
+  --sk-font-body: 'Nunito', ui-sans-serif, system-ui, sans-serif;
+  --sk-r-btn: 999px;
+  --color-bg: #f4f2fb;
+  --color-surface: #ffffff;
+  --color-surface-muted: #f7f6fc;
+  --color-text: #1e1b2e;
+  --color-text-muted: #5b5670;
+  --color-border: #e7e4f2;
+  --color-border-strong: #cfcae3;
+  --color-primary: #5040c8;
+  --color-primary-hover: #3d2fa8;
+  --color-primary-soft: #efecff;
+  --color-on-primary: #ffffff;
+  --color-success: #15803d;
+  --color-warning: #9a5b00;
+  --color-danger: #be123c;
+  --color-shadow: rgba(30, 27, 46, 0.07);
+  --radius-sm: 0.75rem;
+  --radius-md: 1rem;
+  --radius-lg: 1.375rem;
+  --surface: #ffffff;
+  --surface-hover: #f4f4fc;
+  --ink-2: #3c384f;
+  --moss-soft: #e3f0e8;
+  --warn-soft: #f3ebe0;
+  --danger-soft: #f7e3e8;
+  --border-light: #f3f2f8;
+  --background: 253 53% 97%;
+  --card: 0 0% 100%;
+  --popover: 0 0% 100%;
+  --foreground: 249 26% 14%;
+  --card-foreground: 249 26% 14%;
+  --popover-foreground: 249 26% 14%;
+  --primary: 247 55% 52%;
+  --primary-foreground: 0 0% 100%;
+  --ring: 247 55% 52%;
+  --secondary: 249 100% 96%;
+  --secondary-foreground: 249 26% 14%;
+  --accent: 249 100% 96%;
+  --accent-foreground: 249 26% 14%;
+  --muted: 250 50% 98%;
+  --muted-foreground: 252 13% 39%;
+  --destructive: 345 83% 41%;
+  --border: 253 35% 92%;
+  --input: 252 31% 84%;
+  --radius: 1rem;
+}
+
+@media screen {
+html[data-skin="pebble-night"][data-ui-theme="light"] {
+  --sk-font-head: 'Nunito', ui-sans-serif, system-ui, sans-serif;
+  --sk-font-body: 'Nunito', ui-sans-serif, system-ui, sans-serif;
+  --sk-r-btn: 999px;
+  --color-bg: #15131f;
+  --color-surface: #1f1c2c;
+  --color-surface-muted: #282438;
+  --color-text: #f1eff8;
+  --color-text-muted: #b3adc7;
+  --color-border: #34304a;
+  --color-border-strong: #4a4566;
+  --color-primary: #a99cff;
+  --color-primary-hover: #c4baff;
+  --color-primary-soft: #2d2850;
+  --color-on-primary: #15131f;
+  --color-success: #4ade80;
+  --color-warning: #fbbf24;
+  --color-danger: #fb7185;
+  --color-shadow: rgba(0, 0, 0, 0.35);
+  --radius-sm: 0.75rem;
+  --radius-md: 1rem;
+  --radius-lg: 1.375rem;
+  --surface: #1f1c2c;
+  --surface-hover: #272439;
+  --ink-2: #d2cee0;
+  --moss-soft: #243336;
+  --warn-soft: #39302b;
+  --danger-soft: #392637;
+  --border-light: #2a263b;
+  --background: 250 24% 10%;
+  --card: 251 22% 14%;
+  --popover: 251 22% 14%;
+  --foreground: 253 39% 95%;
+  --card-foreground: 253 39% 95%;
+  --popover-foreground: 253 39% 95%;
+  --primary: 248 100% 81%;
+  --primary-foreground: 250 24% 10%;
+  --ring: 248 100% 81%;
+  --secondary: 248 33% 24%;
+  --secondary-foreground: 253 39% 95%;
+  --accent: 248 33% 24%;
+  --accent-foreground: 253 39% 95%;
+  --muted: 252 22% 18%;
+  --muted-foreground: 254 19% 73%;
+  --destructive: 351 95% 71%;
+  --border: 249 21% 24%;
+  --input: 249 19% 34%;
+  --radius: 1rem;
+  color-scheme: dark;
+}
+}
+
+html[data-skin="heritage"][data-ui-theme="light"] {
+  --sk-font-head: 'Playfair Display', ui-sans-serif, system-ui, sans-serif;
+  --sk-font-body: 'Source Sans 3', ui-sans-serif, system-ui, sans-serif;
+  --sk-r-btn: 6px;
+  --color-bg: #f8f4ec;
+  --color-surface: #fffdf9;
+  --color-surface-muted: #f3ede2;
+  --color-text: #2a1a17;
+  --color-text-muted: #6b5a52;
+  --color-border: #e6dccb;
+  --color-border-strong: #cdbfa8;
+  --color-primary: #7a1f2b;
+  --color-primary-hover: #5e1520;
+  --color-primary-soft: #f6e8e8;
+  --color-on-primary: #ffffff;
+  --color-success: #3f7d3a;
+  --color-warning: #8f5a00;
+  --color-danger: #b42318;
+  --color-shadow: rgba(30, 27, 46, 0.07);
+  --radius-sm: 0.375rem;
+  --radius-md: 0.5rem;
+  --radius-lg: 0.625rem;
+  --surface: #fffdf9;
+  --surface-hover: #f7f0ed;
+  --ink-2: #4a3a34;
+  --moss-soft: #e8eee2;
+  --warn-soft: #f2e9db;
+  --danger-soft: #f6e3de;
+  --border-light: #f2ece2;
+  --background: 40 46% 95%;
+  --card: 40 100% 99%;
+  --popover: 40 100% 99%;
+  --foreground: 9 29% 13%;
+  --card-foreground: 9 29% 13%;
+  --popover-foreground: 9 29% 13%;
+  --primary: 352 59% 30%;
+  --primary-foreground: 0 0% 100%;
+  --ring: 352 59% 30%;
+  --secondary: 0 44% 94%;
+  --secondary-foreground: 9 29% 13%;
+  --accent: 0 44% 94%;
+  --accent-foreground: 9 29% 13%;
+  --muted: 39 41% 92%;
+  --muted-foreground: 19 13% 37%;
+  --destructive: 4 76% 40%;
+  --border: 38 35% 85%;
+  --input: 37 27% 73%;
+  --radius: 0.625rem;
+}
+
+@media screen {
+html[data-skin="midnight"][data-ui-theme="light"] {
+  --sk-font-head: 'Poppins', ui-sans-serif, system-ui, sans-serif;
+  --sk-font-body: 'Inter', ui-sans-serif, system-ui, sans-serif;
+  --sk-r-btn: 8px;
+  --color-bg: #0f0f10;
+  --color-surface: #19191b;
+  --color-surface-muted: #222225;
+  --color-text: #efeae2;
+  --color-text-muted: #a9a39a;
+  --color-border: #2e2e32;
+  --color-border-strong: #45454b;
+  --color-primary: #d4af37;
+  --color-primary-hover: #e6c65c;
+  --color-primary-soft: #2b2512;
+  --color-on-primary: #141414;
+  --color-success: #5bc77a;
+  --color-warning: #f0b44c;
+  --color-danger: #f27a6d;
+  --color-shadow: rgba(0, 0, 0, 0.35);
+  --radius-sm: 0.5rem;
+  --radius-md: 0.625rem;
+  --radius-lg: 0.875rem;
+  --surface: #19191b;
+  --surface-hover: #24221d;
+  --ink-2: #ccc6be;
+  --moss-soft: #212e26;
+  --warn-soft: #332c21;
+  --danger-soft: #332525;
+  --border-light: #242426;
+  --background: 240 3% 6%;
+  --card: 240 4% 10%;
+  --popover: 240 4% 10%;
+  --foreground: 37 29% 91%;
+  --card-foreground: 37 29% 91%;
+  --popover-foreground: 37 29% 91%;
+  --primary: 46 65% 52%;
+  --primary-foreground: 0 0% 8%;
+  --ring: 46 65% 52%;
+  --secondary: 46 41% 12%;
+  --secondary-foreground: 37 29% 91%;
+  --accent: 46 41% 12%;
+  --accent-foreground: 37 29% 91%;
+  --muted: 240 4% 14%;
+  --muted-foreground: 36 8% 63%;
+  --destructive: 6 84% 69%;
+  --border: 240 4% 19%;
+  --input: 240 4% 28%;
+  --radius: 0.875rem;
+  color-scheme: dark;
+}
+}
+
+html[data-skin="sage"][data-ui-theme="light"] {
+  --sk-font-head: 'Plus Jakarta Sans', ui-sans-serif, system-ui, sans-serif;
+  --sk-font-body: 'DM Sans', ui-sans-serif, system-ui, sans-serif;
+  --sk-r-btn: 10px;
+  --color-bg: #f2f6f4;
+  --color-surface: #ffffff;
+  --color-surface-muted: #f5f8f6;
+  --color-text: #14231c;
+  --color-text-muted: #4f625a;
+  --color-border: #dde7e2;
+  --color-border-strong: #c3d3cb;
+  --color-primary: #0f7a5c;
+  --color-primary-hover: #0a5c45;
+  --color-primary-soft: #e6f4ee;
+  --color-on-primary: #ffffff;
+  --color-success: #157a3c;
+  --color-warning: #9a5b00;
+  --color-danger: #b42318;
+  --color-shadow: rgba(30, 27, 46, 0.07);
+  --radius-sm: 0.5rem;
+  --radius-md: 0.75rem;
+  --radius-lg: 1rem;
+  --surface: #ffffff;
+  --surface-hover: #f1f7f5;
+  --ink-2: #32423b;
+  --moss-soft: #e3efe8;
+  --warn-soft: #f3ebe0;
+  --danger-soft: #f6e5e3;
+  --border-light: #eef3f0;
+  --background: 150 18% 96%;
+  --card: 0 0% 100%;
+  --popover: 0 0% 100%;
+  --foreground: 152 27% 11%;
+  --card-foreground: 152 27% 11%;
+  --popover-foreground: 152 27% 11%;
+  --primary: 163 78% 27%;
+  --primary-foreground: 0 0% 100%;
+  --ring: 163 78% 27%;
+  --secondary: 154 39% 93%;
+  --secondary-foreground: 152 27% 11%;
+  --accent: 154 39% 93%;
+  --accent-foreground: 152 27% 11%;
+  --muted: 140 18% 97%;
+  --muted-foreground: 155 11% 35%;
+  --destructive: 4 76% 40%;
+  --border: 150 17% 89%;
+  --input: 150 15% 80%;
+  --radius: 1rem;
+}
+
+/* Printed from a dark look: paper is white, so print in Pebble's light colours. */
+@media print {
+html[data-skin="pebble-night"][data-ui-theme="light"], html[data-skin="midnight"][data-ui-theme="light"] {
+  --sk-font-head: 'Nunito', ui-sans-serif, system-ui, sans-serif;
+  --sk-font-body: 'Nunito', ui-sans-serif, system-ui, sans-serif;
+  --sk-r-btn: 999px;
+  --color-bg: #f4f2fb;
+  --color-surface: #ffffff;
+  --color-surface-muted: #f7f6fc;
+  --color-text: #1e1b2e;
+  --color-text-muted: #5b5670;
+  --color-border: #e7e4f2;
+  --color-border-strong: #cfcae3;
+  --color-primary: #5040c8;
+  --color-primary-hover: #3d2fa8;
+  --color-primary-soft: #efecff;
+  --color-on-primary: #ffffff;
+  --color-success: #15803d;
+  --color-warning: #9a5b00;
+  --color-danger: #be123c;
+  --color-shadow: rgba(30, 27, 46, 0.07);
+  --radius-sm: 0.75rem;
+  --radius-md: 1rem;
+  --radius-lg: 1.375rem;
+  --surface: #ffffff;
+  --surface-hover: #f4f4fc;
+  --ink-2: #3c384f;
+  --moss-soft: #e3f0e8;
+  --warn-soft: #f3ebe0;
+  --danger-soft: #f7e3e8;
+  --border-light: #f3f2f8;
+  --background: 253 53% 97%;
+  --card: 0 0% 100%;
+  --popover: 0 0% 100%;
+  --foreground: 249 26% 14%;
+  --card-foreground: 249 26% 14%;
+  --popover-foreground: 249 26% 14%;
+  --primary: 247 55% 52%;
+  --primary-foreground: 0 0% 100%;
+  --ring: 247 55% 52%;
+  --secondary: 249 100% 96%;
+  --secondary-foreground: 249 26% 14%;
+  --accent: 249 100% 96%;
+  --accent-foreground: 249 26% 14%;
+  --muted: 250 50% 98%;
+  --muted-foreground: 252 13% 39%;
+  --destructive: 345 83% 41%;
+  --border: 253 35% 92%;
+  --input: 252 31% 84%;
+  --radius: 1rem;
+}
+}
+
+/* ── Every look but Classic: fonts, corners and the few colours index.css fixes in place ───────────────────── */
+html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] body { font-family: var(--sk-font-body); font-feature-settings: normal; }
+html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .font-heading, html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .lx-appname, html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .lx-mark, html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .lx-app-tile,
+html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .madio-loader-mark, html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .madio-loader-text { font-family: var(--sk-font-head); }
+html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] main table.rt-stack tbody td::before { font-family: var(--sk-font-body); }
+html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] ::selection { background: color-mix(in srgb, var(--color-primary) 22%, transparent); }
+
+/* Corners follow the look (Pebble's are round, Heritage's crisp). */
+html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .btn-primary, html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .btn-ghost, html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .lx-btn, html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .lx-search { border-radius: var(--sk-r-btn); }
+html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .lx-page-header, html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .rec-highlights, html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .rec-section, html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .rec-card, html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .lx-reminder,
+html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .lx-app-tile { border-radius: var(--radius-lg); }
+html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .lx-mark { border-radius: var(--radius-md); }
+html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .lx-launcher, html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .lx-tile, html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .rec-card-icon, html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .rec-section-title { border-radius: var(--radius-sm); }
+html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .lx-tab { border-radius: var(--radius-sm) var(--radius-sm) 0 0; }
+html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .rec-highlights, html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .rec-section, html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .rec-card, html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .lx-page-header { box-shadow: 0 1px 3px var(--color-shadow); }
+
+/* Text on the brand colour: white on the light looks, the dark ink on Pebble Night and Midnight. */
+html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .btn-primary, html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .lx-btn-brand, html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .lx-mark,
+html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] [class*="bg-[var(--color-primary)]"].text-white, html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] [class*="bg-[var(--brand)]"].text-white,
+html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] [class*="bg-[var(--color-primary)]"] .text-white { color: var(--color-on-primary); }
+html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .lx-header { box-shadow: 0 1px 0 var(--color-border), 0 2px 6px var(--color-shadow); }
+
+/* Stage path chevrons. */
+html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .stage-path__step.is-incomplete { background: var(--color-border); }
+html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .stage-path__step.is-incomplete:hover { background: var(--color-border-strong); }
+html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .stage-path__step.is-complete:hover { background: color-mix(in srgb, var(--color-success) 82%, #000); }
+html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .stage-path__step.is-current { background: var(--color-primary-hover); color: var(--color-on-primary); }
+html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .stage-path__step.is-selected:not(.is-current):not(.is-won):not(.is-lost) { color: var(--color-on-primary); }
+
+/* Pages written before the tokens used fixed Tailwind blues; under a look they take its brand colour, as under the
+   modern shell. */
+html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .border-blue-100, html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .border-blue-200 { border-color: var(--color-border); }
+html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .bg-blue-50, html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .bg-indigo-50, html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .bg-blue-100 { background-color: var(--color-primary-soft); }
+html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .bg-blue-500, html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .bg-blue-600 { background-color: var(--color-primary); }
+html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .text-blue-600, html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .text-blue-700, html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .text-indigo-700 { color: var(--color-primary-hover); }
+html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .ring-blue-500, html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] .focus\:ring-blue-500:focus { --tw-ring-color: var(--color-primary); }
+
+/* Scrollbars. */
+html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] ::-webkit-scrollbar-thumb { background: var(--color-border-strong); border-radius: 999px; }
+html[data-skin]:not([data-skin="classic"])[data-ui-theme="light"] ::-webkit-scrollbar-thumb:hover { background: var(--color-text-muted); }
+
+/* ── Dark looks (Pebble Night, Midnight) ────────────────────────────────────────────────────────────────────
+   Screens written with fixed Tailwind whites and greys follow the look's surfaces and text; light tints
+   (green-50, amber-100 …) become a faint wash of their colour with lighter text, so a note keeps its meaning. */
+@media screen {
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-white, html[data-skin-mode="dark"][data-ui-theme="light"] .bg-white\/90, html[data-skin-mode="dark"][data-ui-theme="light"] .bg-white\/80, html[data-skin-mode="dark"][data-ui-theme="light"] .bg-white\/95 { background-color: var(--color-surface); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-gray-50, html[data-skin-mode="dark"][data-ui-theme="light"] .bg-slate-50, html[data-skin-mode="dark"][data-ui-theme="light"] .bg-zinc-50, html[data-skin-mode="dark"][data-ui-theme="light"] .bg-neutral-50, html[data-skin-mode="dark"][data-ui-theme="light"] .bg-stone-50,
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-gray-100, html[data-skin-mode="dark"][data-ui-theme="light"] .bg-slate-100, html[data-skin-mode="dark"][data-ui-theme="light"] .bg-zinc-100, html[data-skin-mode="dark"][data-ui-theme="light"] .bg-neutral-100, html[data-skin-mode="dark"][data-ui-theme="light"] .bg-stone-100,
+html[data-skin-mode="dark"][data-ui-theme="light"] .hover\:bg-gray-50:hover, html[data-skin-mode="dark"][data-ui-theme="light"] .hover\:bg-slate-50:hover, html[data-skin-mode="dark"][data-ui-theme="light"] .hover\:bg-gray-100:hover,
+html[data-skin-mode="dark"][data-ui-theme="light"] .hover\:bg-slate-100:hover { background-color: var(--color-surface-muted); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-gray-200, html[data-skin-mode="dark"][data-ui-theme="light"] .bg-slate-200 { background-color: var(--color-border); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .text-black, html[data-skin-mode="dark"][data-ui-theme="light"] .text-gray-900, html[data-skin-mode="dark"][data-ui-theme="light"] .text-slate-900, html[data-skin-mode="dark"][data-ui-theme="light"] .text-gray-800, html[data-skin-mode="dark"][data-ui-theme="light"] .text-slate-800,
+html[data-skin-mode="dark"][data-ui-theme="light"] .text-gray-700, html[data-skin-mode="dark"][data-ui-theme="light"] .text-slate-700, html[data-skin-mode="dark"][data-ui-theme="light"] .text-zinc-900, html[data-skin-mode="dark"][data-ui-theme="light"] .text-zinc-800, html[data-skin-mode="dark"][data-ui-theme="light"] .text-zinc-700,
+html[data-skin-mode="dark"][data-ui-theme="light"] .text-neutral-900, html[data-skin-mode="dark"][data-ui-theme="light"] .text-neutral-800, html[data-skin-mode="dark"][data-ui-theme="light"] .text-neutral-700 { color: var(--color-text); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .text-gray-600, html[data-skin-mode="dark"][data-ui-theme="light"] .text-slate-600, html[data-skin-mode="dark"][data-ui-theme="light"] .text-gray-500, html[data-skin-mode="dark"][data-ui-theme="light"] .text-slate-500, html[data-skin-mode="dark"][data-ui-theme="light"] .text-gray-400,
+html[data-skin-mode="dark"][data-ui-theme="light"] .text-slate-400, html[data-skin-mode="dark"][data-ui-theme="light"] .text-zinc-600, html[data-skin-mode="dark"][data-ui-theme="light"] .text-zinc-500, html[data-skin-mode="dark"][data-ui-theme="light"] .text-neutral-600, html[data-skin-mode="dark"][data-ui-theme="light"] .text-neutral-500 { color: var(--color-text-muted); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .border-gray-100, html[data-skin-mode="dark"][data-ui-theme="light"] .border-gray-200, html[data-skin-mode="dark"][data-ui-theme="light"] .border-gray-300, html[data-skin-mode="dark"][data-ui-theme="light"] .border-slate-100, html[data-skin-mode="dark"][data-ui-theme="light"] .border-slate-200,
+html[data-skin-mode="dark"][data-ui-theme="light"] .border-slate-300, html[data-skin-mode="dark"][data-ui-theme="light"] .border-zinc-200, html[data-skin-mode="dark"][data-ui-theme="light"] .border-neutral-200, html[data-skin-mode="dark"][data-ui-theme="light"] .divide-gray-100 > * + *,
+html[data-skin-mode="dark"][data-ui-theme="light"] .divide-gray-200 > * + *, html[data-skin-mode="dark"][data-ui-theme="light"] .divide-slate-100 > * + *, html[data-skin-mode="dark"][data-ui-theme="light"] .divide-slate-200 > * + * { border-color: var(--color-border); }
+html[data-skin-mode="dark"][data-ui-theme="light"] input:not([type=checkbox]):not([type=radio]):not([type=range]), html[data-skin-mode="dark"][data-ui-theme="light"] select, html[data-skin-mode="dark"][data-ui-theme="light"] textarea {
+  background-color: var(--color-surface-muted); color: var(--color-text); border-color: var(--color-border-strong);
+}
+html[data-skin-mode="dark"][data-ui-theme="light"] input::placeholder, html[data-skin-mode="dark"][data-ui-theme="light"] textarea::placeholder { color: color-mix(in srgb, var(--color-text-muted) 80%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .lx-divisions { opacity: 0.85; }
+html[data-skin-mode="dark"][data-ui-theme="light"] .madio-loader-panel { box-shadow: 0 4px 24px rgba(0, 0, 0, 0.5); }
+html[data-skin-mode="dark"][data-ui-theme="light"] {
+  --tone-new-bg: #1b2a44;      --tone-new-fg: #9cc4ff;      --tone-new-strong: #4aa3ff;
+  --tone-working-bg: #1a2f4d;  --tone-working-fg: #a9cdfb;  --tone-working-strong: #4aa3ff;
+  --tone-proposal-bg: #3a2a12; --tone-proposal-fg: #fcc98a; --tone-proposal-strong: #f59e0b;
+  --tone-closing-bg: #2c2147;  --tone-closing-fg: #cdb5fb;  --tone-closing-strong: #a78bfa;
+  --tone-moving-bg: #12332f;   --tone-moving-fg: #8fe3d6;   --tone-moving-strong: #2dd4bf;
+  --tone-won-bg: #15301f;      --tone-won-fg: #93e0a8;      --tone-won-strong: #4ade80;
+  --tone-lost-bg: #3a1a1d;     --tone-lost-fg: #fca5a5;     --tone-lost-strong: #f87171;
+  --tone-hold-bg: #2a2a2e;     --tone-hold-fg: #d4d4d8;     --tone-hold-strong: #a1a1aa;
+  --tone-neutral-bg: #2a2a2e;  --tone-neutral-fg: #c4c4cc;  --tone-neutral-strong: #8b8b93;
+}
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-red-50, html[data-skin-mode="dark"][data-ui-theme="light"] .bg-red-100 { background-color: color-mix(in srgb, #f87171 14%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-red-200 { background-color: color-mix(in srgb, #f87171 24%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .text-red-600, html[data-skin-mode="dark"][data-ui-theme="light"] .text-red-700, html[data-skin-mode="dark"][data-ui-theme="light"] .text-red-800, html[data-skin-mode="dark"][data-ui-theme="light"] .text-red-900 { color: #fca5a5; }
+html[data-skin-mode="dark"][data-ui-theme="light"] .border-red-100, html[data-skin-mode="dark"][data-ui-theme="light"] .border-red-200, html[data-skin-mode="dark"][data-ui-theme="light"] .border-red-300 { border-color: color-mix(in srgb, #f87171 35%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-rose-50, html[data-skin-mode="dark"][data-ui-theme="light"] .bg-rose-100 { background-color: color-mix(in srgb, #fb7185 14%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-rose-200 { background-color: color-mix(in srgb, #fb7185 24%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .text-rose-600, html[data-skin-mode="dark"][data-ui-theme="light"] .text-rose-700, html[data-skin-mode="dark"][data-ui-theme="light"] .text-rose-800, html[data-skin-mode="dark"][data-ui-theme="light"] .text-rose-900 { color: #fda4af; }
+html[data-skin-mode="dark"][data-ui-theme="light"] .border-rose-100, html[data-skin-mode="dark"][data-ui-theme="light"] .border-rose-200, html[data-skin-mode="dark"][data-ui-theme="light"] .border-rose-300 { border-color: color-mix(in srgb, #fb7185 35%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-pink-50, html[data-skin-mode="dark"][data-ui-theme="light"] .bg-pink-100 { background-color: color-mix(in srgb, #f472b6 14%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-pink-200 { background-color: color-mix(in srgb, #f472b6 24%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .text-pink-600, html[data-skin-mode="dark"][data-ui-theme="light"] .text-pink-700, html[data-skin-mode="dark"][data-ui-theme="light"] .text-pink-800, html[data-skin-mode="dark"][data-ui-theme="light"] .text-pink-900 { color: #f9a8d4; }
+html[data-skin-mode="dark"][data-ui-theme="light"] .border-pink-100, html[data-skin-mode="dark"][data-ui-theme="light"] .border-pink-200, html[data-skin-mode="dark"][data-ui-theme="light"] .border-pink-300 { border-color: color-mix(in srgb, #f472b6 35%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-orange-50, html[data-skin-mode="dark"][data-ui-theme="light"] .bg-orange-100 { background-color: color-mix(in srgb, #fb923c 14%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-orange-200 { background-color: color-mix(in srgb, #fb923c 24%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .text-orange-600, html[data-skin-mode="dark"][data-ui-theme="light"] .text-orange-700, html[data-skin-mode="dark"][data-ui-theme="light"] .text-orange-800, html[data-skin-mode="dark"][data-ui-theme="light"] .text-orange-900 { color: #fdba74; }
+html[data-skin-mode="dark"][data-ui-theme="light"] .border-orange-100, html[data-skin-mode="dark"][data-ui-theme="light"] .border-orange-200, html[data-skin-mode="dark"][data-ui-theme="light"] .border-orange-300 { border-color: color-mix(in srgb, #fb923c 35%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-amber-50, html[data-skin-mode="dark"][data-ui-theme="light"] .bg-amber-100 { background-color: color-mix(in srgb, #fbbf24 14%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-amber-200 { background-color: color-mix(in srgb, #fbbf24 24%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .text-amber-600, html[data-skin-mode="dark"][data-ui-theme="light"] .text-amber-700, html[data-skin-mode="dark"][data-ui-theme="light"] .text-amber-800, html[data-skin-mode="dark"][data-ui-theme="light"] .text-amber-900 { color: #fcd34d; }
+html[data-skin-mode="dark"][data-ui-theme="light"] .border-amber-100, html[data-skin-mode="dark"][data-ui-theme="light"] .border-amber-200, html[data-skin-mode="dark"][data-ui-theme="light"] .border-amber-300 { border-color: color-mix(in srgb, #fbbf24 35%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-yellow-50, html[data-skin-mode="dark"][data-ui-theme="light"] .bg-yellow-100 { background-color: color-mix(in srgb, #facc15 14%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-yellow-200 { background-color: color-mix(in srgb, #facc15 24%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .text-yellow-600, html[data-skin-mode="dark"][data-ui-theme="light"] .text-yellow-700, html[data-skin-mode="dark"][data-ui-theme="light"] .text-yellow-800, html[data-skin-mode="dark"][data-ui-theme="light"] .text-yellow-900 { color: #fde047; }
+html[data-skin-mode="dark"][data-ui-theme="light"] .border-yellow-100, html[data-skin-mode="dark"][data-ui-theme="light"] .border-yellow-200, html[data-skin-mode="dark"][data-ui-theme="light"] .border-yellow-300 { border-color: color-mix(in srgb, #facc15 35%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-lime-50, html[data-skin-mode="dark"][data-ui-theme="light"] .bg-lime-100 { background-color: color-mix(in srgb, #a3e635 14%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-lime-200 { background-color: color-mix(in srgb, #a3e635 24%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .text-lime-600, html[data-skin-mode="dark"][data-ui-theme="light"] .text-lime-700, html[data-skin-mode="dark"][data-ui-theme="light"] .text-lime-800, html[data-skin-mode="dark"][data-ui-theme="light"] .text-lime-900 { color: #bef264; }
+html[data-skin-mode="dark"][data-ui-theme="light"] .border-lime-100, html[data-skin-mode="dark"][data-ui-theme="light"] .border-lime-200, html[data-skin-mode="dark"][data-ui-theme="light"] .border-lime-300 { border-color: color-mix(in srgb, #a3e635 35%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-green-50, html[data-skin-mode="dark"][data-ui-theme="light"] .bg-green-100 { background-color: color-mix(in srgb, #4ade80 14%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-green-200 { background-color: color-mix(in srgb, #4ade80 24%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .text-green-600, html[data-skin-mode="dark"][data-ui-theme="light"] .text-green-700, html[data-skin-mode="dark"][data-ui-theme="light"] .text-green-800, html[data-skin-mode="dark"][data-ui-theme="light"] .text-green-900 { color: #86efac; }
+html[data-skin-mode="dark"][data-ui-theme="light"] .border-green-100, html[data-skin-mode="dark"][data-ui-theme="light"] .border-green-200, html[data-skin-mode="dark"][data-ui-theme="light"] .border-green-300 { border-color: color-mix(in srgb, #4ade80 35%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-emerald-50, html[data-skin-mode="dark"][data-ui-theme="light"] .bg-emerald-100 { background-color: color-mix(in srgb, #34d399 14%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-emerald-200 { background-color: color-mix(in srgb, #34d399 24%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .text-emerald-600, html[data-skin-mode="dark"][data-ui-theme="light"] .text-emerald-700, html[data-skin-mode="dark"][data-ui-theme="light"] .text-emerald-800, html[data-skin-mode="dark"][data-ui-theme="light"] .text-emerald-900 { color: #6ee7b7; }
+html[data-skin-mode="dark"][data-ui-theme="light"] .border-emerald-100, html[data-skin-mode="dark"][data-ui-theme="light"] .border-emerald-200, html[data-skin-mode="dark"][data-ui-theme="light"] .border-emerald-300 { border-color: color-mix(in srgb, #34d399 35%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-teal-50, html[data-skin-mode="dark"][data-ui-theme="light"] .bg-teal-100 { background-color: color-mix(in srgb, #2dd4bf 14%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-teal-200 { background-color: color-mix(in srgb, #2dd4bf 24%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .text-teal-600, html[data-skin-mode="dark"][data-ui-theme="light"] .text-teal-700, html[data-skin-mode="dark"][data-ui-theme="light"] .text-teal-800, html[data-skin-mode="dark"][data-ui-theme="light"] .text-teal-900 { color: #5eead4; }
+html[data-skin-mode="dark"][data-ui-theme="light"] .border-teal-100, html[data-skin-mode="dark"][data-ui-theme="light"] .border-teal-200, html[data-skin-mode="dark"][data-ui-theme="light"] .border-teal-300 { border-color: color-mix(in srgb, #2dd4bf 35%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-cyan-50, html[data-skin-mode="dark"][data-ui-theme="light"] .bg-cyan-100 { background-color: color-mix(in srgb, #22d3ee 14%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-cyan-200 { background-color: color-mix(in srgb, #22d3ee 24%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .text-cyan-600, html[data-skin-mode="dark"][data-ui-theme="light"] .text-cyan-700, html[data-skin-mode="dark"][data-ui-theme="light"] .text-cyan-800, html[data-skin-mode="dark"][data-ui-theme="light"] .text-cyan-900 { color: #67e8f9; }
+html[data-skin-mode="dark"][data-ui-theme="light"] .border-cyan-100, html[data-skin-mode="dark"][data-ui-theme="light"] .border-cyan-200, html[data-skin-mode="dark"][data-ui-theme="light"] .border-cyan-300 { border-color: color-mix(in srgb, #22d3ee 35%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-sky-50, html[data-skin-mode="dark"][data-ui-theme="light"] .bg-sky-100 { background-color: color-mix(in srgb, #38bdf8 14%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-sky-200 { background-color: color-mix(in srgb, #38bdf8 24%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .text-sky-600, html[data-skin-mode="dark"][data-ui-theme="light"] .text-sky-700, html[data-skin-mode="dark"][data-ui-theme="light"] .text-sky-800, html[data-skin-mode="dark"][data-ui-theme="light"] .text-sky-900 { color: #7dd3fc; }
+html[data-skin-mode="dark"][data-ui-theme="light"] .border-sky-100, html[data-skin-mode="dark"][data-ui-theme="light"] .border-sky-200, html[data-skin-mode="dark"][data-ui-theme="light"] .border-sky-300 { border-color: color-mix(in srgb, #38bdf8 35%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-blue-50, html[data-skin-mode="dark"][data-ui-theme="light"] .bg-blue-100 { background-color: color-mix(in srgb, #60a5fa 14%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-blue-200 { background-color: color-mix(in srgb, #60a5fa 24%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .text-blue-600, html[data-skin-mode="dark"][data-ui-theme="light"] .text-blue-700, html[data-skin-mode="dark"][data-ui-theme="light"] .text-blue-800, html[data-skin-mode="dark"][data-ui-theme="light"] .text-blue-900 { color: #93c5fd; }
+html[data-skin-mode="dark"][data-ui-theme="light"] .border-blue-100, html[data-skin-mode="dark"][data-ui-theme="light"] .border-blue-200, html[data-skin-mode="dark"][data-ui-theme="light"] .border-blue-300 { border-color: color-mix(in srgb, #60a5fa 35%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-indigo-50, html[data-skin-mode="dark"][data-ui-theme="light"] .bg-indigo-100 { background-color: color-mix(in srgb, #818cf8 14%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-indigo-200 { background-color: color-mix(in srgb, #818cf8 24%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .text-indigo-600, html[data-skin-mode="dark"][data-ui-theme="light"] .text-indigo-700, html[data-skin-mode="dark"][data-ui-theme="light"] .text-indigo-800, html[data-skin-mode="dark"][data-ui-theme="light"] .text-indigo-900 { color: #a5b4fc; }
+html[data-skin-mode="dark"][data-ui-theme="light"] .border-indigo-100, html[data-skin-mode="dark"][data-ui-theme="light"] .border-indigo-200, html[data-skin-mode="dark"][data-ui-theme="light"] .border-indigo-300 { border-color: color-mix(in srgb, #818cf8 35%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-violet-50, html[data-skin-mode="dark"][data-ui-theme="light"] .bg-violet-100 { background-color: color-mix(in srgb, #a78bfa 14%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-violet-200 { background-color: color-mix(in srgb, #a78bfa 24%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .text-violet-600, html[data-skin-mode="dark"][data-ui-theme="light"] .text-violet-700, html[data-skin-mode="dark"][data-ui-theme="light"] .text-violet-800, html[data-skin-mode="dark"][data-ui-theme="light"] .text-violet-900 { color: #c4b5fd; }
+html[data-skin-mode="dark"][data-ui-theme="light"] .border-violet-100, html[data-skin-mode="dark"][data-ui-theme="light"] .border-violet-200, html[data-skin-mode="dark"][data-ui-theme="light"] .border-violet-300 { border-color: color-mix(in srgb, #a78bfa 35%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-purple-50, html[data-skin-mode="dark"][data-ui-theme="light"] .bg-purple-100 { background-color: color-mix(in srgb, #c084fc 14%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-purple-200 { background-color: color-mix(in srgb, #c084fc 24%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .text-purple-600, html[data-skin-mode="dark"][data-ui-theme="light"] .text-purple-700, html[data-skin-mode="dark"][data-ui-theme="light"] .text-purple-800, html[data-skin-mode="dark"][data-ui-theme="light"] .text-purple-900 { color: #d8b4fe; }
+html[data-skin-mode="dark"][data-ui-theme="light"] .border-purple-100, html[data-skin-mode="dark"][data-ui-theme="light"] .border-purple-200, html[data-skin-mode="dark"][data-ui-theme="light"] .border-purple-300 { border-color: color-mix(in srgb, #c084fc 35%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-fuchsia-50, html[data-skin-mode="dark"][data-ui-theme="light"] .bg-fuchsia-100 { background-color: color-mix(in srgb, #e879f9 14%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-fuchsia-200 { background-color: color-mix(in srgb, #e879f9 24%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .text-fuchsia-600, html[data-skin-mode="dark"][data-ui-theme="light"] .text-fuchsia-700, html[data-skin-mode="dark"][data-ui-theme="light"] .text-fuchsia-800, html[data-skin-mode="dark"][data-ui-theme="light"] .text-fuchsia-900 { color: #f0abfc; }
+html[data-skin-mode="dark"][data-ui-theme="light"] .border-fuchsia-100, html[data-skin-mode="dark"][data-ui-theme="light"] .border-fuchsia-200, html[data-skin-mode="dark"][data-ui-theme="light"] .border-fuchsia-300 { border-color: color-mix(in srgb, #e879f9 35%, transparent); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .bg-blue-50, html[data-skin-mode="dark"][data-ui-theme="light"] .bg-indigo-50, html[data-skin-mode="dark"][data-ui-theme="light"] .bg-blue-100 { background-color: var(--color-primary-soft); }
+html[data-skin-mode="dark"][data-ui-theme="light"] .text-blue-600, html[data-skin-mode="dark"][data-ui-theme="light"] .text-blue-700, html[data-skin-mode="dark"][data-ui-theme="light"] .text-indigo-700 { color: var(--color-primary); }
+}
+
+/* A company brand colour is set inline on the page root (lib/theme.js). In the dark looks the
+   look's own palette wins, so buttons and links stay readable on the dark background. */
+@media screen {
+html[data-skin="pebble-night"][data-ui-theme="light"] {
+  --color-primary: #a99cff !important;
+  --color-primary-hover: #c4baff !important;
+  --color-primary-soft: #2d2850 !important;
+  --color-on-primary: #15131f !important;
+  --brand: var(--color-primary) !important;
+  --brand-hover: var(--color-primary-hover) !important;
+  --brand-soft: var(--color-primary-soft) !important;
+  --primary: 248 100% 81% !important;
+  --ring: 248 100% 81% !important;
+}
+html[data-skin="midnight"][data-ui-theme="light"] {
+  --color-primary: #d4af37 !important;
+  --color-primary-hover: #e6c65c !important;
+  --color-primary-soft: #2b2512 !important;
+  --color-on-primary: #141414 !important;
+  --brand: var(--color-primary) !important;
+  --brand-hover: var(--color-primary-hover) !important;
+  --brand-soft: var(--color-primary-soft) !important;
+  --primary: 46 65% 52% !important;
+  --ring: 46 65% 52% !important;
+}
+}

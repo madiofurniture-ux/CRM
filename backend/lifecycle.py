@@ -47,10 +47,35 @@ DWS_TYPES = ["Window", "Door", "Sliding", "French Door", "Ventilator", "Partitio
 DWS_FRAMES = ["uPVC", "Aluminium", "Wood", "MS", "WPC"]
 DWS_GLASS = ["Single", "Double (DGU)", "Toughened", "Frosted", "Tinted", "None"]
 
-INVENTORY_STATUSES = ["Available", "Sold", "Damaged", "Blocked", "Dealer Catalog"]
+# The one list of stock statuses (docs/INVENTORY_REVAMP_PLAN.md step 3): the Inventory form, its filter, the save check
+# (server.INVENTORY_STATUSES) and every report read this. Sold is also set by the orders that hold every piece
+# (server._sync_sold_by_orders).
+INVENTORY_STATUSES = ["In Stock", "Display", "Sold", "Missing", "Reserved"]
+SELLABLE_STATUSES = ("In Stock", "Display")       # free to sell: what dead-stock and stock value look at
 # Dealer-catalog rows are a supplier's catalogue page, not owned stock — they are
-# searchable and quotable but must never count towards stock value.
+# searchable and quotable but must never count towards stock value (virtual_items, vendor_catalogue.VIRTUAL_STATUS).
 NON_STOCK_STATUSES = {"Sold", "Dealer Catalog"}
+# Words found on older or imported items, and the status each most likely means. A word with no safe meaning
+# (Damaged, Blocked) is not guessed: an admin picks one in Inventory → Fix statuses.
+_STATUS_WORDS = {
+    "in stock": "In Stock", "instock": "In Stock", "in-stock": "In Stock", "available": "In Stock", "stock": "In Stock",
+    "active": "In Stock", "new": "In Stock", "display": "Display", "on display": "Display", "showroom": "Display",
+    "displayed": "Display", "sold": "Sold", "sold out": "Sold", "soldout": "Sold", "missing": "Missing",
+    "lost": "Missing", "not found": "Missing", "reserved": "Reserved", "booked": "Reserved", "hold": "Reserved",
+    "on hold": "Reserved",
+}
+
+
+def suggest_stock_status(word: Any) -> str:
+    """The status on the one list that an older or typed status word means ("available" → In Stock), "" when it isn't
+    clear. A status already on the list is returned as spelled there."""
+    w = re.sub(r"\s+", " ", str(word or "")).strip().lower()
+    if not w:
+        return "In Stock"            # a blank status reads as stock on hand, as the form's default does
+    for s in INVENTORY_STATUSES:
+        if s.lower() == w:
+            return s
+    return _STATUS_WORDS.get(w, "")
 
 # A discount above this share of the subtotal needs an admin to approve the quote.
 APPROVAL_DISC_PCT = 10.0
@@ -1075,6 +1100,7 @@ LIST_ORDER = {
     "finance_payments": [("date", -1)],
     "stock_movements": [("date", -1), ("movement_no", -1)],
     "material_receipts": [("date", -1), ("receipt_no", -1)],
+    "stock_transfers": [("date", -1), ("transfer_no", -1)],
     "product_sets": [("name", 1)],
     "samples": [("record_type", 1), ("name", 1)],
     "sample_checkouts": [("out_date", -1), ("created_at", -1)],
@@ -1813,11 +1839,12 @@ def build_alerts(leads, sales, quotes, inventory, max_no_date: int = 25) -> list
                        "wa_text": f"Hi {first}, this is {q.get('by_user') or 'MADIO'}. Following up on your "
                                   f"quote {q.get('quote_no')}. Can we discuss next steps?"})
 
+    # Pieces still free to sell (on the one status list) that came in 90+ days ago.
     dead = [i for i in inventory
-            if i.get("status") == "Available"
-            and (days_since(i.get("date_added")) or 0) >= 90]
+            if suggest_stock_status(i.get("status")) in SELLABLE_STATUSES and money(i.get("qty", 1)) > 0
+            and (days_since(i.get("date_added") or str(i.get("created_at") or "")[:10]) or 0) >= 90]
     if dead:
-        idle = sum(money(i.get("mrp")) for i in dead)
+        idle = sum(money(i.get("mrp")) * max(money(i.get("qty", 1)), 1) for i in dead)
         alerts.append({"group": "money", "severity": "warn", "icon": "📦",
                        "title": f"Dead stock: {len(dead)} items unsold 90+ days",
                        "detail": f"₹{idle:,.0f} MRP idle — see Inventory Analytics"})
@@ -2338,3 +2365,92 @@ def command_centre_overview(*, quotes: Iterable[dict], sales: Iterable[dict],
             for q in pending[:5]
         ],
     }
+
+
+# ------------------------------------------------- automatic stock codes (SKUs), docs/STOCK_SKU.md
+# A new stock item left without a code gets the next one in its division's series: the division's SKU prefix
+# (Business Settings → Divisions, MADIO: Furniture MF, MAP MAP, D&W DW), then a running number ("MF-0644"). The
+# series follows how the company already writes that prefix (separator and number width), carries on from the
+# highest number in use and never repeats one. A code typed by hand is kept as typed; existing codes never change.
+SKU_DEFAULT_WIDTH = 4
+SKU_DEFAULT_SEPARATOR = "-"
+_SKU_PREFIX_OK = re.compile(r"^[A-Z][A-Z0-9&]{0,9}$")
+
+
+def clean_sku_prefix(text: Any) -> str:
+    """"MF" for " mf- "; "" for anything that can't head a stock code (1-10 letters / digits / &, a letter first)."""
+    s = re.sub(r"[\s\-_/]+", "", str(text or "")).upper()
+    return s if _SKU_PREFIX_OK.match(s) else ""
+
+
+def sku_series(prefix: str, taken: Iterable[str]) -> tuple[str, int, int]:
+    """(series text, number width, highest number in use) for `prefix` among the codes in use.
+
+    "MF" with MF-0643 and MF-0012 in use → ("MF-", 4, 643). The separator and width are the ones the company
+    already uses most for that prefix ("MF0643" style keeps no separator); with none in use, "MF-" and 4 digits.
+    Codes of a longer prefix ("MFX-0001") and suffixed ones ("MF-0643-R1") are not part of the series."""
+    p = clean_sku_prefix(prefix)
+    if not p:
+        raise ValueError("A stock code prefix needs 1-10 letters or digits, starting with a letter")
+    pat = re.compile(rf"^{re.escape(p)}([-/ ]?)(\d+)$", re.IGNORECASE)
+    seps: dict = {}
+    widths: dict = {}
+    top = 0
+    for code in taken or ():
+        m = pat.match(str(code or "").strip())
+        if not m:
+            continue
+        seps[m.group(1)] = seps.get(m.group(1), 0) + 1
+        widths[len(m.group(2))] = widths.get(len(m.group(2)), 0) + 1
+        top = max(top, int(m.group(2)))
+    sep = max(seps, key=lambda k: (seps[k], k == SKU_DEFAULT_SEPARATOR)) if seps else SKU_DEFAULT_SEPARATOR
+    width = max(widths, key=lambda k: (widths[k], k)) if widths else SKU_DEFAULT_WIDTH
+    return f"{p}{sep}", width, top
+
+
+def format_sku(series: str, n: int, width: int) -> str:
+    return f"{series}{int(n):0{int(width)}d}"
+
+
+def next_sku(prefix: str, taken: Iterable[str], after: int = 0) -> str:
+    """The next free code in `prefix`'s series: one past the highest in use (or past `after`, the running counter,
+    when that is higher), skipping any code already taken, compared without case."""
+    taken = list(taken or ())
+    series, width, top = sku_series(prefix, taken)
+    used = {str(t or "").strip().lower() for t in taken}
+    n = max(top, int(after or 0)) + 1
+    while format_sku(series, n, width).lower() in used:
+        n += 1
+    return format_sku(series, n, width)
+
+
+def division_sku_setting(divisions: Iterable[dict], division: Any) -> str:
+    """The SKU prefix exactly as saved for `division` (matched on its slug, id or name, any case), else ""."""
+    want = str(division or "").strip().lower()
+    if not want:
+        return ""
+    for d in divisions or ():
+        d = d if isinstance(d, dict) else getattr(d, "model_dump", lambda: {})()
+        if want in {str(d.get(k) or "").strip().lower() for k in ("slug", "id", "name")}:
+            return str(d.get("custom_sku_prefix") or "").strip()
+    return ""
+
+
+def division_sku_prefix(divisions: Iterable[dict], division: Any) -> str:
+    """The usable SKU prefix set for `division`, else "" (none set, or one that can't head a code)."""
+    return clean_sku_prefix(division_sku_setting(divisions, division))
+
+
+SKU_PREFIX_RULE = "1 to 10 letters or numbers, starting with a letter (like MF)"
+
+
+def sku_prefix_problems(divisions: Iterable[dict]) -> list[str]:
+    """One line per division whose SKU prefix is set but can't head a stock code (Business Settings → Divisions)."""
+    out = []
+    for d in divisions or ():
+        d = d if isinstance(d, dict) else getattr(d, "model_dump", lambda: {})()
+        raw = str(d.get("custom_sku_prefix") or "").strip()
+        if raw and not clean_sku_prefix(raw):
+            out.append(f'{d.get("name") or d.get("slug") or "A division"}: the SKU prefix "{raw}" can\'t be used. '
+                       f"Use {SKU_PREFIX_RULE}.")
+    return out

@@ -220,3 +220,118 @@ def test_list_keeps_to_the_invoices_an_own_scope_user_can_see(monkeypatch):
     assert len(run(list_e(user=ADMIN))) == 2
     monkeypatch.setattr(server, "_scope_owners", own)
     assert [r["invoice_id"] for r in run(list_e(user=ADMIN))] == ["I1"]
+
+
+# ── delivery challans, sub-types, expiry ──────────────────────────
+
+get_c = _route("/api/delivery-challans/{dc_id}/eway-bill", "GET")
+put_c = _route("/api/delivery-challans/{dc_id}/eway-bill", "PUT")
+export_c = _route("/api/delivery-challans/{dc_id}/eway-bill/export", "POST")
+gen_c = _route("/api/delivery-challans/{dc_id}/eway-bill/generated", "POST")
+
+SALE = {"id": "S1", "sale_no": "SO-0042", "date": "2026-12-09", "customer": "Anita Interiors", "division": "Furniture",
+        "by_user": "Admin", "value": 118000, "stage": "Confirmed", "gstin": BUYER, "place_of_supply": "Karnataka",
+        "line_items": [{"id": "l1", "description": "Wardrobe", "qty": 2, "rate": 50000, "hsn": "9403", "unit": "Nos",
+                        "cost": 31000, "cost_rate": 31000, "margin": 19000}]}
+CHALLAN = {"id": "D1", "dc_no": "DC/26-27/0003", "date": "2026-12-11", "sale_id": "S1", "sale_no": "SO-0042",
+           "customer": "Anita Interiors", "division": "Furniture", "by_user": "Admin", "status": "Dispatched",
+           "delivery_address": "12 MG Road, Indiranagar, Bengaluru 560038", "vehicle_no": "TS09AB1234",
+           "lines": [{"key": "l1", "description": "Wardrobe", "qty": 1, "unit": "Nos"}]}
+
+
+async def _seed_challan(dc=None, sale=None):
+    await server.db.settings.insert_one(tenancy.stamp(dict(OFFICE), "settings", ADMIN))
+    await server.db.sales.insert_one(tenancy.stamp(dict(sale or SALE), "sales", ADMIN))
+    await server.db.delivery_challans.insert_one(tenancy.stamp(dict(dc or CHALLAN), "delivery_challans", ADMIN))
+
+
+def test_portal_refuses_wrong_sub_type_for_the_document():
+    assert ewb.combo_problem("Outward", "Supply", "Tax Invoice") == ""
+    assert ewb.combo_problem("Outward", "Job Work", "Delivery Challan") == ""
+    assert ewb.combo_problem("Outward", "Supply", "Delivery Challan")
+    assert ewb.combo_problem("Outward", "Job Work", "Tax Invoice")
+    assert ewb.combo_problem("Inward", "Line Sales", "Delivery Challan")
+
+
+def test_others_needs_a_description_and_same_pin_caps_distance():
+    _, errors = ewb.build(_invoice(), OFFICE, dict(EWAY, sub_supply_type="Others", sub_supply_desc=""))
+    assert any("describe" in e.lower() or "description" in e.lower() for e in errors)
+    near = dict(EWAY, ship_to={"pincode": "500084", "state": "Telangana"}, distance_km=150)
+    _, errors = ewb.build(_invoice(place_of_supply="Telangana", is_igst=False, gstin=""), OFFICE, near)
+    assert any("100" in e for e in errors)
+
+
+def test_expiry_flags():
+    now = datetime(2026, 12, 13, 18, 0, tzinfo=IST)
+    until = "2026-12-13T23:59:59+05:30"
+    assert ewb.expiry(until, now)["state"] == "Expiring soon" and ewb.expiry(until, now)["can_extend"]
+    assert ewb.expiry(until, now - timedelta(days=2))["state"] == "Valid"
+    assert ewb.expiry(until, now + timedelta(days=1))["state"] == "Expired"
+    assert ewb.expiry(until, now, done=True)["state"] == "Delivered"
+
+
+def test_challan_is_valued_at_order_selling_rates_without_landing_price():
+    priced = {"l1": {"line": {"description": "Wardrobe", "qty": 2, "rate": 50000, "hsn": "9403", "tax_pct": 18,
+                              "discount_pct": 10, "cost_rate": 31000}, "ordered": 2}}
+    doc, problems = ewb.challan_document(CHALLAN, {"gstin": BUYER, "place_of_supply": "Karnataka", "is_igst": True},
+                                         priced)
+    assert problems == [] and doc["subtotal"] == pytest.approx(45000) and doc["igst"] == pytest.approx(8100)
+    assert "cost_rate" not in doc["line_items"][0]
+    assert set(ewb.safe_lines([{"rate": 1, "cost": 2, "margin": 3, "unit_cost": 4}])[0]) == set(ewb.SAFE_LINE_FIELDS)
+    _, problems = ewb.challan_document(CHALLAN, {}, {})
+    assert problems
+
+
+def test_challan_flow_end_to_end():
+    run(_seed_challan())
+    view = run(get_c("D1", user=ADMIN))
+    assert view["kind"] == "challan" and view["eway_bill"]["doc_type"] == "Delivery Challan"
+    ship = view["eway_bill"]["ship_to"]
+    assert view["eway_bill"]["sub_supply_type"] == "Others" and ship["pincode"] == "560038"
+    assert ship["place"] == "Bengaluru" and ship["address1"] == "12 MG Road" and ship["address2"] == "Indiranagar"
+    assert view["document"]["subtotal"] == pytest.approx(50000)          # 1 of 2 wardrobes at the order rate
+    text = repr(view)
+    assert "31000" not in text and "'cost" not in text and "'margin" not in text    # landing price never shows
+    view = run(put_c("D1", server.EwayBillIn(ship_to=dict(ship, state="Karnataka"), distance_km=575,
+                                             doc_type="Tax Invoice"), user=ADMIN))
+    assert view["eway_bill"]["doc_type"] == "Delivery Challan" and view["errors"] == []
+    resp = run(export_c("D1", user=ADMIN))
+    assert b'"docType": "CHL"' in resp.body or b'"docType":"CHL"' in resp.body
+    view = run(gen_c("D1", server.EwayGeneratedIn(ewb_no="181234567891", ewb_date="2026-12-11T09:00:00+05:30"),
+                     user=ADMIN))
+    assert view["eway_bill"]["status"] == "Generated" and view["expiry"]["state"]
+    rows = run(list_e(kind="challan", user=ADMIN))
+    assert rows[0]["challan_id"] == "D1" and rows[0]["doc_kind"] == "challan" and rows[0]["expiry"]
+    assert run(list_e(user=ADMIN)) == []                                  # the invoice list stays invoices only
+    pdf = run(server._dc_pdf_bytes(run(server.db.delivery_challans.find_one({"id": "D1"}, {"_id": 0})), ADMIN))
+    assert pdf[:4] == b"%PDF"
+
+
+def test_one_number_cannot_sit_on_an_invoice_and_a_challan():
+    run(_seed_challan())
+    run(server.db.invoices.insert_one(tenancy.stamp(_invoice(), "invoices", ADMIN)))
+    run(put_e("I1", server.EwayBillIn(**EWAY), user=ADMIN))
+    run(gen_e("I1", server.EwayGeneratedIn(ewb_no="181234567890", ewb_date="2026-12-10T10:00:00+05:30"), user=ADMIN))
+    run(put_c("D1", server.EwayBillIn(distance_km=575), user=ADMIN))
+    with pytest.raises(HTTPException) as e:
+        run(gen_c("D1", server.EwayGeneratedIn(ewb_no="181234567890"), user=ADMIN))
+    assert e.value.status_code == 409
+
+
+def test_delivered_challan_cannot_get_a_new_file_and_unpriced_lines_are_listed():
+    run(_seed_challan(dc=dict(CHALLAN, status="Delivered",
+                              lines=[{"key": "zz", "description": "Typed item", "qty": 1}])))
+    view = run(get_c("D1", user=ADMIN))
+    assert any("no price" in e for e in view["errors"])
+    run(put_c("D1", server.EwayBillIn(distance_km=575), user=ADMIN))
+    with pytest.raises(HTTPException) as e:
+        run(export_c("D1", user=ADMIN))
+    assert e.value.status_code == 422
+
+
+def test_invoice_view_never_shows_landing_price():
+    inv = _invoice()
+    inv["line_items"][0].update(cost=31000, cost_rate=31000, margin=19000)
+    run(_seed(inv))
+    text = repr(run(get_e("I1", user=ADMIN)))
+    assert "31000" not in text and "'margin" not in text and "'cost" not in text

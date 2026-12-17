@@ -35,7 +35,7 @@ function tint(hex, weight) {
 }
 
 const PRIMARY_VARS = ["--color-primary", "--color-primary-hover", "--color-primary-soft",
-  "--brand", "--brand-hover", "--brand-soft", "--primary", "--ring"];
+  "--color-on-primary", "--brand", "--brand-hover", "--brand-soft", "--primary", "--ring"];
 
 function shade(hex, amount) {
   const m = /^#?([0-9a-f]{6})$/i.exec(hex || "");
@@ -43,6 +43,17 @@ function shade(hex, amount) {
   const clamp = (v) => Math.max(0, Math.min(255, v));
   const c = m[1].match(/.{2}/g).map((h) => clamp(parseInt(h, 16) + amount));
   return "#" + c.map((v) => v.toString(16).padStart(2, "0")).join("");
+}
+
+// Text drawn on the brand colour (button labels): white when it reads at 4.5:1 or better,
+// else near-black, so a light company colour (gold, sky) still has readable buttons.
+export function onColor(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex || "");
+  if (!m) return "#ffffff";
+  const lin = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+  const [r, g, b] = m[1].match(/.{2}/g).map((h) => lin(parseInt(h, 16)));
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return 1.05 / (lum + 0.05) >= 4.5 ? "#ffffff" : "#111827";
 }
 
 /** Applies tenant.primary_color / secondary_color as CSS custom properties
@@ -59,6 +70,7 @@ export function applyTenantTheme(tenant) {
     root.setProperty("--color-primary", primary);
     root.setProperty("--color-primary-hover", hover);
     root.setProperty("--color-primary-soft", soft);
+    root.setProperty("--color-on-primary", onColor(primary));
     root.setProperty("--brand", primary);
     root.setProperty("--brand-hover", hover);
     root.setProperty("--brand-soft", soft);

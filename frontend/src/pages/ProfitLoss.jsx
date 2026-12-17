@@ -165,6 +165,11 @@ function CompanyPnl() {
                 <Line label="Incentives" v={st.incentives} minus />
                 <Line label="Net profit" v={st.net_profit} total note={pct(st.net_margin_pct)} />
               </dl>
+              {data.tally_overlap?.entries ? (
+                <p className="mt-3 text-xs text-[var(--color-text-muted)]">
+                  Left out as already counted from Tally: {data.tally_overlap.entries} {data.tally_overlap.entries === 1 ? "entry" : "entries"}, {inr(data.tally_overlap.amount)}
+                </p>
+              ) : null}
             </section>
             <section className="rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface)] p-4">
               <header className="flex items-start mb-3">

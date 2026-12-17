@@ -329,3 +329,99 @@ def test_another_company_on_the_starter_division_list_is_never_signed_with_madio
         out = await server.whatsapp_compose(server.WhatsAppCompose(record_type="quote", record_id="qs"), user=ADMIN)
         assert out["values"]["company"] == "ZZ Acme Interiors"
     run(go())
+
+
+# ── sales orders, what the message covers, prices kept out ──────────────────────────────────────────────────────
+def test_a_quotation_message_names_what_it_covers_without_any_price():
+    async def go():
+        await _company()
+        await _quote("qi", phone="9000000011")
+        out = await server.whatsapp_compose(server.WhatsAppCompose(record_type="quote", record_id="qi"), user=ADMIN)
+        assert out["values"]["items"] == "ZZ Sofa"
+        first = next(t for t in out["templates"] if t["id"] == "quote")["filled"]
+        assert "It covers ZZ Sofa." in first and "50,000" not in first and "50000" not in first
+    run(go())
+
+
+def test_items_text_reads_names_and_quantities_only():
+    lines = [{"description": "ZZ Sofa", "qty": 1, "rate": 50000, "landing_cost": 21000, "cash_part": 9000},
+             {"product_name": "ZZ Chair", "qty": 4, "rate": 3000}, {"description": "ZZ Bed"},
+             {"description": "ZZ Lamp", "qty": 2}, {"description": "ZZ Rug"}, {"description": ""}]
+    text = wac.items_text(lines)
+    assert text == "ZZ Sofa, 4 × ZZ Chair, ZZ Bed, 2 × ZZ Lamp and 1 more"
+    assert not any(n in text for n in ("50000", "21000", "9000", "3000"))
+    assert wac.items_text([]) == "" and wac.items_text([{"description": "A"}, {"description": "B"}]) == "A and B"
+
+
+def test_a_sales_order_composes_with_its_customers_number_and_logs_on_the_order():
+    async def go():
+        await _company()
+        await server.db.customers.insert_one(stamp({"id": "c9", "name": "Mr. ZZ Suresh", "phone": "9000000066",
+                                                     "created_at": "2026-11-01T00:00:00"}, "customers", ADMIN))
+        sale = {"id": "s1", "sale_no": "ZZ-SO-1", "date": "2026-11-05", "customer": "Mr. ZZ Suresh",
+                "customer_id": "c9", "division": "MAP", "by_user": ADMIN["name"], "value": 240000, "paid": 100000,
+                "balance": 140000, "delivery_status": "Dispatched", "created_at": "2026-11-05T00:00:00",
+                "line_items": [{"description": "ZZ Venetian plaster", "qty": 3, "rate": 80000, "landing_cost": 30000}]}
+        await server.db.sales.insert_one(stamp(dict(sale), "sales", ADMIN))
+        out = await server.whatsapp_compose(server.WhatsAppCompose(record_type="sale", record_id="s1"), user=ADMIN)
+        assert out["phone"] == "9000000066" and out["share"] is None
+        assert out["values"]["company"] == "ZZ Acme Plasters" and out["values"]["order_no"] == "ZZ-SO-1"
+        ids = [t["id"] for t in out["templates"]]
+        assert ids[0] == "order-confirmed" and "order-update" in ids and "payment-reminder" in ids
+        confirmed = out["templates"][0]["filled"]
+        assert confirmed.startswith("Hi ZZ, thank you for your order with ZZ Acme Plasters.")
+        assert "ZZ-SO-1" in confirmed and "3 × ZZ Venetian plaster" in confirmed and "₹2,40,000" in confirmed
+        every = " ".join(t["filled"] for t in out["templates"])
+        assert "1,40,000" not in every and "1,00,000" not in every and "30,000" not in every and "{" not in every
+        update = next(t for t in out["templates"] if t["id"] == "order-update")["filled"]
+        assert "Right now it has been dispatched." in update
+        sent = await server.whatsapp_composer_sent(server.WhatsAppSent(
+            record_type="sale", record_id="s1", phone="9000000066", text=confirmed, template_name="Order confirmed"),
+            user=ADMIN)
+        assert sent["logged"].startswith("WhatsApp to +919000000066 (Order confirmed): Hi ZZ")
+        log = (await server.db.sales.find_one({"id": "s1"}))["log"]
+        assert log[-1]["kind"] == "whatsapp"
+        with pytest.raises(HTTPException) as e:
+            await server.whatsapp_compose(server.WhatsAppCompose(record_type="sale", record_id="s1"), user=OTHER)
+        assert e.value.status_code == 404
+    run(go())
+
+
+def test_a_saved_message_list_with_nothing_for_orders_still_offers_the_order_defaults():
+    saved = [{"id": "hello", "name": "Hello", "for": ["lead"], "text": "Hi {first_name}"}]
+    assert [t["id"] for t in wac.templates_for(saved, "lead")] == ["hello"]
+    assert "order-confirmed" in [t["id"] for t in wac.templates_for(saved, "sale")]
+
+
+def test_an_order_without_its_own_lines_names_its_quotations_products():
+    async def go():
+        await _company()
+        await _quote("qi", phone="9000000011")
+        sale = {"id": "s2", "sale_no": "ZZ-SO-2", "date": "2026-11-05", "customer": "Mr. ZZ Suresh",
+                "quote_id": "qi", "phone": "9000000011", "by_user": ADMIN["name"], "value": 50000,
+                "created_at": "2026-11-05T00:00:00"}
+        await server.db.sales.insert_one(stamp(dict(sale), "sales", ADMIN))
+        out = await server.whatsapp_compose(server.WhatsAppCompose(record_type="sale", record_id="s2"), user=ADMIN)
+        assert out["values"]["items"] == "ZZ Sofa"
+        confirmed = next(t for t in out["templates"] if t["id"] == "order-confirmed")["filled"]
+        assert "It covers ZZ Sofa." in confirmed
+    run(go())
+
+
+def test_quote_builder_products_are_named_on_the_quotation_and_its_order():
+    async def go():
+        await _company()
+        quote = {"id": "qb", "quote_no": "ZZ-QB-1", "customer": "Mr. ZZ Ravi", "phone": "9000000077", "version": 1,
+                 "by_user": ADMIN["name"], "created_at": "2026-11-05T00:00:00", "grand_total": 90000,
+                 "sections": [{"type": "TEXT", "content": "Hello"},
+                              {"type": "ITEM_GRID", "items": [{"name": "ZZ Dining table", "qty": 1, "rate": 60000},
+                                                              {"name": "ZZ Chair", "qty": 6, "rate": 5000}]}]}
+        await server.db.quotes.insert_one(stamp(dict(quote), "quotes", ADMIN))
+        sale = {"id": "s3", "sale_no": "ZZ-SO-3", "date": "2026-11-05", "customer": "Mr. ZZ Ravi", "quote_id": "qb",
+                "phone": "9000000077", "by_user": ADMIN["name"], "value": 90000, "created_at": "2026-11-05T00:00:00"}
+        await server.db.sales.insert_one(stamp(dict(sale), "sales", ADMIN))
+        out = await server.whatsapp_compose(server.WhatsAppCompose(record_type="sale", record_id="s3"), user=ADMIN)
+        assert out["values"]["items"] == "ZZ Dining table and 6 × ZZ Chair"
+        every = " ".join(t["filled"] for t in out["templates"])
+        assert "60,000" not in every and "5,000" not in every
+    run(go())

@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
-import { ChevronLeft, ChevronRight, ImagePlus, Loader2, Star, Trash2, X } from "lucide-react";
+import { Camera, ChevronLeft, ChevronRight, ImagePlus, Loader2, Star, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import api, { formatApiError } from "@/lib/api";
+import { shrinkForUpload } from "@/lib/image";
 
 /**
  * A stock item's pictures (up to 8; the first is the main one used on quotations, the picker and the price list).
  * New pictures are cleaned up on the server unless "Auto clean-up" is off: turned upright, white border trimmed,
- * brightness / contrast evened out, lightly sharpened, at most 1000 px. docs/STOCK_PICTURES.md
+ * brightness / contrast evened out, lightly sharpened, at most 1000 px. "Take photo" opens the phone's back camera;
+ * every picture is made small on the phone first (shrinkForUpload) so it uploads fast on mobile data.
+ * docs/STOCK_PICTURES.md
  */
 export default function StockPictures({ itemId, canEdit, onChange }) {
   const [data, setData] = useState(null);
@@ -30,7 +33,15 @@ export default function StockPictures({ itemId, canEdit, onChange }) {
     setBusy("add");
     try {
       const fd = new FormData();
-      Array.from(files).forEach((f) => fd.append("files", f));
+      // A photo that can't be read here (an iPhone HEIC the browser can't open) is left out with its own message;
+      // the rest still go.
+      const small = await Promise.all(Array.from(files).map((f) => shrinkForUpload(f).catch((err) => {
+        toast.error(err?.message || `Couldn't read ${f.name}`);
+        return null;
+      })));
+      const ready = small.filter(Boolean);
+      if (!ready.length) return;
+      ready.forEach((f) => fd.append("files", f));
       fd.append("clean", clean ? "true" : "false");
       const { data: d } = await api.post(`/inventory/${itemId}/pictures`, fd, { timeout: 120000 });
       done(d, `${d.added} picture${d.added === 1 ? "" : "s"} added` + (d.skipped ? ` (${d.skipped} over the limit of 8)` : "")
@@ -101,6 +112,14 @@ export default function StockPictures({ itemId, canEdit, onChange }) {
               )}
             </figure>
           ))}
+          {canEdit && !full && (
+            <label className={`aspect-[4/3] rounded-lg border-2 border-dashed border-[var(--brand)] flex flex-col items-center justify-center gap-1 text-xs text-[var(--brand)] font-medium cursor-pointer hover:bg-[var(--surface-2)] ${busy ? "opacity-60 pointer-events-none" : ""}`}>
+              {busy === "add" ? <Loader2 size={18} className="animate-spin" /> : <Camera size={18} />}
+              {busy === "add" ? "Uploading…" : "Take photo"}
+              <input type="file" accept="image/*" capture="environment" className="hidden" data-testid="pictures-camera"
+                     onChange={(e) => { add(e.target.files); e.target.value = ""; }} />
+            </label>
+          )}
           {canEdit && !full && (
             <label className={`aspect-[4/3] rounded-lg border-2 border-dashed border-[var(--border)] flex flex-col items-center justify-center gap-1 text-xs text-[var(--ink-3)] cursor-pointer hover:border-[var(--brand)] ${busy ? "opacity-60 pointer-events-none" : ""}`}>
               {busy === "add" ? <Loader2 size={18} className="animate-spin" /> : <ImagePlus size={18} />}

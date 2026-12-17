@@ -3,6 +3,9 @@ import { AlertTriangle, CheckCircle2, Download, History, Loader2, ShieldCheck } 
 import { toast } from "sonner";
 import api, { formatApiError } from "@/lib/api";
 import { MODULE_LABELS, SPECIAL_LABELS, SCOPE_LABELS } from "@/lib/access";
+import ScreensMove from "@/components/ScreensMove";
+import WhoCanOpen from "@/components/WhoCanOpen";
+import GuardedAccess from "@/components/GuardedAccess";
 
 /**
  * Roles & Permissions → People and access (administrators). Who holds the selected Role, give it to more people,
@@ -15,6 +18,7 @@ export default function AccessPanel({ roleId, roleName, isSet = false, version =
   const [adding, setAdding] = useState([]);
   const [busy, setBusy] = useState(false);
   const [onlyProblems, setOnlyProblems] = useState(false);
+  const [moves, setMoves] = useState(0);              // bumps after a screen-tick move, so "Who can open" re-reads people
 
   const load = async () => {
     try {
@@ -106,6 +110,10 @@ export default function AccessPanel({ roleId, roleName, isSet = false, version =
           </div>
         </section>
       )}
+
+      <GuardedAccess version={version} />
+      <WhoCanOpen version={version * 1000 + moves} />
+      <ScreensMove version={version} onChanged={async () => { setMoves((m) => m + 1); await load(); onChanged?.(); }} />
 
       <section className="bg-[var(--surface)] border border-blue-100/80 rounded-2xl p-5" data-testid="access-check">
         <div className="flex flex-wrap items-center justify-between gap-2">

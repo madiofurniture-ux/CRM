@@ -260,7 +260,10 @@ def render_pdf(dc: dict, preset: dict, office: dict, tenant_id: str, customer: O
             f"Vehicle No. : {e(dc.get('vehicle_no'))}" if dc.get("vehicle_no") else "",
             f"Driver : {e(dc.get('driver_name'))} {e(dc.get('driver_phone'))}".strip()
             if dc.get("driver_name") or dc.get("driver_phone") else "",
-            f"Transporter : {e(dc.get('transporter'))}" if dc.get("transporter") else ""]
+            f"Transporter : {e(dc.get('transporter'))}" if dc.get("transporter") else "",
+            f"E-Way Bill : <b>{e(dc.get('ewb_no'))}</b>" + (f" (valid till {e(_day(dc.get('ewb_valid_until')))})"
+                                                              if dc.get("ewb_valid_until") else "")
+            if dc.get("ewb_no") else ""]
     t = Table([[P("<br/>".join(x for x in to if x and x != "Contact:")), P("<br/>".join(x for x in info if x))]],
               colWidths=[width * .55, width * .45])
     t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), pale), ("VALIGN", (0, 0), (-1, -1), "TOP"),

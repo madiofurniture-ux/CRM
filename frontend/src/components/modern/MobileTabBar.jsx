@@ -14,8 +14,8 @@ export const showsTabBar = (pathname) => !OWN_BOTTOM_BAR.some((p) => pathname.st
  * accounts get Home, Outstanding, Invoices, Payments. */
 export default function MobileTabBar({ onMenu }) {
   const { pathname } = useLocation();
-  const { user, canAccess, canSeeCost } = useAuth();
-  const items = useMemo(() => quickItems(makeVisible({ user, canAccess, canSeeCost })), [user, canAccess, canSeeCost]);
+  const { user, canAccess, canOpen, canSeeCost } = useAuth();
+  const items = useMemo(() => quickItems(makeVisible({ user, canAccess, canOpen, canSeeCost })), [user, canAccess, canOpen, canSeeCost]);
   const current = navItemForPath(pathname);
   if (!showsTabBar(pathname)) return null;
   const cell = "touch-target flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 py-1.5 text-[11px] font-medium rounded-[var(--radius-md)] focus-visible:outline-2 focus-visible:outline-[var(--color-primary)]";

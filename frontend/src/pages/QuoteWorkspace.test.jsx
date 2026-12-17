@@ -157,6 +157,7 @@ test("a Sales Manager (convert access) gets Amend order on a converted quotation
                hasSpecial: (k) => k === "convert_quotes" };
   await mount(true, SOLD);
   expect($("quote-lines-amend").getAttribute("href")).toBe("/sales/S9?amend=1");
+  expect($("quote-reopen")).not.toBeNull();
 });
 
 test("someone who can't amend sees the lines read-only and who to ask, with no amend button", async () => {
@@ -166,5 +167,6 @@ test("someone who can't amend sees the lines read-only and who to ask, with no a
   expect($("quote-lines-amend")).toBeNull();
   expect($("quote-header-amend")).toBeNull();
   expect($("quote-amend-order")).toBeNull();
+  expect($("quote-reopen")).toBeNull();
   expect($("quote-locked-note").textContent).toContain("ask an admin or a Sales Manager to amend order SO-9");
 });

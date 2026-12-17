@@ -1,6 +1,7 @@
 import { Navigate, useLocation } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
 import { firstAccessiblePath, landingPagePath } from "@/lib/nav";
+import { ridingItemFor } from "@/lib/screenRoutes";
 import ChoosePassword from "@/components/auth/ChoosePassword";
 
 // `landing` marks the routes a signed-in user is sent to by default ("/" and
@@ -10,8 +11,10 @@ import ChoosePassword from "@/components/auth/ChoosePassword";
 // choice if it's still open to them, then falls back to the first page in
 // nav order they can open if Dashboard itself is blocked. Everywhere else,
 // being blocked is the real answer and stays a "No access" screen.
+export { ridingItemFor };
+
 export default function ProtectedRoute({ children, page, landing }) {
-  const { user, loading, canAccess } = useAuth();
+  const { user, loading, canAccess, canOpen, screenHidden } = useAuth();
   const location = useLocation();
   if (loading) {
     return (
@@ -25,12 +28,13 @@ export default function ProtectedRoute({ children, page, landing }) {
   if (user.must_set_password) return <ChoosePassword />;
   // A launch page applies to arriving, not to a tab the person clicked to open this page (state.picked).
   if (landing && !user.needs_role && !location.state?.picked) {
-    const chosen = landingPagePath(user.landing_page, canAccess);
+    const chosen = landingPagePath(user.landing_page, canAccess, canOpen);
     if (chosen && chosen !== location.pathname) return <Navigate to={chosen} replace />;
   }
-  if (page && !canAccess(page)) {
+  const riding = screenHidden ? ridingItemFor(location.pathname) : null;
+  if ((page && !canAccess(page)) || (riding && screenHidden(riding.id))) {
     if (landing && !user.needs_role) {
-      const fallback = firstAccessiblePath(canAccess, user.role === "admin");
+      const fallback = firstAccessiblePath(canAccess, user.role === "admin", canOpen);
       if (fallback && fallback !== location.pathname) return <Navigate to={fallback} replace />;
     }
     return (

@@ -27,7 +27,7 @@ from vendor_pdf_fixture import PRODUCTS, VENDOR, build_pdf  # noqa: E402
 
 ADMIN = {"id": "u1", "tenant_id": "acme", "name": "Admin", "role": "admin", "username": "admin"}
 STAFF = {"id": "u2", "tenant_id": "acme", "name": "Floor Staff", "role": "user", "role_id": ""}
-MANAGER = {**STAFF, "id": "u3", "name": "Furniture Manager", "can_view_cost": True}
+MANAGER = {**STAFF, "id": "u3", "name": "Furniture Manager", "can_view_cost": True, "special_access": ["view_cost"]}  # holds the "Landing prices and cash" set (the old tick alone no longer shows them)
 OTHER = {"id": "u9", "tenant_id": "globex", "name": "Globex", "role": "admin", "username": "g"}
 TRACES = ("acme", "98480", "gstin", "banjara", "artisans", "acmeliving")
 
@@ -303,7 +303,8 @@ def test_virtual_items_are_quoted_but_never_reserved_or_issued():
         line = await create_line(QuoteLineCreate(quote_id="Q1", version=1, description="Aria Lounge Chair",
                                                  qty=2, rate=1, sku="MV-0001", price_auto=True), user=ADMIN)
         assert line["rate"] == 45500                                         # MADIO's price, before GST
-        sale = (await server.quote_approve("Q1", {"approved": True}, user=ADMIN))["sales_order"]
+        await server.quote_approve("Q1", {"approved": True}, user=ADMIN)
+        sale = await server.quote_to_sale("Q1", user=ADMIN)
         assert await server.db.stock_movements.count_documents({}) == 0      # nothing held
         inv = await server.invoice_from_sale(sale["id"], user=ADMIN)
         sent = await update_inv(inv["id"], {"status": "Sent"}, user=ADMIN)

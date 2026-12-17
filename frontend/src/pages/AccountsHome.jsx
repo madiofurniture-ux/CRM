@@ -13,6 +13,7 @@ import ErrorState from "@/components/ErrorState";
 import EmptyState from "@/components/EmptyState";
 import PaymentReminders from "@/components/finance/PaymentReminders";
 import { telHref } from "@/lib/phone";
+import LogVisitorShortcut from "@/components/home/LogVisitorShortcut";
 
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 const dayWord = (days) => {
@@ -106,10 +107,13 @@ export default function AccountsHome() {
           title={`Accounts desk${user?.name ? ` · ${user.name}` : ""}`}
           subtitle="Who owes us, what should come in today, money requests waiting and what is in each wallet."
           actions={
-            <SecondaryButton onClick={load} disabled={loading} aria-label="Refresh">
-              <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
-              {updatedAt ? `Updated ${updatedAt.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}` : "Refresh"}
-            </SecondaryButton>
+            <div className="flex flex-wrap items-center gap-2">
+              <LogVisitorShortcut />
+              <SecondaryButton onClick={load} disabled={loading} aria-label="Refresh">
+                <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
+                {updatedAt ? `Updated ${updatedAt.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}` : "Refresh"}
+              </SecondaryButton>
+            </div>
           }
         />
 

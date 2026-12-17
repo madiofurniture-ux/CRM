@@ -12,7 +12,8 @@ import re
 from io import BytesIO
 from typing import Optional
 
-from quote_pdf import day, has_line_discounts, logo_path, payable, print_terms, totals_rows
+import gst_details as gstd
+from quote_pdf import day, gst_info_lines, has_line_discounts, line_gst_text, logo_path, payable, print_terms, totals_rows
 
 NAVY, PALE, GOLD = "14213D", "F4F0E4", "C9A227"
 MONEY = '"₹"#,##0.00'
@@ -52,9 +53,9 @@ def _columns(lines: list, preset: dict) -> tuple:
     discounts = has_line_discounts(lines)
     if layout == "builder":
         return ([("S.No", 6, "num"), ("Description", 46, "text"), ("Dimensions", 18, "text"), ("Qty", 8, "num"),
-                 ("Rate (₹)", 14, "money"), ("Disc %", 8, "num"), ("GST %", 8, "num"), ("Amount (₹)", 16, "money")],
+                 ("Rate (₹)", 14, "money"), ("Disc %", 8, "num"), ("GST %", 8, "text"), ("Amount (₹)", 16, "money")],
                 lambda n, l: [n, about(l), str(l.get("dimensions") or ""), _f(l.get("qty")), _f(l.get("rate")),
-                              _f(l.get("discount_pct")), _f(l.get("gst_rate")), _f(l.get("amount"))])
+                              _f(l.get("discount_pct")), line_gst_text(l.get("gst_rate")), _f(l.get("amount"))])
     if layout == "pricelist":
         return ([("Sl No", 6, "num"), ("Product", 14, "pic"), ("Description", 44, "text"), ("MRP (₹)", 14, "money"),
                  ("Offer Price (₹)", 15, "money"), ("Qty", 8, "num"), ("Amount (₹)", 16, "money")],
@@ -250,7 +251,7 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
             f"Ref : {quote.get('reference') or ''}"]
     right = ["QUOTATION", f"Quotation No. : {quote.get('quote_no') or ''}", f"Quotation Date : {day(quote.get('date'))}",
              f"Valid Until : {day(quote.get('valid_until'))}" if quote.get("valid_until") else "",
-             f"GST No. : {cust.get('gstin') or 'NA'}", f"Prepared by : {quote.get('by_user')}" if quote.get("by_user") else ""]
+             *gst_info_lines(quote, cust, preset), f"Prepared by : {quote.get('by_user')}" if quote.get("by_user") else ""]
     left, right = [x for x in left if x], [x for x in right if x]
     split = max(2, last // 2)
     for i in range(max(len(left), len(right))):
@@ -362,7 +363,7 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
 
     # ── the words ──
     if preset.get("note"):
-        text(f"NOTE: {preset['note']}")
+        text(f"NOTE: {gstd.hide_rate(preset['note'], quote.get('tax_pct'))}")
     if preset.get("contact"):
         text(f"If you have any questions concerning this quotation, please contact: {preset['contact']}")
 
@@ -371,12 +372,13 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
             return
         band(title.upper(), align=Alignment(horizontal="left"))
         for i, item in enumerate(items, 1):
-            text(f"{i}. {item}" if numbered else str(item))
+            item = gstd.hide_rate(item, quote.get("tax_pct"))           # a GST rate is printed only at 18%
+            text(f"{i}. {item}" if numbered else item)
 
     section("Executive Highlights", preset.get("highlights") or [], False)
     for extra in extras or []:
         section(extra.get("title") or "", extra.get("items") or [], bool(extra.get("numbered")))
-    section("Terms & Conditions", print_terms(terms, preset), True)
+    section("Terms & Conditions", print_terms(terms, preset, quote.get("tax_pct")), True)
     if preset.get("bank"):
         r += 1
         ws.cell(r, 1, "Bank details").font = bold
@@ -396,5 +398,11 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
     for pic, col, row in placed:
         _place(ws, pic, col, row)
     out = BytesIO()
+    # Nothing on a quotation is a formula: text someone typed that starts with "=" (a description, a customer's
+    # name) is kept as text, so Excel never runs it (docs/QUOTATIONS.md "Preview, then export as PDF or Excel").
+    for row in ws.iter_rows():
+        for c in row:
+            if c.data_type == "f":
+                c.data_type = "s"
     wb.save(out)
     return out.getvalue()

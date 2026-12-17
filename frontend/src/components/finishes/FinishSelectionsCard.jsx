@@ -9,14 +9,16 @@ const TONE = { Approved: "text-green-700", Rejected: "text-red-700", Proposed: "
 /** "Finish selections" on a Madio Architectural Plasters project page (docs/DATA_MODEL_FIXES.md "Finish selections"):
  * shade / texture / sheen per area, Proposed → Approved (customer's name) or Rejected. Sample Approval and the order
  * need an approved finish. */
-export default function FinishSelectionsCard({ projectId, testid = "project-finishes" }) {
+export default function FinishSelectionsCard({ projectId, quoteId, canApply = false, onApplied, testid = "project-finishes" }) {
+  // On a quotation (quoteId), the finish is chosen before there is a project; Convert to Sale moves it to the project.
+  const owner = quoteId && !projectId ? { key: "quote_id", id: quoteId } : { key: "project_id", id: projectId };
   const [rows, setRows] = useState(null);
   const [form, setForm] = useState(null);
   const load = useCallback(() => {
-    if (!projectId) return;
-    api.get(`/finish-selections?project_id=${encodeURIComponent(projectId)}`, { skipCache: true })
+    if (!owner.id) return;
+    api.get(`/finish-selections?${owner.key}=${encodeURIComponent(owner.id)}`, { skipCache: true })
       .then(({ data }) => setRows(Array.isArray(data) ? data : [])).catch(() => setRows([]));
-  }, [projectId]);
+  }, [owner.key, owner.id]);
   useEffect(() => { load(); }, [load]);
   const call = async (fn, ok) => {
     try { await fn(); toast.success(ok); load(); return true; } catch (e) {
@@ -24,11 +26,18 @@ export default function FinishSelectionsCard({ projectId, testid = "project-fini
     }
   };
   const add = async () => {
-    if (await call(() => api.post("/finish-selections", { project_id: projectId, ...form }), "Finish added")) setForm(null);
+    if (await call(() => api.post("/finish-selections", { [owner.key]: owner.id, ...form }), "Finish added")) setForm(null);
   };
   const approve = (s) => {
     const who = window.prompt("Who approved it? (customer's name)");
     if (who) call(() => api.post(`/finish-selections/${s.id}/approve`, { approved_by_customer: who }), "Approved");
+  };
+  const apply = async (s) => {
+    try {
+      const { data } = await api.post(`/quotes/${quoteId}/finishes/apply`, { finish_selection_id: s.id });
+      toast.success(data.updated ? `Finish put on ${data.updated} line${data.updated === 1 ? "" : "s"}` : "Every line already has a finish");
+      onApplied?.();
+    } catch (e) { toast.error(formatApiError(e?.response?.data?.detail) || "Could not save"); }
   };
   const reject = (s) => call(() => api.post(`/finish-selections/${s.id}/reject`, {}), "Marked rejected");
   const list = rows || [];
@@ -51,7 +60,9 @@ export default function FinishSelectionsCard({ projectId, testid = "project-fini
         </div>
       )}
       {rows && list.length === 0 && !form && (
-        <p className="text-xs text-[var(--color-text-muted)] py-2">No finish yet. Sample Approval and the order need one the customer approved.</p>
+        <p className="text-xs text-[var(--color-text-muted)] py-2">{quoteId && !projectId
+          ? "No finish yet. This quotation becomes an order once the customer approves a finish for its lines."
+          : "No finish yet. Sample Approval and the order need one the customer approved."}</p>
       )}
       <ul className="divide-y divide-[var(--color-border)]">
         {list.map((s) => (
@@ -67,6 +78,9 @@ export default function FinishSelectionsCard({ projectId, testid = "project-fini
               <span className={`text-xs font-semibold ${TONE[s.status] || ""}`} data-testid={`${testid}-status`}>{s.status}</span>
               {s.status !== "Approved" && <button className="text-xs underline" onClick={() => approve(s)} data-testid={`${testid}-approve`}>Approve</button>}
               {s.status === "Proposed" && <button className="text-xs underline" onClick={() => reject(s)}>Reject</button>}
+              {quoteId && canApply && s.status === "Approved" && (
+                <button className="text-xs underline" onClick={() => apply(s)} data-testid={`${testid}-apply`}>Use on lines</button>
+              )}
             </span>
           </li>
         ))}

@@ -11,6 +11,7 @@ import ReminderCenter from "@/components/lightning/ReminderCenter";
 import TeamPanel from "@/components/team/TeamPanel";
 import OrgSwitcher from "@/components/OrgSwitcher";
 import MenuLayoutSwitch from "@/components/MenuLayoutSwitch";
+import SkinSwitch from "@/components/SkinSwitch";
 import MobileTabBar, { showsTabBar } from "@/components/modern/MobileTabBar";
 
 // Same reversible module gating as the sidebar shell (featureFlags.js).
@@ -37,7 +38,7 @@ export function ObjectTile({ id, size = 32, icon: IconOverride }) {
 /** Salesforce Lightning-style chrome: global header (search, reminders,
  * profile), then the app bar (App Launcher, app name, the app's tabs). */
 export default function LightningShell({ children }) {
-  const { user, tenant, logout, canAccess, canSeeCost } = useAuth();
+  const { user, tenant, logout, canAccess, canOpen, canSeeCost } = useAuth();
   const { pathname } = useLocation();
   const nav = useNavigate();
   const [launcher, setLauncher] = useState(false);
@@ -51,7 +52,7 @@ export default function LightningShell({ children }) {
     if (id in ITEM_FLAG && !ITEM_FLAG[id]) return false;
     if (item.adminOnly && user?.role !== "admin") return false;
     if (item.costOnly && !canSeeCost) return false;
-    return canAccess(item.perm || item.id);
+    return (canOpen ? canOpen(item) : canAccess(item.perm || item.id));
   };
   const apps = useMemo(() => APPS.map((a) => ({ ...a, items: tabsFor(a, visible).map((id) => NAV_BY_ID[id]) }))
     .filter((a) => a.items.length), [user]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -103,6 +104,7 @@ export default function LightningShell({ children }) {
                   <div className="text-xs text-[var(--color-text-muted)]">{tenant?.name}</div>
                 </div>
                 <MenuLayoutSwitch onDone={() => setProfile(false)} />
+                <SkinSwitch />
                 {user?.role === "admin" && (
                   <Link to="/admin/master-data" onClick={() => setProfile(false)} className="flex items-center gap-2 px-4 py-2 text-sm hover:bg-[var(--color-surface-muted)]">
                     <Settings2 size={15} /> Setup

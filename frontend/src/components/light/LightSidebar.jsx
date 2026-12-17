@@ -31,7 +31,7 @@ const ITEM_FLAG = {
 // "Reports" is exactly what the header pill nav already exposes/gates,
 // just grouped for a left sidebar instead of a top pill bar.
 const SECTIONS = [
-  { label: "Overview", ids: ["dashboard", "analytics", "sales-tracker", "alerts"] },
+  { label: "Overview", ids: ["dashboard", "analytics", "pulse", "sales-tracker", "alerts"] },
   { label: "Pipeline", ids: ["leads", "followups", "calls", "pipeline", "quotes",
     "quote-builder", "quote-followups", "sales", "visitors"] },
   { label: "Contacts / Clients", ids: ["customers", "architects", "meetplan"] },
@@ -46,7 +46,7 @@ const SECTIONS = [
 
 export default function LightSidebar({ collapsed = false, onNavigate }) {
   const location = useLocation();
-  const { user, canAccess, canSeeCost } = useAuth();
+  const { user, canAccess, canOpen, canSeeCost } = useAuth();
   const byId = Object.fromEntries(NAV.map((n) => [n.id, n]));
 
   const isVisible = (id) => {
@@ -55,7 +55,7 @@ export default function LightSidebar({ collapsed = false, onNavigate }) {
     if (id in ITEM_FLAG && !ITEM_FLAG[id]) return false;
     if (item.adminOnly && user?.role !== "admin") return false;
     if (item.costOnly && !canSeeCost) return false;
-    return canAccess(item.perm || item.id);
+    return (canOpen ? canOpen(item) : canAccess(item.perm || item.id));
   };
 
   return (

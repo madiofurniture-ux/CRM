@@ -26,6 +26,63 @@ If a company already holds duplicates, its index can't be built. Admin → `GET 
 it is enforced, and the duplicate groups with their ids. After clearing them, `POST /admin/integrity/check` builds the
 indexes again.
 
+## Approving is not winning
+
+A quotation becomes an order only when someone presses **Convert to Sale** (`POST /convert/quote-to-sale/{id}`).
+Approving a discount (`POST /quotes/{id}/approve`) signs it off and nothing else: no sales order, no project, no
+wallet or incentives. Until 13 Dec 2026 approval also converted, so an admin approving their own discount while still
+building a quotation turned it into a Confirmed order (AF-2612-237 became MF 220).
+
+Stages: saving totals (`POST /quotes/{id}/save-total`) and an approval move an open quotation to **Negotiation**
+(`_quote_to_negotiation`): forward from New / Qualified / Quoted, and back from an approval-review stage once nothing
+waits for sign-off. A discount still waiting for sign-off leaves the stage as it is. Won, Lost, a stage the workflow
+doesn't list, a workflow without Negotiation, and a quotation that already has an order are never moved.
+
+Why: Salesforce leaves the opportunity open when a quote is approved (Closed Won is set by hand, and an order is made
+from the quote on purpose); Dynamics 365 keeps an approved quote Active until someone presses Win Quote, and
+Create Order is a separate step. Both treat "won" as a deliberate act, never a side effect of approval or saving.
+
+## Reopening a quotation
+
+An order made by mistake (the wrong quotation converted, or the customer had not confirmed) can be undone with
+**Reopen quotation** on the quotation's page. Administrators and anyone with the "Convert quotations to sales" access
+can use it, because whoever may make an order may take it back.
+
+What happens:
+- The order, the project made with it, the project's wallet, its earned (not yet approved) incentives and the tasks
+  linked to the order or project go to the recycle bin. Stock held for the order is let go.
+- The quotation goes back to **Negotiation** with its own lines and prices, editable again. Changes made later on the
+  order (Amend order) are not carried back. The lead goes back to Negotiation if it has no other order.
+- Convert to Sale then makes a fresh order when the customer confirms.
+
+It is refused, with the reason, once anything real hangs off the order: money received, a payment, an invoice, a
+purchase order or vendor order, a delivery challan, installed items, a project that existed before the order, other
+quotations on the project, spends or wallet entries for the project or the order (from any wallet), or an incentive already approved or paid. Those
+orders are changed with Amend order, or cancelled if the deal is off.
+
+How the big CRMs do it: Dynamics 365 Sales has **Reopen Opportunity** on a won opportunity and lets you revise its
+quote once the order is cancelled; Salesforce lets you move a Closed Won opportunity back to an open stage, while orders
+already activated stay as they are. MADIO follows the same idea and adds the guard: only an order with nothing
+recorded against it can be undone.
+
+## Orders made by Approve
+
+Until 13 Dec 2026 (PR #133) approving a quotation's discount also made a Confirmed sales order and project, so a
+quotation an admin was still building could become an order. **Admin → Data check → Orders made by mistake**
+(`GET /admin/mistaken-orders`) lists them: an order made from a quotation with no "convert" activity (Convert to Sale
+writes one) whose quotation was approved within five minutes of the order ("Made by Approve"), plus older orders made
+from a quotation before the fix with no Convert on record either ("No Convert on record", less sure). Go-live imports
+are left out. Each row shows what hangs off the order. Ticked rows go through Reopen quotation
+(`POST /admin/mistaken-orders/reopen`), so the same guard applies: an order with money, an invoice, a PO, a challan
+or a paid incentive is refused and stays. Admins and the "Convert quotations to sales" access only.
+
+Reopen also takes the architect's referral payout made for the order (by `sale_id`) while it is only Earned, and
+leaves the referral share on the quotation for the next order.
+
+Salesforce and Dynamics 365 handle the same clean-up as a report plus a mass update: a list of Closed Won
+opportunities with no close action, then Reopen Opportunity / back to an open stage for the ones picked. Activated
+orders are cancelled, not reopened, in both.
+
 ## Locked once it is an order
 
 A quotation that became a sales order is the record of what was sold:

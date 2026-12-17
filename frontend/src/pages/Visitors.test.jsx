@@ -7,7 +7,11 @@ import api from "@/lib/api";
 // returning customer brings their last architect and location (docs/VISITOR_TO_LEAD.md "Enter the architect once").
 jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn(), post: jest.fn(), put: jest.fn(), delete: jest.fn() },
   formatApiError: (d) => (typeof d === "string" ? d : "") }));
-jest.mock("react-router-dom", () => ({ useNavigate: () => jest.fn() }));
+let mockParams = "";
+// Like the router, setting the params changes what the next render reads (else ?new=1 would reopen the form forever).
+let mockParamSets = 0;   // a plain function: CRA resets jest.fn implementations before each test
+const mockSetParams = (p) => { mockParamSets += 1; mockParams = p.toString(); };
+jest.mock("react-router-dom", () => ({ useNavigate: () => jest.fn(), useSearchParams: () => [new URLSearchParams(mockParams), mockSetParams] }));
 jest.mock("@/components/Topbar", () => ({ onAdd, addLabel }) => (onAdd ? <button data-testid="topbar-add" onClick={onAdd}>{addLabel}</button> : null));
 jest.mock("@/components/guide/GuideProvider", () => ({ EmptyTip: () => null }));
 jest.mock("@/components/ColumnFilters", () => () => null);
@@ -37,7 +41,7 @@ beforeEach(() => {
     return Promise.resolve({ data: DATA[url.split("?")[0]] ?? [] });
   });
 });
-afterEach(() => { if (root) act(() => root.unmount()); document.body.innerHTML = ""; root = undefined; jest.clearAllMocks(); });
+afterEach(() => { mockParams = ""; mockParamSets = 0; if (root) act(() => root.unmount()); document.body.innerHTML = ""; root = undefined; jest.clearAllMocks(); });
 const $ = (s) => document.querySelector(s);
 const mount = async () => {
   const host = document.createElement("div");
@@ -113,6 +117,11 @@ test("a converted walk-in links to its lead and its quotations; the others offer
     expect($("[data-testid=visitor-quote-q1]").textContent).toContain("AF-2612-240");
     expect($("[data-testid=visitor-convert-v2]").textContent).toContain("Make lead");
     expect($("[data-testid=visitor-convert-v1]")).toBeNull();
+    // One stage per walk-in: once it has a lead, the lead's stage counts (shown on the lead chip), not a second one here.
+    expect($("[data-testid=visitor-stage-on-lead-v1]")).not.toBeNull();
+    expect($("[data-testid=visitor-stage-on-lead-v2]")).toBeNull();
+    // No Value column: the walk-in form never asks for one.
+    expect([...document.querySelectorAll("th")].map((th) => th.textContent)).not.toContain("Value");
   } finally { DATA["/visitors"] = []; delete DATA["/visitor-links"]; }
 });
 
@@ -134,7 +143,8 @@ test("Save & make lead saves the walk-in, makes its lead, and says why when it c
   expect(require("sonner").toast.error).toHaveBeenCalledWith("Not permitted: create leads");
 });
 
-// docs/UI_BASELINE.md "Visitors": the number comes first, and Source, Stage and Remarks fold under "More details".
+// docs/UI_BASELINE.md "Visitors": the number comes first, and Source and Remarks fold under "More details" (no Stage:
+// a new walk-in starts New and, once it has a lead, the lead's stage counts).
 test("Log Visitor starts with the mobile number and folds the rarely changed fields away", async () => {
   await mount();
   const form = $("[data-testid=visitor-form]");
@@ -143,7 +153,8 @@ test("Log Visitor starts with the mobile number and folds the rarely changed fie
   expect(order).toEqual(["vf-phone", "vf-first-name", "vf-location", "vf-req"]);
   const more = $("[data-testid=vf-more]");
   expect(more.open).toBe(false);
-  for (const id of ["vf-source", "vf-stage"]) expect(more.contains($(`[data-testid=${id}]`))).toBe(true);
+  expect(more.contains($("[data-testid=vf-source]"))).toBe(true);
+  expect($("[data-testid=vf-stage]")).toBeNull();
   expect(more.querySelector("summary").textContent).toContain("Walk-in");
 });
 
@@ -198,4 +209,28 @@ describe("visit date", () => {
       expect(api.put).toHaveBeenCalledWith("/visitors/v1", expect.objectContaining({ date: "2026-12-08" }));
     } finally { DATA["/visitors"] = []; }
   });
+});
+
+// Male / Female is no longer asked (nothing else reads it); one switch says the visitor is a company.
+test("a company switch replaces the Male / Female / Company chips", async () => {
+  await mount();
+  expect($("[data-testid=vf-ctype-male]")).toBeNull();
+  expect($("[data-testid=vf-surname]")).not.toBeNull();
+  await act(async () => { $("[data-testid=vf-company]").click(); });
+  expect($("[data-testid=vf-surname]")).toBeNull();
+  expect($("[data-testid=vf-name]")).not.toBeNull();
+});
+
+// Home's "Log Visitor" shortcut (docs/TODAY_PANEL.md "Log Visitor shortcut") lands on /visitors?new=1: the form is
+// already open, attended by whoever is logging it, and the address is tidied so it doesn't open again.
+test("/visitors?new=1 opens the Log Visitor form once", async () => {
+  mockParams = "new=1";
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => { root.render(<Visitors />); });
+  await act(async () => {});
+  expect($("[data-testid=vf-source]")).not.toBeNull();
+  expect(mockParamSets).toBe(1);
+  expect(mockParams).toBe("");
 });

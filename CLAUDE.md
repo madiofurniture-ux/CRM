@@ -62,7 +62,7 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   more exists (template messages, historical import and AI fields are still
   unbuilt).
   WhatsApp composer (works without Meta: `wa_compose.py`, `POST /whatsapp/compose|sent`,
-  `components/WhatsAppComposer.jsx` on lead / quote / customer pages): ready messages (Master Data,
+  `components/WhatsAppComposer.jsx` on lead / quote / customer / sales order pages; `{items}` names lines without prices, order messages never carry the balance; `lib/whatsapp.js` `whatsappHref` opens WhatsApp Web or the app): ready messages (Master Data,
   settings `whatsapp_templates`), logged on the record's `log` (kind `whatsapp`); quotation links
   `quote_shares` → public `/q/<token>` (`/public/quotes/{token}[/pdf]`), opens counted and logged as
   `quote-viewed` (not follow-up). Meta Cloud API chosen (no BSP): owner setup in `docs/WHATSAPP_META_SETUP.md`.
@@ -164,6 +164,12 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   in step. A qty typed on the item is written to the ledger as an Adjustment (`make_crud` `after_update` →
   `_inventory_qty_to_ledger`, `apply_qty=False`); `POST /stock-movements` with a `request_id` records once
   (`_STOCK_MOVE_LOCKS`). See docs/STOCK_FLOW.md "The stock ledger is the record of every change". An item whose every piece is held by sales orders reads Sold (`_sync_sold_by_orders`, `sold_by_orders` + `status_before_sold`, back on sale when pieces are free; STOCK_FLOW.md "Sold when the order holds every piece").
+- Stock codes (docs/STOCK_SKU.md): a new stock item saved with SKU blank gets the next code in its division's series
+  (division `custom_sku_prefix`, Business Settings → Divisions; MADIO MF / MAP / DW): `lc.sku_series` / `lc.next_sku`,
+  handed out once by `_next_item_sku` (`record_counters` key `inventory.sku:<series>`, raised to the highest code in
+  stock + Virtual Catalogue first). `GET /inventory/next-sku?division=` previews it for the Add Item form without
+  claiming. Receive goods / stock document import suggest codes in the PO's division series (`_division_sku_seed`).
+  Typed codes are kept; existing codes never change. Revamp plan: docs/INVENTORY_REVAMP_PLAN.md.
 - File storage: `backend/storage.py`, `STORAGE_BACKEND=local|s3|sharepoint`.
   SharePoint goes through Microsoft Graph (app registration, client
   credentials) into `Documents/<SHAREPOINT_FOLDER>/<tenant>/<entity>/`
@@ -270,8 +276,18 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   `pages/StockCatalogue.jsx`): stock free to sell (on hand − reserved) plus what is still to arrive on Issued POs
   (`backend/stock_catalogue.py`, `GET /stock-catalogue/items`, `POST /stock-catalogue`), printed by `catalogue_pdf.render`
   with In stock / Arriving by … labels; saved as a catalogue `origin: "stock"`, "Make again" follows today's stock.
-  About page (`intro`) and logo watermark on every picture; each made catalogue (stock or Virtual Catalogue) also gets a
+  First page = About (`intro`) + "In this catalogue" (`stock_catalogue.summary`), no product pictures (they start on page 2;
+  `render(intro=, summary=)`); logo watermark on every picture; each made catalogue (stock or Virtual Catalogue) also gets a
   PowerPoint copy (`catalogue_pptx.py`, `pptx_url`, `GET /catalogues/{id}/pptx`).
+- Stock clearance combos (`docs/CLEARANCE_COMBOS.md`, Catalogues → Clearance combos, `/catalogues/clearance`,
+  `pages/ClearanceCombos.jsx`): sets made from free Furniture stock (dining table + N chairs, bed + mattress, sofa + coffee
+  table, bed + mattress + 2 side tables; `backend/clearance_combos.py`), oldest stock first, priced under the admin's bands
+  (default ₹1 / 1.5 / 2 lakh) at a target margin on landing cost, never below the lowest margin (`settings.clearance_combos`).
+  Saved in `clearance_combos` (`CLR-0001`), rebuilt on page open when 30 min old, every 3 h by the dispatch loop, and on
+  settings change; a combo whose pieces sold goes Sold out (never deleted); Hidden and a typed price survive rebuilds. Cost
+  and margin only for landing-price holders, never stored on the combo. One-combo offer sheet PDF, WhatsApp text, draft
+  Furniture quote (one line per piece, discount to the offer price), and an offer catalogue (`origin: "clearance"`)
+  made again whenever a rebuild changes the combos. Nothing is shared or published by itself.
 - Vendor brochures → Virtual Catalogue (`/vendor-brochures`, `/virtual-catalogue`):
   - vendors' own brochures are catalogues with `origin: "vendor"`, always
     restricted and never shared (nav item `costOnly`);
@@ -303,6 +319,21 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (`components/ListViewPicker.jsx`, `hooks/useListViews.js`): built-ins Recently viewed (`/recent-views`,
   `recent_views`), My open leads / Open customers / Balance due, All; saved views (`/saved-views`: filters +
   `layout` table|board; only an admin shares) and a table / Kanban toggle (Customers' board by workflow stage).
+- New leads not contacted (`docs/LEAD_RESPONSE.md`): live leads get server-owned `response_due_at` /
+  `response_escalate_at` in working hours (`lead_response.py`, settings key `lead_response`); calls, person-sent WhatsApp,
+  call/visit log entries and stage moves set `first_contacted_at` (`_lead_mark_contacted`); `run_lead_response_checks` every
+  10 min gives the owner, then the manager, a High "Lead response" task. Imports get no clock. UI: `ResponseChip`, the
+  "New, not contacted" Leads view, Daily Planner `not_contacted`, Business Settings `LeadResponseSettings`.
+- Leads paging (`docs/LEADS_PAGING.md`): `GET /leads?page=&size=` (size ≤ 200, default 50) filters, searches, sorts and counts on the
+  server (`lead_paging.py`, `_leads_page`) and answers `{rows,total,page,size,value_total[,stages]}`; without `page` the old full
+  list is unchanged. `GET /leads/filter-options` feeds the column filter choices. Leads.jsx never loads every lead: the table
+  pages by 50, the board reads per-stage counts (`facets=stage`) and 20 cards a column with Load more.
+- Bulk actions (`docs/BULK_ACTIONS.md`): `POST /leads/bulk {ids ≤ 200, action owner|stage|follow_up|team, value}` saves each lead
+  through make_crud's own update (returned as `_LEADS_CRUD["update"]`), lists skipped leads with the reason, gives every
+  audit row one `batch_id`, and holds back customer messages while `_BULK_BATCH` is set (`_held_in_bulk`). Owner change
+  moves the lead's open tasks. `POST /visitors/bulk` and `/quotes/bulk` (owner, stage; quotes refuse Won) run the same
+  `_run_bulk` from `_BULK_LISTS`. UI: `components/BulkActionBar.jsx` (shared), `LeadBulkBar.jsx` (Leads, Follow-ups),
+  `ListBulkBar.jsx` (Walk-ins, Quotations), `lib/bulk.js`.
 - Colour coding (`frontend/src/lib/statusColors.js`): every stage / status pill (`StageBadge`), kanban accent and due date reads by meaning,
   Salesforce picklist colours (`toneOf`: new / working / proposal / closing / moving / won / lost / hold; a workflow's closed stage wins:
   won green, else red), `.tone-*` classes in index.css (4.5:1+); due dates `dueState` + `DueDate` (overdue red, today amber, row bar
@@ -314,7 +345,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   desktop notifications).
 
 - E-way bills and company GST (`docs/EWAY_BILL.md`, `backend/eway_bill.py`, Invoices → truck, Master Data → Company & GST):
-  one per issued invoice in `eway_bills`; NIC bulk JSON from `POST /invoices/{id}/eway-bill/export`; office settings carry
+  one per issued invoice or delivery challan in `eway_bills` (`invoice_id` or `challan_id`); challans valued at the order's
+  selling rates, never landing price; NIC bulk JSON from `POST /invoices/{id}/eway-bill/export` and
+  `/delivery-challans/{id}/eway-bill/export`; expiry flag on `GET /eway-bills?kind=`; `eway_provider.py` is the GSP seam; office settings carry
   legal name, PIN, bank/UPI, signatory, `dispatch_places`, `eway_threshold`; `PUT /settings/office` merges and validates.
 - Payment split (`docs/PAYMENT_SPLIT.md`, `backend/payment_split.py`, sales order → Payment split): planned bank and cash
   parts of the full order value with GST (must add up to `value`), `sales.payment_split`, special access `split_payments`;
@@ -429,11 +462,15 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - Accounts Desk (`docs/ACCOUNTS_HOME.md`): `GET /accounts/desk` (`accounts_desk.py`), `pages/AccountsHome.jsx`; `/`
   opens it for money-only logins. Menu items also need the Role grant for the module their data uses
   (`PAGE_MODULES` in `AuthContext`); `canCompanyWide` mirrors the server's `company_wide`.
+- Products added by hand to a catalogue-style quotation (Furniture / Kitchens / Wardrobes) get the next MV code as `sku` and
+  `model_no` and a Virtual Catalogue item (`origin: "quote"`, `_give_hand_product_code`, line `hand_code`); D&W / MAP
+  lines never; partner products print their MV code as model number (`docs/QUOTATIONS.md` "Products added by hand get an MV code").
 - Quote lines with an `sku` keep a copy of the product picture (`_fill_line_picture`, ≤600 px); the PDF prints it.
 - Stock pictures (`docs/STOCK_PICTURES.md`): every picture goes through `pictures.prepare` (rotate, flatten, optional
   auto clean-up: trim border / contrast / sharpen; JPEG ≤1000 px, never enlarged). Up to 8 per item in `images`, first
   mirrored in `image_url`; gallery routes `/inventory/{id}/pictures`; bulk upload matched by file name
-  (`/inventory-pictures/match`); an empty `image_url` on edit keeps the pictures. Go-live "Reload sharper" replaces
+  (`/inventory-pictures/match`); an empty `image_url` on edit keeps the pictures. "Take photo" (back camera) on the gallery and the new-item form; pictures are shrunk on the phone first
+  (`lib/image.js` `shrinkForUpload`, ≤1600 px JPEG). Go-live "Reload sharper" replaces
   only small (<400 px) main pictures.
 - Read vendor document (`docs/PO_READER.md`): `POST /purchase-orders/read` turns a vendor's PDF / Excel (.xlsx,
   .xls, .csv: `po_reader.sheet_rows` + `read_sheet`, heading row or PDF-style text) / photo into a draft PO
@@ -467,7 +504,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   take Material, Dimensions and a multiplier typed at loading: MRP = landing × multiplier, worked out on the server
   (`mrp_auto` + `markup`, `_mrp_from_landing`; a typed MRP is kept).
   Each tag carries a QR code (`price_tags.qr_text`: `<app>/scan/<sku>`, `link_base` from the browser, checked): any phone
-  camera opens `/scan/:code` → Store Walk `?add=<code>`; Store Walk's scanner reads it too (`codeFromScan`).
+  camera opens `/scan/:code` (`pages/ScanTag.jsx`, `lib/scanTarget.js`): sales → Store Walk `?add=<code>`, stock staff → the item
+  page (`GET /inventory/by-code`), both → a choice kept per phone; Store Walk's scanner and Inventory's Scan button
+  (`components/stock/CodeScanner.jsx`) read it too (`codeFromScan`, now in `lib/scanTarget.js`).
 - Vendor Orders (`docs/VENDOR_ORDERS.md`, Stock → Vendor Orders, `manufacturer_orders`): D&W tracking-sheet columns, half billing
   (`billing_pct`, GST on the billed share; BT part / cash part), settlement (Unbilled / Unpaid / Partially / Fully Settled), Pay vendor
   oldest first (`POST /manufacturer-orders/vendor-payment`, preview first), sheet import (`vendor_order_import.py`,
@@ -483,7 +522,7 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   price tags); "Not updated in N+ days" (`GET /inventory/not-updated`, last touched = created / updated / latest stock move). Mark sold out
   (`POST /inventory/sold-out[/preview]`, edit grant) posts an Adjustment −qty per item, sets qty 0 / status Sold, skips items held by an
   open order; `quantities` {id: pieces} marks only some pieces sold (the rest stay on sale; a held item's free pieces can go); batch kept in `stock_sold_out_runs`, `POST /inventory/sold-out/{run}/undo`. Stock coming back flips Sold → In Stock
-  (`_bump_item_qty`). Item record page `/inventory/:id` (`pages/InventoryItemPage.jsx`, `GET /inventory/{id}/context`).
+  (`_bump_item_qty`). The Inventory list hides sold-out items (qty ≤ 0 or Sold, never `virtual`) unless "Show sold out" is ticked, the Sold status or Low stock is chosen (`isSoldOut`, STOCK_SOLD_OUT.md "Hidden from the stock list"; pickers unchanged). Item record page `/inventory/:id` (`pages/InventoryItemPage.jsx`, `GET /inventory/{id}/context`).
 - MAP Materials (`docs/MATERIAL_STOCK.md`, Stock → MAP Materials, `/materials`, `pages/MapMaterials.jsx`): the accounts team loads a
   partner's invoice PDF (Heuristic Formulations, Tally; `POST /material-receipts/read` → checked → `POST /material-receipts`,
   `material_receipts` MR-YYMM-NNN, one per vendor invoice, PDF kept in Documents, undo while still on the shelf); lines → stock
@@ -491,6 +530,21 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (+ Return to bring back), at average cost; its net cost (`material_stock.used_cost`) is in project costing (`stock_material`),
   Deal P&L (`material_cost`) and the Project P&L report; the Company P&L counts an invoice loaded without a CRM PO as a purchase (`material_purchases`, before GST; a Tally payment naming it is `material_receipt_id`, not counted again). `po_reader` reads Tally PDFs with stray NUL bytes
   (`_scrub_pdf`), batch lines, CONT units, letterhead names. Rides `inventory` (use also with Projects edit).
+- Studio kits (`docs/STUDIO_KITS.md`): a furniture package for one flat (`studio_kits`, `backend/studio_kits.py`,
+  `/architect-studio/kits[/:id]`): slots (room, qty, optional, default product + up to 8 swap choices) from the Virtual Catalogue
+  and stock, never stock holds (not a product set). Landing-price holders build / publish / version (Published = locked; New version
+  = Draft copy, one draft per family; publishing retires the older one) and alone see cost + margin (gross, OC %, delivery %, net vs
+  the admin's lowest margin `settings.studio_kits`, blank = not set) and the 5-7 lakh band check. Kit discount % or a kit price
+  (turned into a %). Published kit -> DRAFT Furniture quote: one line per slot, `group` = room, line `discount_pct` = kit discount
+  (none: `price_auto`), `kit_id`/`kit_version`/`kit_selection` on the quote, repeat-safe by `client_request_id`. Kit PDF never has cost.
+  Flat combos (`backend/studio_combos.py`, `POST /studio/kits/from-template`): 2BHK / 3BHK templates filled from one supplier's
+  collection (vendor_id) into a Draft kit in a 5-6 lakh band (selling price, never cost); gaps named not invented; `card.swaps` = each
+  swap's price effect and band; the kit list carries price + band for people who see prices.
+  Combos that build themselves: four `combo.auto` Draft kits (AUTO_PLANS) rebuilt from the preferred collection (admin choice, else
+  vendor matching VE36/kraft = Living Concepts) plus all furniture; edited/published ones never touched (docs/STUDIO_KITS.md).
+  Architect portal (`backend/studio_portal.py`, docs/STUDIO_PORTAL.md): `studio_partner_links` (stp_ token per architect, expiry,
+  switch off) and `studio_client_links` (stc_, one kit for a client); public `/public/studio/...` and `/public/studio-client/...`
+  replies are WHITELISTS of selling-price fields; a client's enquiry makes one lead with the architect as Reference.
 - Product sets + Sample Library (`docs/PRODUCT_SETS_AND_SAMPLES.md`): a set (`product_sets`, `backend/product_sets.py`, `/product-sets[/:id]`)
   is a kit of stock pieces (sofa 3+1+1 = 3-seater ×1 + 1-seater ×2), never stock itself; sets free = fewest whole sets the free pieces make;
   orders hold / invoices issue / credit notes return the pieces (`_expand_sets`, `_reserve_for_sale`); picker + stock-check + `_products_by_sku`
@@ -505,6 +559,21 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   `fulfilment_outbox` (unique `open_key`, line `po_claim`, PO `auto_key`), PO lines carry `sales_order_item_id`; GRN takes
   `vendor_invoice_no` + `actual_unit_cost` (margin variance, `vendor_bills`); `vendor_payments` per PO; Tally kinds
   `purchase_bill` / `vendor_payment` (HSN / SAC apart). SQL-shaped contract `db/migrations/004_hybrid_fulfilment.sql`.
+- One stock status list (`docs/INVENTORY_REVAMP_PLAN.md` "One status list"): `lifecycle.INVENTORY_STATUSES` (In Stock / Display /
+  Sold / Missing / Reserved, `SELLABLE_STATUSES`) is the only list; older words fixed by Inventory → Fix statuses
+  (`/inventory/statuses/review|apply|undo/{run}`, `stock_status_runs`, admin).
+- Stock codes are unique per company: `INTEGRITY_INDEXES` rule `inventory.sku` (built once no duplicates; Data check lists them),
+  `_raise_duplicate` names the item holding a code (`docs/INVENTORY_REVAMP_PLAN.md` "Unique stock codes").
+- Quick add (`docs/STOCK_QUICK_ADD.md`, `components/stock/QuickAddItem.jsx`): Inventory → Quick add (Add Item on a phone) is a short
+  photo-first form through the normal `POST /inventory`: name, division, category, MRP, qty, place; code shown before save; "Save & add
+  another"; division / category / place remembered per phone (`madio.quickAdd`); same-name hint; never asks or sends `cost`.
+- Stock sites and transfers (`docs/STOCK_SITES.md`, Stock → Stock Transfers `/stock-transfers`, `backend/stock_sites.py`): settings
+  `stock_sites` (admin, one main site); item `site_stock` [{site_id, qty}] + server-owned `in_transit`, the main site holds the rest
+  (`qty` stays the stock of record; `_bump_item_qty` trims other sites when qty falls); `stock_transfers` TR/YY-YY/NNNN Draft →
+  Dispatched (in transit) → Received, each step a Transfer + Receipt pair on the ledger (`apply_qty=False`). Orders and goods received
+  pick a site (STOCK_SITES.md "Orders and goods received"): `sales.site_id` (`PUT /sales/{id}/site`, context `stock_site`), invoices
+  issue there (`_invoice_site`), returns go back where they left; PO receipt `site_id` → `receive_site_id`; a ledger line with
+  `site_id` moves that site's split (`_move_site_stock`); reservations stay company-wide. Low stock / counts per site: not yet.
 - Reorder levels (`docs/STOCK_REORDER.md`): items carry `reorder_level` / `reorder_qty` (None = not watched); low = on hand −
   order reservations ≤ level (`lc.low_stock`, `GET /inventory/low-stock`); Inventory "Low stock" filter + "Reorder N".
 - Vendor invoice on a PO (`docs/PO_INVOICES.md`): `POST /purchase-orders/{id}/invoice` reads it (same reader) into a
@@ -550,6 +619,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   task can carry `end_time`/`location`/`attendees` and is then a timed appointment, same as a meeting; an admin can
   move every meeting into Tasks from Meet Planner (`POST /meets/merge-into-tasks`, archived not deleted,
   `/meets/merge-into-tasks/undo` to reverse) — Meet Planner itself isn't retired until step 2.
+- Promoters' meeting (`docs/PROMOTER_MEETINGS.md`, `/promoter-meetings`): weekly minutes, topics, decisions and
+  action items; every promoter marked present agrees from their own login to one `version`, any change clears the
+  agreements, all agreed = locked and each action item becomes a task (`ref_type` `promoter_meeting`). Promoters =
+  admins + Partner analytics holders (`_is_promoter`, AuthContext `canAccess`), shared logins left out. Rules
+  `backend/promoter_meetings.py`, routes `/promoter-meetings*` in server.py, `pages/PromoterMeetings.jsx` (reads again every 4 s).
 - Stock reception and delivery (`docs/STOCK_FLOW.md`): `goods_receipts` (one per issued PO, Expected → Arrived →
   Checked → Received, `_sync_grn`, `pages/GoodsReceipts.jsx`) and delivery challans (`delivery_by`) are workflow
   entities `goods_receipt` / `delivery_challan`; starter rules `tenancy.DEFAULT_RULES` make a task per step (due from a
@@ -591,6 +665,8 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   `_sync_lead_opportunities` after every quotation / lead save; unique tenant+lead+`division_key`); quotes carry
   server-owned `opportunity_id`; `lc.one_per_lead(..., opportunities)` feeds the sales dashboard and Sales Tracker;
   `GET /opportunities[/{id}]` (quotes grant), admin `GET|POST /admin/opportunities/backfill` (dry run / backfill); lead page `OpportunitiesCard`.
+  Deals board `/deals` (`pages/Deals.jsx`, `docs/DEALS_BOARD.md`): one card per opportunity; `POST /opportunities/{id}/stage` saves the
+  primary quotation through `_QUOTE_CRUD["update"]` (all quotation rules), `POST /opportunities/{id}/primary` runs Make primary. Old board is "Quotation board".
   Payment allocations (next phase 2): `payment_allocations` place each receipt on invoices (`allocations.py`; default =
   on its order, else its invoice; split via `allocations` on `POST /payments` or `PUT /payments/{id}/allocations`);
   invoice paid = placed + the order's unplaced money oldest first; admin `GET|POST /admin/payment-allocations/backfill`.
@@ -661,11 +737,17 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   cause of "slow"; the owner's fixes are in that doc. In code, `tenant_cache.py` remembers a company's Roles and hide rules for 10 s
   (`TENANT_CACHE_SECONDS`, 0 = off; dropped by `_roles_changed` / `_save_fy_settings`; never the user's own record), and
   independent reads in one request should run together (`asyncio.gather`, as `/my-day` does). A write to Roles or the `fy` settings must
-  drop the cache.
+  drop the cache. A `make_crud` list past `LIST_LIMIT` (3,000) is cut and marked `X-List-Truncated` / `X-List-Limit`
+  (`backend/list_cap.py`); `lib/listCap.js` + `components/ListCapBanner.jsx` (in `Layout`) say so on the page
+  (PERFORMANCE.md "Lists that stop short"). A custom list route can use `list_cap.read`.
   The app shell loads through one call, `GET /bootstrap` (profile, company, Roles, business profile, guide, linked accounts;
   `lib/bootstrap.js`, shared by `AuthContext`, `TenantConfigContext`, `GuideProvider`, `OrgSwitcher`, each with its own call as fallback).
   Memory (512 MB server): pictures decode at a reduced scale (`pictures._open(raw, target)`) and go through `server._prepare_picture`
   (one at a time, `malloc_trim` after); start-up sets `M_ARENA_MAX=2` and a one-minute `malloc_trim`. New picture paths use `_prepare_picture`. Pictures never go into the activity trail (`_slim_for_log`, read with `ACTIVITY_LEAN`); stock reads that don't show pictures project them out (`NO_PICTURES`).
+- Looks (`docs/THEMES.md`): six looks (Pebble default, Pebble Night, Classic, Heritage, Midnight, Sage) in `src/skins.css`
+  (`html[data-skin]`), chosen by `lib/skin.js`: the person's `ui_prefs.skin` (account menu `SkinSwitch`, `PUT /me/preferences`)
+  → company `business_profiles.ui_skin` (admin, Business Settings `CompanySkinSettings`, `PUT /settings/ui-skin`) → Pebble.
+  Dark looks remap fixed Tailwind greys / tints; new fixed colours should use the tokens.
 - Team status: heartbeat (`POST /presence/heartbeat`), `GET /presence`, `PUT /presence/me` (`backend/presence.py`,
   `presence` collection); header Team panel with quick chat (`components/team/TeamPanel.jsx`, `lib/presence.jsx`).
 
@@ -690,7 +772,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   only the formats differ. Division presets (`division_preset(tenant, division, settings)`:
   layout, mm/ft lines, rounding, GST, standard terms, highlights, bank, logo in
   `backend/assets/brand/<tenant>/`) drive the workspace and the branded PDF
-  (`backend/quote_pdf.py`, `GET /quotes/{id}/pdf`). Quote Builder quotes
+  (`backend/quote_pdf.py`, `GET /quotes/{id}/pdf`). Quote Builder's starting sheet offers one card per
+  division (Furniture, MAP, D&W; no industry templates, no Blank Quote) that makes the quotation and opens the
+  workspace (docs/QUOTATIONS.md "Quote Builder starts a division quotation"). Older Quote Builder quotes
   (sections, no lines) print in the same branded format (`layout="builder"`);
   workspace lines carry `group` (printed with subtotals) and `image_url`
   (typology / product picture). Money rules per division/company:
