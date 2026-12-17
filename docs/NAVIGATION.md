@@ -136,3 +136,26 @@ by the same access rules (`canAccess`, admin-only, landing-price-only), so switc
 Code: `lib/menuLayout.js` (`useShell`, `setMenuLayout`), `components/MenuLayoutSwitch.jsx` (the switch and
 `MenuLayoutSync`). A build set to `REACT_APP_UI_THEME=baseplate` or `REACT_APP_UI_SHELL=sidebar` keeps its one layout and
 shows no switch.
+
+### Seven apps, about 35 tabs, and a grouped Menu (2026-12-17)
+
+The owner asked for a simpler, better-ordered menu that works on phones, tablets and laptops (plan: Claude Doc
+"MADIO CRM revamp: menu, devices, workflows and four screens").
+
+- `APPS` in `lib/apps.js` is now Sales, Delivery, Stock & Buying, Money, Team, Insights, Setup: 35 tabs instead of
+  ~70, and each page appears as a tab in one app's row at most twice (Orders is in Sales and Delivery, Daily Planner in
+  Sales and Team). App ids are unchanged, so each person's saved app choice still works.
+- `TAB_GROUPS` gained strips for Stock (product sets, MAP materials, analytics), Purchase orders (vendor orders,
+  procurement), Transfers (counts, ledger), Invoices (payments), Wallets (money requests, Tally, old petty cash),
+  P&L (project P&L, incentives), Attendance (payroll), Service (feedback), Dashboards, Analytics (reports, executive,
+  record chain, alerts), Workflows (flows), Data Centre (go-live, staff import, data check, recycle bin, audit trail,
+  greetings), and Home (Start here). WhatsApp moved onto the Leads strip.
+- Groups whose pages draw the strip themselves are listed in `PAGE_MOUNTED_GROUPS`; for every other group the Lightning
+  shell draws `SectionTabs` above the page (`placement="shell"`), so a new group needs no page edits.
+- The App Launcher ("Menu") lists every page the person can open, grouped under its app, strip pages included
+  (`launcherSections`). On a phone the search box no longer grabs focus, so the keyboard doesn't cover the menu.
+- Page search: the header search and the Menu search match page names and the words people use (`PAGE_KEYWORDS`:
+  "e-way", "GRN", "wallet", "salary"…), via `matchPages`. Record results follow the page hits.
+- Borrowed: Salesforce's App Launcher (apps, then every item, searchable) and Dynamics 365's site map (areas → groups →
+  subareas), with Dynamics' grouping shown as a strip under the tab rather than a deep left tree, so phones keep the
+  bottom bar and one row of tabs.

@@ -217,7 +217,7 @@ export default function WhatsAppInbox() {
   return (
     <div className="flex flex-col h-screen">
       <Topbar title="WhatsApp Inbox" subtitle={`${rows.length} conversation${rows.length === 1 ? "" : "s"}`} />
-      <SectionTabs group="whatsapp" />
+      <SectionTabs group="leads" />
 
       <div className="flex flex-1 min-h-0">
         {/* Conversation list */}

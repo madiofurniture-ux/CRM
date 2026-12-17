@@ -30,9 +30,9 @@ afterEach(() => {
   mockAuth = { user: { role: "sales" }, canAccess: () => true, canSeeCost: false };
 });
 
-test("Leads ties its follow-ups and the call log together, with the current screen highlighted", async () => {
+test("Leads ties its follow-ups, the call log and WhatsApp together, with the current screen highlighted", async () => {
   await mount("leads");
-  expect(labels()).toEqual(["Leads", "Follow-ups", "Call Log"]);
+  expect(labels()).toEqual(["Leads", "Follow-ups", "Call Log", "WhatsApp", "Campaigns"]);
   const lit = [...host.querySelectorAll("a")].filter((a) => a.className.includes("bg-white"));
   expect(lit.map((a) => a.textContent)).toEqual(["Leads"]);
 });
@@ -60,7 +60,7 @@ test("vendor brochures show only to people who may see landing prices", async ()
 });
 
 test("a screen the person has no grant for is left out, and one screen alone draws no strip", async () => {
-  mockAuth = { ...mockAuth, canAccess: (p) => p !== "calls" };
+  mockAuth = { ...mockAuth, canAccess: (p) => !["calls", "whatsapp"].includes(p) };
   await mount("leads");
   expect(labels()).toEqual(["Leads", "Follow-ups"]);
   act(() => root.unmount());
@@ -68,4 +68,16 @@ test("a screen the person has no grant for is left out, and one screen alone dra
   mockAuth = { ...mockAuth, canAccess: (p) => p === "customers" };
   await mount("customers");
   expect(host.querySelector('[data-testid="section-tabs-customers"]')).toBeNull();
+});
+
+test("the shell draws the strip for groups no page mounts, kept clear of the page header", async () => {
+  mockAuth = { user: { role: "admin" }, canAccess: () => true, canSeeCost: true };
+  mockPath = "/stock-counts";
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => { root.render(<SectionTabs group="stock-transfers" placement="shell" />); });
+  expect(labels()).toEqual(["Transfers", "Counts", "Ledger"]);
+  expect(host.querySelector('[data-placement="shell"]')).not.toBeNull();
+  expect([...host.querySelectorAll("a")].find((a) => a.className.includes("bg-white")).textContent).toBe("Counts");
 });
