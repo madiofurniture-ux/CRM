@@ -9,7 +9,7 @@ jest.mock("@/components/home/DashboardTabs", () => ({ __esModule: true,
 jest.mock("@/pages/BusinessPulse", () => ({ __esModule: true, default: ({ tabs }) => <div data-testid="pulse">{tabs}</div> }));
 let mockAuth = null;
 jest.mock("@/context/AuthContext", () => ({ useAuth: () => mockAuth }));
-jest.mock("@/components/home/TodayPanel", () => ({ __esModule: true, default: () => <div data-testid="today" /> }));
+jest.mock("@/components/home/HomeOverview", () => ({ __esModule: true, default: () => <div data-testid="today" /> }));
 global.IS_REACT_ACT_ENVIRONMENT = true;
 
 let root;
