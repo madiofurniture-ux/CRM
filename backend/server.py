@@ -20051,14 +20051,38 @@ async def home_overview(division: str = "", user: dict = Depends(get_current_use
     when = {"date": 1, "division": 1, "divisions": 1}
     sale_p = {**when, "id": 1, "value": 1, "balance": 1, "status": 1, "stage": 1, "delivery_status": 1,
               "fulfilment_status": 1}
+    lead_p = {**when, "id": 1, "phone": 1, "customer_id": 1, "visitor_id": 1}
+    quote_p = {**when, "lead_id": 1, "primary_lead_id": 1, "customer_id": 1, "phone": 1}
     visitors, leads, quotes, sales = await asyncio.gather(
-        scoped("visitors", "visitors", "attend_person", month, when),
-        scoped("leads", "leads", "assigned_to", month, when),
-        scoped("quotes", "quotes", "by_user", month, when),
+        scoped("visitors", "visitors", "attend_person", month, {**when, "id": 1}),
+        scoped("leads", "leads", "assigned_to", month, lead_p),
+        scoped("quotes", "quotes", "by_user", month, quote_p),
         scoped("sales", "sales", "by_user", {"date": {"$gte": prev_start.isoformat()}}, sale_p))
+    # A quotation made this month counts its lead even when the lead is older, and that lead its walk-in
+    # (home_overview.funnel): look up just those earlier records, under the same access rules.
+    older_leads = older_visitors = None
+    if leads is not None and quotes:
+        ids = sorted({q.get(k) for q in quotes for k in ("lead_id", "primary_lead_id") if q.get(k)})
+        cids = sorted({q["customer_id"] for q in quotes if q.get("customer_id")})
+        phones = set()
+        for q in quotes:
+            p10 = home_ov._phone10(q.get("phone"))
+            if p10:
+                phones |= {p10, "+91" + p10, "91" + p10, "+91 " + p10, str(q.get("phone"))}
+        ors = [c for c in ({"id": {"$in": ids}} if ids else None, {"customer_id": {"$in": cids}} if cids else None,
+                           {"phone": {"$in": sorted(phones)}} if phones else None) if c]
+        if ors:
+            older_leads = await scoped("leads", "leads", "assigned_to",
+                                       {"date": {"$lt": start.isoformat()}, "$or": ors}, lead_p)
+    if visitors is not None:
+        vids = sorted({l["visitor_id"] for l in (leads or []) + (older_leads or []) if l.get("visitor_id")})
+        if vids:
+            older_visitors = await scoped("visitors", "visitors", "attend_person",
+                                          {"date": {"$lt": start.isoformat()}, "id": {"$in": vids}}, {**when, "id": 1})
     out: dict = {"today": today.isoformat(), "division": division,
                  "funnel": home_ov.funnel(visitors=visitors, leads=leads, quotes=quotes, sales=sales,
-                                          start=start, end=end, division=division),
+                                          start=start, end=end, division=division, older_leads=older_leads,
+                                          older_visitors=older_visitors),
                  "money": {}, "attention": []}
     money = out["money"]
     if sales is not None:
