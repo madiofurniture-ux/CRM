@@ -36826,11 +36826,10 @@ async def _email_run(tenant_id: str, campaign_id: str) -> dict:
         if not camp or camp.get("status") != "sending":
             return {"skipped": True}
         parts = camp.get("parts") or []
-        rq = {"tenant_id": tenant_id, "campaign_id": campaign_id}
         # A part this server didn't finish.
         for p in parts:
             if p.get("status") == "preparing" and not p.get("brevo_campaign_id"):
-                await db.email_campaign_recipients.update_many({**rq, "part": p["n"], "status": "sending"},
+                await db.email_campaign_recipients.update_many({"tenant_id": tenant_id, "campaign_id": campaign_id, "part": p["n"], "status": "sending"},
                                                                {"$set": {"status": "queued", "part": 0}})
                 p["status"] = "dropped"
             elif p.get("status") == "created":
@@ -36846,7 +36845,7 @@ async def _email_run(tenant_id: str, campaign_id: str) -> dict:
 
         settings = await _email_settings(sys_user)
         room = emc.remaining_today(settings["daily_cap"], await _email_sent_today(sys_user))
-        queued = await db.email_campaign_recipients.find({**rq, "status": "queued"}, {"_id": 0}) \
+        queued = await db.email_campaign_recipients.find({"tenant_id": tenant_id, "campaign_id": campaign_id, "status": "queued"}, {"_id": 0}) \
             .sort("created_at", 1).to_list(max(room, 0) or 1)
         if not queued:
             await db.email_campaigns.update_one({"id": campaign_id, "tenant_id": tenant_id, "status": "sending"},
@@ -36911,7 +36910,7 @@ async def _email_run(tenant_id: str, campaign_id: str) -> dict:
         if not ok:
             return await _email_part_failed(tenant_id, campaign_id, parts, part, brevo_id)
         part.update({"brevo_campaign_id": brevo_id, "status": "created"})
-        await db.email_campaign_recipients.update_many({**rq, "part": n, "status": "sending"},
+        await db.email_campaign_recipients.update_many({"tenant_id": tenant_id, "campaign_id": campaign_id, "part": n, "status": "sending"},
                                                        {"$set": {"brevo_campaign_id": brevo_id}})
         await db.email_campaigns.update_one({"id": campaign_id, "tenant_id": tenant_id}, {"$set": {"parts": parts}})
         ok, why = await asyncio.to_thread(brevo.send_now, brevo_id)
