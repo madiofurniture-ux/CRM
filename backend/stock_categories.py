@@ -210,3 +210,74 @@ def review(items: list, known: Iterable[str]) -> list:
 def clean_name(value) -> str:
     """A category as it is stored: single spaces, at most 80 characters."""
     return re.sub(r"\s+", " ", str(value or "")).strip()[:80]
+
+
+# ---------- Categories per division, added where stock is added (docs/STOCK_CATEGORIES.md "Adding a category") ----------
+# Settings key "stock_categories": {"by_division": {division key: [names]}}. A division with no saved list offers the
+# categories its stock already uses plus the standard ones for it; the first category added there saves that list.
+_DW_NAMES = {"d&w", "dw", "mdw", "doors & windows", "doors and windows", "doors&windows"}
+_MAP_NAMES = {"map", "madio architectural plasters", "madio architectural cluster", "premium architectural plasters"}
+
+
+def division_key(division) -> str:
+    """One key per division however it is spelt on a record: "" (not set), "map", "d&w", else the name lower-cased."""
+    d = re.sub(r"\s+", " ", str(division or "")).strip().lower()
+    if not d:
+        return ""
+    if d in _DW_NAMES:
+        return "d&w"
+    if d in _MAP_NAMES:
+        return "map"
+    return d
+
+
+def starter(division) -> list:
+    """The standard categories a division starts with: MAP and D&W one each, every other division the furniture set."""
+    key = division_key(division)
+    if key == "map":
+        return [MAP_CATEGORY]
+    if key == "d&w":
+        return [DW_CATEGORY]
+    return sorted(FURNITURE)
+
+
+def merged(*lists: Iterable) -> list:
+    """The names of every list once (first spelling wins), sorted as a person reads them."""
+    seen, out = set(), []
+    for values in lists:
+        for v in values or []:
+            name = clean_name(v)
+            if name and name.lower() not in seen:
+                seen.add(name.lower())
+                out.append(name)
+    return sorted(out, key=str.lower)
+
+
+def for_division(saved: dict, division, in_use: Iterable[str], company: Iterable[str] = ()) -> list:
+    """The categories offered for a division's stock. `saved` is by_division, `in_use` the categories its items carry
+    now (always offered, so editing an item never loses its category), `company` the Master Data list (offered when
+    no division is chosen)."""
+    key = division_key(division)
+    if not key:
+        return merged(company, in_use, *(saved or {}).values())
+    own = (saved or {}).get(key)
+    return merged(own if own is not None else starter(division), in_use)
+
+
+def add(saved: dict, division, name: str, in_use: Iterable[str]) -> tuple:
+    """(by_division after adding `name` to the division's list, the spelling kept). A name already on the list (any
+    case) keeps that spelling; the list is started from what the division offers today, so nothing on it goes away."""
+    name = clean_name(name)
+    key = division_key(division) or "furniture"
+    saved = {k: list(v) for k, v in (saved or {}).items()}
+    current = saved.get(key)
+    if current is None:
+        current = merged(starter(division or "Furniture"), in_use)
+    spelling = next((v for v in [*current, *STANDARD] if v.lower() == name.lower()), name)
+    saved[key] = merged(current, [spelling])
+    return saved, spelling
+
+
+def all_names(saved: dict) -> list:
+    """Every category on any division's list: each is a category the company chose, so a save may use it."""
+    return merged(*(saved or {}).values())
