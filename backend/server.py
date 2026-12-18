@@ -38845,6 +38845,109 @@ async def studio_kit_products(q: str = "", user: dict = Depends(get_current_user
     return {"items": out[:16]}
 
 
+# The combo board's picture catalogue (docs/STUDIO_KITS.md, "Combo board"): builders browse furniture as pictures,
+# by kind of piece (sofa, recliner, bed, dining set, accent chair), collection (a supplier's catalogue by its code, or
+# stock) and price, to fill or fix a combo piece by piece. Selling price only; landing cost and vendor names are
+# never read here, and a collection is shown by vendor code unless the caller may see supplier names.
+BROWSE_KINDS = ("sofa", "recliner", "bed", "dining", "accent_chair", "other")
+BROWSE_PAGE_MAX = 48
+
+
+def _browse_kind(p: dict) -> tuple:
+    c = scombos.classify(p) or {}
+    kind = c.get("kind") or "other"
+    if kind == "sofa" and c.get("recliner"):
+        kind = "recliner"
+    return kind, c
+
+
+@api.get("/studio/kits/browse")
+async def studio_kit_browse(q: str = "", kind: str = "", collection: str = "", sort: str = "", near: float = 0,
+                            like: str = "", page: int = 1, page_size: int = 24, user: dict = Depends(get_current_user)):
+    """One page of picture cards for the combo board. `like` = a product's code: its kind and price become the
+    defaults (the piece being changed), so its nearest look-alikes come first."""
+    await _kit_access(user, manage=True)
+    kind = kind if kind in BROWSE_KINDS else ""
+    page, page_size = max(1, int(page or 1)), max(1, min(int(page_size or 24), BROWSE_PAGE_MAX))
+    keep = {"_id": 0, "sku": 1, "name": 1, "category": 1, "subtitle": 1, "mrp": 1, "division": 1, "vendor_id": 1,
+            "dimensions": 1}
+    vq: dict = {"status": {"$ne": "Archived"}}
+    if collection and collection != "stock":
+        vq["vendor_id"] = str(collection)[:64]
+    pool = []
+    if collection != "stock":
+        for v in await db.virtual_items.find(tenancy.scope(vq, "virtual_items", user), keep).to_list(_COMBO_POOL_MAX):
+            if v.get("sku") and quotation_templates.division_key(v.get("division")) == "Furniture":
+                v["_stock"] = False
+                pool.append(v)
+    if not collection or collection == "stock":
+        seen = {p["sku"] for p in pool}
+        for i in await db.inventory.find(tenancy.scope({}, "inventory", user),
+                                         {"_id": 0, "sku": 1, "name": 1, "category": 1, "subtitle": 1, "mrp": 1,
+                                          "division": 1, "dimensions": 1}).to_list(_COMBO_POOL_MAX):
+            if i.get("sku") and i["sku"] not in seen and quotation_templates.division_key(i.get("division")) == "Furniture":
+                i["_stock"] = True
+                pool.append(i)
+    preset: dict = {}
+    if like:
+        ref = next((p for p in pool if p["sku"] == like), None) or \
+            (await _studio_products([like], user)).get(like)
+        if ref:
+            preset = {"kind": _browse_kind(ref)[0], "near": lc.money(ref.get("mrp"))}
+    term = str(q or "").strip().lower()[:60]
+    counts = {k: 0 for k in BROWSE_KINDS}
+    rows = []
+    for p in pool:
+        k, c = _browse_kind(p)
+        if term and not any(term in str(p.get(f) or "").lower() for f in ("name", "sku", "category", "subtitle", "dimensions")):
+            continue
+        counts[k] += 1
+        if kind and k != kind:
+            continue
+        rows.append((p, k, c))
+    target = lc.money(near) if near else 0
+    if sort == "price":
+        rows.sort(key=lambda r: (lc.money(r[0].get("mrp")) or float("inf"), r[0]["sku"]))
+    elif sort == "-price":
+        rows.sort(key=lambda r: (-lc.money(r[0].get("mrp")), r[0]["sku"]))
+    elif target > 0:
+        rows.sort(key=lambda r: (abs(lc.money(r[0].get("mrp")) - target) if lc.money(r[0].get("mrp")) > 0 else float("inf"),
+                                 r[0]["sku"]))
+    else:
+        rows.sort(key=lambda r: (str(r[0].get("name") or "").lower(), r[0]["sku"]))
+    total = len(rows)
+    chunk = rows[(page - 1) * page_size: page * page_size]
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    thumbs: dict = {}
+    vskus = [p["sku"] for p, _, _ in chunk if not p["_stock"]]
+    sskus = [p["sku"] for p, _, _ in chunk if p["_stock"]]
+    if vskus:
+        async for v in db.virtual_items.find(tenancy.scope({"sku": {"$in": vskus}}, "virtual_items", user),
+                                             {"_id": 0, "sku": 1, "thumb": 1, "image_url": 1}):
+            thumbs[v["sku"]] = _studio_thumb(v, tid)
+        bare = [s for s in vskus if not thumbs.get(s)]
+        if bare:                               # an imported product with pictures but no stored thumbnail yet
+            async for v in db.virtual_items.find(tenancy.scope({"sku": {"$in": bare}}, "virtual_items", user),
+                                                 {"_id": 0, "sku": 1, "images": {"$slice": 1}}):
+                first = (v.get("images") or [""])[0]
+                if str(first).startswith("data:image/"):
+                    thumbs[v["sku"]] = _studio_thumb({"sku": v["sku"], "image_url": first}, tid)
+    if sskus:
+        async for i in db.inventory.find(tenancy.scope({"sku": {"$in": sskus}}, "inventory", user),
+                                         {"_id": 0, "sku": 1, "image_url": 1}):
+            thumbs[i["sku"]] = _studio_thumb(i, tid)
+    collections = await _combo_collections(user)
+    labels = {c["id"]: c["code"] or c["label"] for c in collections}
+    items = [{"sku": p["sku"], "name": p.get("name", ""), "category": p.get("category", ""),
+              "dimensions": p.get("dimensions", "") or "", "price": lc.money(p.get("mrp")), "stock": p["_stock"],
+              "collection": "stock" if p["_stock"] else (p.get("vendor_id") or ""),
+              "collection_label": "Stock" if p["_stock"] else labels.get(p.get("vendor_id") or "", ""),
+              "kind": k, "seats": c.get("seats"), "size": c.get("size") or "", "thumb": thumbs.get(p["sku"], "")}
+             for p, k, c in chunk]
+    return {"items": items, "total": total, "page": page, "page_size": page_size, "kinds": counts, "preset": preset,
+            "collections": [{"id": c["id"], "label": c["code"] or c["label"], "products": c["products"]} for c in collections]}
+
+
 # Ready-made flat combos (studio_combos.py): a 2BHK or 3BHK template filled from one collection (a supplier's
 # catalogue in the Virtual Catalogue, or all furniture) so its price lands in the combo band. Builders only.
 _COMBO_POOL_MAX = 3000
@@ -39066,12 +39169,16 @@ async def studio_kits_list(status: str = "", q: str = "", user: dict = Depends(g
     money_ok = _kit_money_ok(user, roles)
     prods: dict = {}
     settings: dict = {}
-    if money_ok and rows:            # one look-up for every kit's products, to show each combo's price and band
+    if rows:            # one look-up for every kit's products: each kit's cover pictures, and its price and band
         prods = await _studio_products([sku for k in rows for sku in skits.skus_of(k.get("slots") or [])], user)
+    if money_ok and rows:
         settings = await _kit_settings(user)
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
     out = []
     for k in rows:
         slots = k.get("slots") or []
+        k["cover"] = [t for t in (_studio_thumb(prods[s["default_sku"]], tid) for s in slots
+                                  if s.get("default_sku") in prods) if t][:4]
         if money_ok:
             try:
                 card = skits.price_card(k, skits.choose(slots), prods, settings)

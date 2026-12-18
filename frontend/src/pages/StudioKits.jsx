@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
-import { Archive, Copy, CopyPlus, FileDown, LayoutTemplate, Link2, MessageCircle, PackageOpen, Plus, Send, Trash2, X } from "lucide-react";
+import { Archive, Copy, CopyPlus, FileDown, Images, LayoutTemplate, Link2, MessageCircle, PackageOpen, Plus, Send, Trash2, Upload, X } from "lucide-react";
 import api from "@/lib/api";
 import { downloadPdf } from "@/lib/pdf";
 import Topbar from "@/components/Topbar";
@@ -86,6 +86,7 @@ function AutoCombos({ onBuilt }) {
           </label>
         )}
         <button type="button" disabled={busy} onClick={() => rebuild()} className={btn}>{busy ? "Building…" : "Rebuild now"}</button>
+        <Link to="/virtual-catalogue?import=1" className={btn}><Upload size={14} /> Upload a vendor catalogue</Link>
       </div>
     </div>
   );
@@ -113,7 +114,7 @@ function ComboMaker({ onMade }) {
     try {
       const { data: k } = await api.post("/studio/kits/from-template", f);
       tell(k);
-      nav(`/architect-studio/kits/${k.id}`, { state: { fill: k.fill } });
+      nav(`/architect-studio/kits/${k.id}/board`, { state: { fill: k.fill } });
     } catch (x) { toast.error(errText(x)); } finally { setBusy(false); }
   };
   const four = async () => {
@@ -275,7 +276,7 @@ function KitList() {
     setBusy(true);
     try {
       const { data: k } = await api.post("/studio/kits", { ...form, name: form.name.trim(), slots: [] });
-      nav(`/architect-studio/kits/${k.id}`);
+      nav(`/architect-studio/kits/${k.id}/board`);
     } catch (x) { toast.error(errText(x)); } finally { setBusy(false); }
   };
 
@@ -298,7 +299,7 @@ function KitList() {
             <select aria-label="Range" value={form.range} onChange={(e) => setForm({ ...form, range: e.target.value })} className={field}>
               {RANGES.map((r) => <option key={r}>{r}</option>)}
             </select>
-            <button type="submit" disabled={busy || !form.name.trim()} className={primary}><Plus size={14} /> {busy ? "Creating…" : "Create kit"}</button>
+            <button type="submit" disabled={busy || !form.name.trim()} className={primary}><Plus size={14} /> {busy ? "Creating…" : "Create on the picture board"}</button>
           </form>
         )}
         {data?.can_manage && <AutoCombos onBuilt={load} />}
@@ -327,6 +328,11 @@ function KitList() {
               <li key={k.id}>
                 <Link to={`/architect-studio/kits/${k.id}`}
                       className="block rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-3 hover:border-[var(--color-primary)]">
+                  {k.cover?.length > 0 && (
+                    <div className={`grid ${k.cover.length > 1 ? "grid-cols-2" : "grid-cols-1"} gap-0.5 rounded overflow-hidden mb-2`} aria-hidden="true">
+                      {k.cover.slice(0, 4).map((t, i) => <ProductImage key={i} src={t} alt="" ratio={k.cover.length > 1 ? "4 / 3" : "16 / 9"} contain />)}
+                    </div>
+                  )}
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] font-mono text-[var(--color-text-muted)]">{k.code} · version {k.version}</span>
                     <StatusPill status={k.status} />
@@ -434,6 +440,7 @@ function KitDetail({ id }) {
               <input type="checkbox" checked={prices} onChange={(e) => setPrices(e.target.checked)} /> Print prices
             </label>
           )}
+          {kit.can_manage && kit.status === "Draft" && <Link to={`/architect-studio/kits/${id}/board`} className={primary}><Images size={14} /> Edit on the picture board</Link>}
           {kit.can_manage && kit.status === "Draft" && <button type="button" disabled={busy} onClick={publish} className={btn}><Send size={14} /> Publish</button>}
           {kit.can_manage && kit.status !== "Draft" && <button type="button" disabled={busy} onClick={newVersion} className={btn}><CopyPlus size={14} /> New version</button>}
           {kit.can_manage && kit.status === "Published" && <button type="button" disabled={busy} onClick={retire} className={btn}><Archive size={14} /> Retire</button>}
@@ -701,10 +708,18 @@ function Configurator({ kit, sel, setSel, exclude, setExclude, card }) {
                   <div className="text-xs space-y-1 min-w-0 flex-1">
                     <div className="font-semibold text-sm">{s.label} <span className="font-normal text-[var(--color-text-muted)]">× {s.qty}</span></div>
                     {choices.length > 1 ? (
-                      <select aria-label={`Product for ${s.label}`} value={sku} disabled={out}
-                              onChange={(e) => setSel({ ...sel, [s.id]: e.target.value })} className={`${field} w-full`}>
-                        {choices.map((c) => <option key={c} value={c}>{optionText(s.id, c)}</option>)}
-                      </select>
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap gap-1" role="radiogroup" aria-label={`Product for ${s.label}`}>
+                          {choices.map((c) => (
+                            <button key={c} type="button" role="radio" aria-checked={sku === c} disabled={out} title={optionText(s.id, c)}
+                                    aria-label={optionText(s.id, c)} onClick={() => setSel({ ...sel, [s.id]: c })}
+                                    className={`w-11 rounded border-2 ${sku === c ? "border-[var(--color-primary)]" : "border-transparent opacity-80"}`}>
+                              <ProductImage src={kit.products?.[c]?.thumb} alt="" ratio="1 / 1" />
+                            </button>
+                          ))}
+                        </div>
+                        <div>{optionText(s.id, sku)}</div>
+                      </div>
                     ) : <div>{p.name || sku}</div>}
                     {p.dimensions && <div className="text-[var(--color-text-muted)]">{p.dimensions}</div>}
                     {!kit.products?.[sku] && <div className="text-[var(--color-danger)]">Not in the catalogue</div>}
