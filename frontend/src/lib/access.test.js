@@ -1,4 +1,5 @@
-import { effectiveGrant, grantsFor, specialAccess, rolesOnly, permissionSetsOnly, setEnded, todayIndia, copyAccessFrom }
+import { effectiveGrant, grantsFor, specialAccess, rolesOnly, permissionSetsOnly, setEnded, todayIndia, copyAccessFrom,
+  isPromoterRole }
   from "@/lib/access";
 
 const NONE = { view: false, create: false, edit: false, delete: false, approve: false, export: false };
@@ -65,4 +66,18 @@ test("copy access never copies landing prices and cash, end dates or the account
     permission_set_until: {} });
   expect(skipped).toEqual(["Stock"]);
   expect(fields.role).toBeUndefined();
+});
+
+test("only the Promoter Role's landing-price and cash ticks count, and copying never passes it on", () => {
+  const promo = { id: "rp", name: "Promoter", promoter: true, special: ["view_cost", "view_cash", "split_payments"], permissions: [] };
+  const plain = { id: "rx", name: "Look-alike", promoter: "yes", special: ["view_cost", "view_cash"], permissions: [] };
+  expect(isPromoterRole(promo)).toBe(true);
+  expect(isPromoterRole(plain)).toBe(false);
+  expect(isPromoterRole({ ...promo, kind: "permission_set" })).toBe(false);
+  expect(specialAccess({ role: "user", role_id: "rp" }, [promo])).toEqual(expect.arrayContaining(["view_cost", "view_cash", "split_payments"]));
+  expect(specialAccess({ role: "user", role_id: "rx" }, [plain])).not.toContain("view_cost");
+  expect(specialAccess({ role: "user", role_id: "rp" }, [{ ...promo, special: [] }])).toEqual([]);
+  const { fields, skipped } = copyAccessFrom({ role_id: "rp", permission_set_ids: [] }, [promo]);
+  expect(fields.role_id).toBe("");
+  expect(skipped).toEqual(["Promoter"]);
 });
