@@ -3,12 +3,14 @@ import { NavLink } from "react-router-dom";
 /**
  * Setup → Users & access: the screens that decide who can do what, one strip (docs/ROLE_ACCESS.md).
  * Users = each person's account type, Role and permission sets; Roles & permission sets = what each grants
- * (modules, record scope, special access) plus the per-person access check; Teams = who "their team's" covers.
+ * (modules, record scope, special access) plus the per-person access check; Teams = who "their team's" covers;
+ * Access history = who changed whose access, and when.
  */
 const TABS = [
   { id: "users", to: "/admin/roles", label: "Users" },
   { id: "roles", to: "/admin/roles-permissions", label: "Roles & permission sets" },
   { id: "teams", to: "/admin/teams", label: "Teams" },
+  { id: "history", to: "/admin/access-history", label: "Access history" },
 ];
 
 export default function AccessTabs({ active }) {

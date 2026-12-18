@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, CheckCircle2, Download, History, Loader2, ShieldCheck } from "lucide-react";
+import { AlertTriangle, CalendarClock, CheckCircle2, Download, History, Loader2, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import api, { formatApiError } from "@/lib/api";
-import { MODULE_LABELS, SPECIAL_LABELS, SCOPE_LABELS } from "@/lib/access";
+import { MODULE_LABELS, SPECIAL_LABELS, SCOPE_LABELS, todayIndia } from "@/lib/access";
 import ScreensMove from "@/components/ScreensMove";
 import WhoCanOpen from "@/components/WhoCanOpen";
 import GuardedAccess from "@/components/GuardedAccess";
@@ -16,6 +16,7 @@ export default function AccessPanel({ roleId, roleName, isSet = false, version =
   const [data, setData] = useState(null);
   const [backups, setBackups] = useState([]);
   const [adding, setAdding] = useState([]);
+  const [until, setUntil] = useState("");            // a permission set given until this day (optional)
   const [busy, setBusy] = useState(false);
   const [onlyProblems, setOnlyProblems] = useState(false);
   const [moves, setMoves] = useState(0);              // bumps after a screen-tick move, so "Who can open" re-reads people
@@ -35,6 +36,14 @@ export default function AccessPanel({ roleId, roleName, isSet = false, version =
   const holders = useMemo(() => (data ? data.people.filter(holds) : []), [data, roleId, isSet]); // eslint-disable-line react-hooks/exhaustive-deps
   const others = useMemo(() => (data ? data.people.filter((p) => !holds(p) && !p.admin && p.active)
     .sort((a, b) => a.name.localeCompare(b.name)) : []), [data, roleId, isSet]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Access that ends by itself within two weeks, and sets whose last day has passed but are still on the person.
+  const ending = useMemo(() => {
+    if (!data) return [];
+    const today = todayIndia();
+    const soon = new Date(Date.parse(`${today}T00:00:00Z`) + 14 * 86400000).toISOString().slice(0, 10);
+    return data.people.flatMap((p) => (p.permission_sets || []).filter((x) => x.until && (x.ended || x.until <= soon))
+      .map((x) => ({ person: p, set: x }))).sort((a, b) => a.set.until.localeCompare(b.set.until));
+  }, [data]);
   const shown = useMemo(() => (data ? data.people.filter((p) => !onlyProblems || p.problems.length) : []), [data, onlyProblems]);
 
   const run = async (fn, okText) => {
@@ -46,10 +55,11 @@ export default function AccessPanel({ roleId, roleName, isSet = false, version =
   };
   const what = isSet ? "permission set" : "Role";
   const give = () => adding.length && run(async () => {
-    if (isSet) await api.post("/admin/access/permission-sets/assign", { user_ids: adding, set_id: roleId });
+    if (isSet) await api.post("/admin/access/permission-sets/assign", { user_ids: adding, set_id: roleId, ...(until ? { until } : {}) });
     else await api.post("/admin/access/assign", { user_ids: adding, role_id: roleId });
     setAdding([]);
-  }, `${adding.length} ${adding.length === 1 ? "person now has" : "people now have"} the ${what} ${roleName}`);
+    setUntil("");
+  }, `${adding.length} ${adding.length === 1 ? "person now has" : "people now have"} the ${what} ${roleName}${isSet && until ? ` until ${until}` : ""}`);
   const takeAway = (p) => run(() => api.post("/admin/access/permission-sets/assign", { user_ids: [p.id], set_id: roleId, remove: true }),
     `${roleName} taken from ${p.name}`);
   const backup = () => run(() => api.post("/admin/access/backups", { reason: "Made by hand" }), "Backup kept");
@@ -83,6 +93,10 @@ export default function AccessPanel({ roleId, roleName, isSet = false, version =
             {holders.map((p) => (
               <span key={p.id} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--brand-soft)] text-[var(--brand)] text-sm" data-testid={`role-holder-${p.username}`}>
                 {p.name}{!p.active && " (off)"}
+                {isSet && (() => {
+                  const mine = (p.permission_sets || []).find((x) => x.id === roleId);
+                  return mine?.until ? <span className="text-xs opacity-80">{mine.ended ? "· ended" : `· until ${mine.until}`}</span> : null;
+                })()}
                 {isSet && (
                   <button type="button" className="ml-1 text-xs opacity-70 hover:opacity-100" disabled={busy} onClick={() => takeAway(p)}
                           title={`Take ${roleName} from ${p.name}`} data-testid={`set-remove-${p.username}`}>×</button>
@@ -104,9 +118,37 @@ export default function AccessPanel({ roleId, roleName, isSet = false, version =
               ))}
               {others.length === 0 && <div className="px-3 py-3 text-sm text-[var(--ink-3)]">Everyone else is an administrator or already has it.</div>}
             </div>
-            <button type="button" className="btn-primary text-sm mt-3 disabled:opacity-50" disabled={busy || !adding.length} onClick={give} data-testid="role-give-apply">
-              {adding.length ? `Give ${roleName} to ${adding.length} ${adding.length === 1 ? "person" : "people"}` : "Tick people above"}
-            </button>
+            <div className="flex flex-wrap items-center gap-3 mt-3">
+              {isSet && (
+                <label className="inline-flex items-center gap-2 text-sm text-[var(--ink-2)]">
+                  Until (optional)
+                  <input type="date" value={until} min={todayIndia()} onChange={(e) => setUntil(e.target.value)} data-testid="role-give-until"
+                         className="px-2 py-1 rounded-md border border-[var(--border)] bg-white text-sm" />
+                </label>
+              )}
+              <button type="button" className="btn-primary text-sm disabled:opacity-50" disabled={busy || !adding.length} onClick={give} data-testid="role-give-apply">
+                {adding.length ? `Give ${roleName} to ${adding.length} ${adding.length === 1 ? "person" : "people"}${isSet && until ? ` until ${until}` : ""}` : "Tick people above"}
+              </button>
+            </div>
+            {isSet && <p className="text-[11px] text-[var(--ink-3)] mt-1">With a date, the set stops by itself after that day. Good for cover during leave, an audit, or a short project.</p>}
+          </div>
+        </section>
+      )}
+
+      {ending.length > 0 && (
+        <section className="bg-[var(--surface)] border border-blue-100/80 rounded-2xl p-5" data-testid="access-ending">
+          <h3 className="font-heading font-semibold flex items-center gap-2"><CalendarClock size={16} /> Access that ends by itself</h3>
+          <p className="text-xs text-[var(--ink-3)] mt-0.5">Permission sets given until a day, in the next two weeks or already ended. Give a new date from the person's Edit form if they still need it.</p>
+          <div className="mt-3 divide-y divide-[var(--border-light)] border border-[var(--border)] rounded-lg">
+            {ending.map(({ person, set }) => (
+              <div key={`${person.id}-${set.id}`} className="px-3 py-2 text-sm flex flex-wrap items-center gap-2">
+                <span className="font-medium">{person.name}</span>
+                <span className="text-xs px-1.5 py-0.5 rounded border border-[var(--brand)]/40 text-[var(--brand)]">+ {set.name}</span>
+                <span className={`text-xs ml-auto ${set.ended ? "text-amber-700" : "text-[var(--ink-3)]"}`}>
+                  {set.ended ? `Ended after ${set.until}: adds nothing now` : `Last day ${set.until}`}
+                </span>
+              </div>
+            ))}
           </div>
         </section>
       )}
@@ -138,7 +180,8 @@ export default function AccessPanel({ roleId, roleName, isSet = false, version =
                 <span className="text-xs text-[var(--ink-3)]">@{p.username}</span>
                 <span className="text-xs px-1.5 py-0.5 rounded bg-[var(--surface-2)]">{p.admin ? "Administrator" : p.role_name || "No Role"}</span>
                 {(p.permission_sets || []).map((x) => (
-                  <span key={x.id} className="text-xs px-1.5 py-0.5 rounded border border-[var(--brand)]/40 text-[var(--brand)]">+ {x.name}{x.active ? "" : " (off)"}</span>
+                  <span key={x.id} className={`text-xs px-1.5 py-0.5 rounded border ${x.ended ? "border-[var(--border)] text-[var(--ink-3)] line-through"
+                    : "border-[var(--brand)]/40 text-[var(--brand)]"}`}>+ {x.name}{x.active ? "" : " (off)"}{x.until && !x.ended ? ` · until ${x.until}` : ""}</span>
                 ))}
                 {p.team && <span className="text-xs text-[var(--ink-3)]">Team {p.team}</span>}
               </div>

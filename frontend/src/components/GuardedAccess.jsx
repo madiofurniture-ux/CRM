@@ -33,7 +33,8 @@ export default function GuardedAccess({ version = 0 }) {
         {(data.holders || []).map((h) => (
           <div key={h.id || h.name} className="px-3 py-1.5 text-sm" data-testid={`guarded-${h.id}`}>
             <span className="font-medium">{h.name}</span>
-            <span className="text-xs text-[var(--ink-3)]"> · {h.keys.map((k) => short[k] || k).join(", ")} · from {h.via.join(", ")}</span>
+            <span className="text-xs text-[var(--ink-3)]"> · {h.keys.map((k) => short[k] || k).join(", ")} · from {h.via.join(", ")}
+              {Object.keys(h.until || {}).length > 0 && ` · until ${Object.values(h.until).join(", ")}`}</span>
           </div>
         ))}
       </div>

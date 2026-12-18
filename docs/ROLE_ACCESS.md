@@ -198,3 +198,43 @@ Have to be cautious with exposure to Audits."
 
 Salesforce: field-level security on cost fields, granted by permission set only. Dynamics 365: column (field) security
 profiles given to named users or teams. Both keep the list of who sees a sensitive field short and named.
+
+## Easier access management (2026-12-18)
+
+The owner asked for a final review of access and "smart and easy ways for managing the access". Three tools, and a
+fuller change log. None of them can widen who sees landing prices or cash.
+
+### Copy access from
+
+Users → Edit or Add User → "Copy access from": pick someone who does the same job, and the form fills in their Role,
+permission sets, team and "Works in every division". The administrator checks it and saves; nothing is saved until
+then. A permission set that ticks landing prices, cash or the payment split (`GUARDED_SPECIAL`) is never copied: those
+are given by name, and the form says which were left out. End dates and the account type are never copied either
+(`lib/access.js copyAccessFrom`). Salesforce: clone a user; Dynamics: copy a user's security roles.
+
+### Access until a date
+
+A permission set can be given until a day: Users → Edit → the date next to each set, or Roles & permission sets →
+People with this set → "Until (optional)". `users.permission_set_until = {set_id: "YYYY-MM-DD"}` is the last day, India
+time, that the set counts; from the next day it adds nothing, without anyone having to take it away
+(`permissions.permission_sets_for`, mirrored in `lib/access.js grantsFor`). No date means until it is taken away, as
+before. Taking a set away, or deleting it, removes its date. A date already past is refused when it is new; one that has
+already ended can stay on the form when it is saved again. Ended sets are struck through on Users, listed under "Access
+that ends by itself" on People & access (with those ending in the next two weeks), and noted in the access check. The
+landing prices and cash list shows each holder's end date. Backups keep end dates. Salesforce: permission set
+assignment expiration; Dynamics has no built-in end date for a security role.
+
+### Access history
+
+Users & access → Access history (`GET /admin/access/history`, administrators): the access part of the change log on
+its own, newest first, searchable by person, Role or set, and filtered by People, Roles & sets, or Sign-in. Salesforce:
+Setup Audit Trail; Dynamics: auditing of security role changes.
+
+### What the change log now records
+
+Before, adding or deleting a user, and changing someone's account type (making them an administrator, which shows
+landing prices and cash), were not logged at all; permission set changes logged only a count; Role and team changes
+logged an id. Now: `user_created`, `user_deleted`, `user_account_type` (from → to), `user_role_assigned` and
+`user_team_assigned` by name and only when they change, `user_permission_sets` with the sets given and taken away (and
+who, for a set given to several people), `user_permission_set_until`, and `role_changed` when a Role or set is deleted.
+Audit Trail files them, and the sign-in ones, under Permission and Login.

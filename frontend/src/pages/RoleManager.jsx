@@ -6,7 +6,8 @@ import { passwordProblem } from "@/lib/password";
 import { useAuth, PAGE_MODULES } from "@/context/AuthContext";
 import { isPersonScreen } from "@/lib/screens";
 import { ALL_PAGES } from "@/lib/nav";
-import { GATED_MODULES, SPECIAL_LABELS, rolesOnly, permissionSetsOnly, specialAccess } from "@/lib/access";
+import { GATED_MODULES, SPECIAL_LABELS, rolesOnly, permissionSetsOnly, specialAccess, setUntil, setEnded, todayIndia,
+  copyAccessFrom } from "@/lib/access";
 import AccessTabs from "@/components/AccessTabs";
 import { toast } from "sonner";
 import { Shield, Trash2, X, Plus } from "lucide-react";
@@ -27,7 +28,7 @@ export default function RoleManager() {
     : ALL_PAGES;
   // With a Role, the Role decides every page it has a module for; the page ticks only matter for the rest.
   const otherPages = pages.filter((p) => !GATED_MODULES.includes(p.id) && !PAGE_MODULES[p.id]);
-  const empty = { username: "", name: "", email: "", password: "", role: "user", icon: "U", color: "#C85A32", pages: pages.map((p) => p.id), team_id: "", role_id: "", reports_to: "", active: true, shared_login: false, can_view_cost: false, all_divisions: true, landing_page: "", permission_set_ids: [],
+  const empty = { username: "", name: "", email: "", password: "", role: "user", icon: "U", color: "#C85A32", pages: pages.map((p) => p.id), team_id: "", role_id: "", reports_to: "", active: true, shared_login: false, can_view_cost: false, all_divisions: true, landing_page: "", permission_set_ids: [], permission_set_until: {},
                   pay_model: "monthly", base_pay_rate: 0, overtime_eligible: false, overtime_rate_multiplier: 1 };
   const [form, setForm] = useState(empty);
   const [editing, setEditing] = useState(null);
@@ -43,8 +44,28 @@ export default function RoleManager() {
 
   const teamName = (id) => teams.find((t) => t.id === id)?.name || "";
   const roleName = (id) => allRoles.find((r) => r.id === id)?.name || "";
-  const toggleSet = (id) => setForm((f) => ({ ...f, permission_set_ids: f.permission_set_ids.includes(id)
-    ? f.permission_set_ids.filter((x) => x !== id) : [...f.permission_set_ids, id] }));
+  const toggleSet = (id) => setForm((f) => {
+    const on = f.permission_set_ids.includes(id);
+    const until = { ...(f.permission_set_until || {}) };
+    if (on) delete until[id];                       // taking a set away takes its end date with it
+    return { ...f, permission_set_ids: on ? f.permission_set_ids.filter((x) => x !== id) : [...f.permission_set_ids, id],
+      permission_set_until: until };
+  });
+  const setSetUntil = (id, day) => setForm((f) => {
+    const until = { ...(f.permission_set_until || {}) };
+    if (day) until[id] = day; else delete until[id];
+    return { ...f, permission_set_until: until };
+  });
+  // "Copy access from": the same Role, permission sets, team and divisions as someone already set up. Landing
+  // prices and cash are never copied: they are given by name (lib/access.js copyAccessFrom).
+  const copyFrom = (id) => {
+    const from = users.find((x) => x.id === id);
+    if (!from) return;
+    const { fields, skipped } = copyAccessFrom(from, allRoles);
+    setForm((f) => ({ ...f, ...fields }));
+    toast.success(`Copied ${from.name}'s Role, permission sets, team and divisions. Check them, then save.`);
+    if (skipped.length) toast.message(`Not copied, as it shows landing prices or cash: ${skipped.join(", ")}. Give it by name if this person should have it.`);
+  };
 
   const openNew = () => { setEditing(null); setForm(empty); setShow(true); };
   const openEdit = (u) => {
@@ -54,6 +75,7 @@ export default function RoleManager() {
       pages: u.pages ?? pages.map((p) => p.id), team_id: u.team_id || "", role_id: u.role_id || "",
       reports_to: u.reports_to || "", active: u.active !== false, shared_login: !!u.shared_login, can_view_cost: !!u.can_view_cost, all_divisions: !!u.all_divisions,
       landing_page: u.landing_page || "", permission_set_ids: u.permission_set_ids || [], screens_in_sets: !!u.screens_in_sets,
+      permission_set_until: u.permission_set_until || {},
       pay_model: u.pay_model || "monthly", base_pay_rate: u.base_pay_rate || 0,
       overtime_eligible: !!u.overtime_eligible, overtime_rate_multiplier: u.overtime_rate_multiplier || 1,
     });
@@ -75,6 +97,7 @@ export default function RoleManager() {
           team_id: form.team_id, role_id: form.role_id, reports_to: form.reports_to, active: form.active,
           shared_login: form.shared_login, can_view_cost: form.can_view_cost, all_divisions: !!form.all_divisions, landing_page: form.landing_page,
           permission_set_ids: form.role === "admin" ? [] : form.permission_set_ids,
+          permission_set_until: form.role === "admin" ? {} : (form.permission_set_until || {}),
           email: form.email.trim(),
           pay_model: form.pay_model, base_pay_rate: form.base_pay_rate,
           overtime_eligible: form.overtime_eligible, overtime_rate_multiplier: form.overtime_rate_multiplier,
@@ -171,8 +194,11 @@ export default function RoleManager() {
                   {u.team_id && <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--ink-2)]">Team: {teamName(u.team_id)}</span>}
                   {u.role_id && <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--brand-soft)] text-[var(--brand)]" title="Role (base access)">{roleName(u.role_id) || "Role deleted"}</span>}
                   {(u.permission_set_ids || []).map((id) => (
-                    <span key={id} className="text-[10px] px-1.5 py-0.5 rounded border border-[var(--brand)]/40 text-[var(--brand)]" title="Permission set (adds access)"
-                          data-testid={`user-set-${u.id}-${id}`}>+ {roleName(id) || "Set deleted"}</span>
+                    <span key={id} className={`text-[10px] px-1.5 py-0.5 rounded border ${setEnded(u, id)
+                      ? "border-[var(--border)] text-[var(--ink-3)] line-through" : "border-[var(--brand)]/40 text-[var(--brand)]"}`}
+                          title={setEnded(u, id) ? `Ended after ${setUntil(u, id)}: adds nothing now` : "Permission set (adds access)"}
+                          data-testid={`user-set-${u.id}-${id}`}>+ {roleName(id) || "Set deleted"}
+                      {setUntil(u, id) && !setEnded(u, id) ? ` · until ${setUntil(u, id)}` : ""}</span>
                   ))}
                 </div>
               )}
@@ -267,6 +293,18 @@ export default function RoleManager() {
                 <p className="text-[11px] text-[var(--ink-3)] mt-1">First approver of this person's money requests.</p>
               </div>
               {form.role !== "admin" && (
+                <div className="col-span-2">
+                  <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1" htmlFor="rm-copy-from">Copy access from</label>
+                  <select id="rm-copy-from" value="" onChange={(e) => copyFrom(e.target.value)} data-testid="ru-copy-from"
+                          className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm">
+                    <option value="">— Pick someone who does the same job —</option>
+                    {users.filter((x) => x.role !== "admin" && x.active !== false && x.role_id && x.id !== editing?.id)
+                      .map((x) => <option key={x.id} value={x.id}>{x.name}{x.role_id ? ` (${roleName(x.role_id)})` : ""}</option>)}
+                  </select>
+                  <p className="text-[11px] text-[var(--ink-3)] mt-1">Fills in their Role, permission sets, team and divisions for you to check. Landing prices and cash are never copied.</p>
+                </div>
+              )}
+              {form.role !== "admin" && (
                 <div>
                   <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1" htmlFor="rm-role">Role (base access)</label>
                   <select id="rm-role" value={form.role_id} onChange={(e) => setForm({ ...form, role_id: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm" data-testid="ru-role">
@@ -290,6 +328,27 @@ export default function RoleManager() {
                             <input type="checkbox" checked={on} onChange={() => toggleSet(ps.id)} className="accent-[var(--brand)]" data-testid={`ru-set-${ps.id}`} />
                             {ps.name}{ps.active === false ? " (off)" : ""}
                           </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {form.permission_set_ids.length > 0 && (
+                    <div className="mt-2 space-y-1.5" data-testid="ru-set-until">
+                      <div className="text-[11px] text-[var(--ink-3)]">Until (optional): the last day the set counts. It stops by itself after that day.</div>
+                      {form.permission_set_ids.map((id) => {
+                        const until = (form.permission_set_until || {})[id] || "";
+                        const ended = !!until && until < todayIndia();
+                        return (
+                          <div key={id} className="flex items-center gap-2 text-sm">
+                            <span className="flex-1 truncate">{roleName(id) || "Set deleted"}</span>
+                            <input type="date" value={until} min={ended ? undefined : todayIndia()}
+                                   onChange={(e) => setSetUntil(id, e.target.value)} data-testid={`ru-set-until-${id}`}
+                                   className="px-2 py-1 rounded-md border border-[var(--border)] bg-white text-sm" />
+                            {until ? (
+                              <button type="button" onClick={() => setSetUntil(id, "")} className="text-xs text-[var(--ink-3)] underline">No end date</button>
+                            ) : <span className="text-xs text-[var(--ink-3)] w-[74px]">No end date</span>}
+                            {ended && <span className="text-xs text-[var(--warn)]">Ended</span>}
+                          </div>
                         );
                       })}
                     </div>

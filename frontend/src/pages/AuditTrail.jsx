@@ -19,6 +19,11 @@ const ACTION_BUCKET = {
   approve: "APPROVE", reject: "APPROVE", regularize: "APPROVE",
   user_role_assigned: "PERMISSION", user_team_assigned: "PERMISSION",
   user_deactivated: "PERMISSION", user_activated: "PERMISSION",
+  user_created: "PERMISSION", user_deleted: "PERMISSION", user_renamed: "PERMISSION",
+  user_account_type: "PERMISSION", user_permission_sets: "PERMISSION", user_permission_set_until: "PERMISSION",
+  role_changed: "PERMISSION", screens_moved_to_sets: "PERMISSION", access_backup_restored: "PERMISSION",
+  "password.reset_by_admin": "LOGIN", "password.set": "LOGIN", "login.google_linked": "LOGIN",
+  "session.signed_out_by_admin": "LOGIN", "session.signed_out_everywhere": "LOGIN", "session.signed_out": "LOGIN",
 };
 const ACTIONS = ["CREATE", "UPDATE", "DELETE", "APPROVE", "EXPORT", "PERMISSION", "LOGIN", "DENIED"];
 const BADGE = {
