@@ -80,6 +80,7 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   Consent and follow-ups (`docs/WHATSAPP.md` "Consent", "Follow-ups"): `whatsapp_consents` (START adds, STOP removes;
   optional `whatsapp_consent.marketing_needs_optin`), every Marketing send goes through `_wa_marketing_block`; the Flows
   step `whatsapp_template` (`_wa_flow_template`) sends an approved template after a wait.
+- Ask MADIO (`docs/ASK_MADIO.md`, `backend/ask_madio.py`, `components/AskMadio.jsx`): header assistant on every screen; reads only through the app's own API as the caller (in-process), strips cost/landing/margin/cash for non-promoters before the AI, proposes records and saves only on the person's Confirm via the screen's own POST/PUT; never deletes; logs to `assistant_log`.
 - Activity timeline (`docs/ACTIVITY_TIMELINE.md`): one `ActivityTimeline` on leads, quotations (Activity tab) and projects:
   notes (`log`), remarks, stage changes, calls, tasks (open ones under "Upcoming & overdue") and WhatsApp, from
   `GET /activity/{entity}/{id}` (`backend/activity.py`; record opened by `_timeline_record`, calls / tasks via

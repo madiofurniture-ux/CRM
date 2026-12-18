@@ -97,6 +97,8 @@ TENANT_COLLECTIONS = {
     "record_counters",
     # Approval processes (approvals.py, docs/APPROVALS.md): definitions and the requests sent through them.
     "approval_processes", "approval_requests",
+    # Ask MADIO (ask_madio.py, docs/ASK_MADIO.md): one row per question asked and per record saved through it.
+    "assistant_log",
     # Goods receipts (docs/STOCK_FLOW.md): one per issued purchase order, Expected -> Received.
     "goods_receipts",
     # Warranties (docs/DATA_MODEL_FIXES.md fix 9): one stored record per completed project, terms per division.

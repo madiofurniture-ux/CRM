@@ -38,6 +38,7 @@ from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo import ReturnDocument
 
 import tenancy
+import ask_madio
 import list_cap
 import fast_json
 import api_canonical
@@ -25778,6 +25779,116 @@ async def assistant_chat(payload: AssistantTurn, user: dict = Depends(get_curren
     return {"cards": [], **result}
 
 
+# ── Ask MADIO: the text and voice assistant on every screen (ask_madio.py, docs/ASK_MADIO.md) ──
+class AskTurn(BaseModel):
+    message: str = Field(..., min_length=1, max_length=2000)
+    history: list = Field(default_factory=list, max_length=20)
+    page: str = Field("", max_length=200)
+    language: str = Field("", max_length=12)
+
+
+class AskApply(BaseModel):
+    action: dict
+    confirm_new_lead: bool = False
+
+
+def _ask_caller(request: Request):
+    """Calls this app's own API in-process with the caller's own sign-in, so the assistant sees and saves exactly what
+    the person could on the screens: Role, owner and division limits, the year filter and every screen's masking."""
+    import httpx
+    auth = request.headers.get("Authorization", "")
+
+    async def call(method: str, path: str, params=None, body=None):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://assistant.internal",
+                                     timeout=60.0) as c:
+            r = await c.request(method, "/api" + path, params=params, json=body,
+                                headers={"Authorization": auth, "X-Ask-Madio": "1"})
+        try:
+            data = r.json()
+        except ValueError:
+            data = {}
+        return r.status_code, data
+    return call
+
+
+async def _ask_used_today(user: dict) -> int:
+    start = _ist_today().isoformat()
+    return await db.assistant_log.count_documents(
+        tenancy.scope({"user_id": user.get("id"), "kind": "ask", "at": {"$gte": start}}, "assistant_log", user))
+
+
+async def _ask_log(user: dict, row: dict) -> None:
+    import uuid
+    from datetime import datetime as _dt
+    from zoneinfo import ZoneInfo
+    doc = {"id": str(uuid.uuid4()), "user_id": user.get("id"), "user": user.get("name", ""),
+           "role": user.get("role", ""), "at": _dt.now(ZoneInfo("Asia/Kolkata")).replace(tzinfo=None).isoformat(timespec="seconds"),
+           **row}
+    try:
+        await db.assistant_log.insert_one(tenancy.stamp(doc, "assistant_log", user))
+    except Exception as e:  # the log must never be what stops an answer
+        logger.warning(f"assistant_log write failed: {e}")
+
+
+@api.get("/assistant/ask/status")
+async def ask_madio_status(user: dict = Depends(get_current_user)):
+    """Whether Ask MADIO can answer (the AI key is set), how many questions are left today, and the starter prompts."""
+    used = await _ask_used_today(user)
+    return {"ai": po_reader.ai_available(), "model": ask_madio.model(), "daily_limit": ask_madio.DAILY_LIMIT,
+            "used_today": used, "suggestions": ask_madio.SUGGESTIONS}
+
+
+@api.post("/assistant/ask")
+async def ask_madio_ask(payload: AskTurn, request: Request, user: dict = Depends(get_current_user)):
+    """One question to Ask MADIO. Reads only through the app's own API as the caller; never saves: a record to add
+    or change comes back in `actions` for the person to confirm (POST /assistant/apply)."""
+    question = payload.message.strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="Type or say a question")
+    if await _ask_used_today(user) >= ask_madio.DAILY_LIMIT:
+        return {"reply": f"You've asked {ask_madio.DAILY_LIMIT} questions today, which is the daily limit. It resets at midnight.",
+                "cards": [], "actions": [], "ai": True}
+    full = _is_promoter(user)
+    try:
+        out = await ask_madio.ask(question, payload.history, user, _ask_caller(request), full, _ist_today(),
+                                  page=payload.page, language=payload.language.strip())
+    except po_reader.ReadError as e:
+        await _ask_log(user, {"kind": "ask", "question": question[:500], "ok": False, "error": str(e)[:200]})
+        return {"reply": str(e), "cards": [], "actions": [], "ai": po_reader.ai_available()}
+    await _ask_log(user, {"kind": "ask", "question": question[:500], "ok": True, "tools": out["tools"][:20],
+                          "proposed": [f"{a['op']} {a['entity']}" for a in out["actions"]],
+                          "tokens_in": out["tokens_in"], "tokens_out": out["tokens_out"], "model": out["model"],
+                          "cost_inr": ask_madio.cost_inr(out["model"], out["tokens_in"], out["tokens_out"]),
+                          "page": payload.page[:200]})
+    return {"reply": out["reply"], "cards": out["cards"], "actions": out["actions"], "ai": True}
+
+
+@api.post("/assistant/apply")
+async def ask_madio_apply(payload: AskApply, request: Request, user: dict = Depends(get_current_user)):
+    """Saves one record the person confirmed on an Ask MADIO card, through that screen's own POST or PUT (so every
+    rule, permission and duplicate check there applies). Create and update only: nothing is ever deleted."""
+    try:
+        out = await ask_madio.apply(payload.action, user, _ask_caller(request), _is_promoter(user), _ist_today(),
+                                    confirm_new_lead=payload.confirm_new_lead)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    a = payload.action or {}
+    await _ask_log(user, {"kind": "apply", "entity": str(a.get("entity", ""))[:20], "op": str(a.get("op", ""))[:10],
+                          "record_id": ((out.get("card") or {}).get("id") or str(a.get("id") or ""))[:80],
+                          "ok": bool(out.get("ok")), "error": str(out.get("error") or "")[:200]})
+    return out
+
+
+@api.get("/assistant/log")
+async def ask_madio_log(limit: int = 200, user: dict = Depends(get_current_user)):
+    """The Ask MADIO log (who asked what, what was saved, rough AI cost). Administrators only."""
+    if user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Not permitted: administrators only")
+    rows = await db.assistant_log.find(tenancy.scope({}, "assistant_log", user), {"_id": 0, "tenant_id": 0}) \
+        .sort("at", -1).limit(max(1, min(int(limit or 200), 1000))).to_list(1000)
+    return {"rows": rows, "cost_inr": round(sum(float(r.get("cost_inr") or 0) for r in rows), 2)}
+
+
 @api.get("/voice/status")
 async def voice_lead_status(user: dict = Depends(get_current_user)):
     """Whether the note will be read by Claude (the company set ANTHROPIC_API_KEY) or by plain rules."""
@@ -43025,6 +43136,11 @@ async def _startup_upkeep_steps():
             db.inventory.create_index([("tenant_id", 1), ("vendor_code", 1)]))
     except Exception as e:
         logger.warning(f"Search indexes not created: {e}")
+    try:
+        # Ask MADIO (docs/ASK_MADIO.md): the per-person daily count and the admin's log, newest first.
+        await db.assistant_log.create_index([("tenant_id", 1), ("user_id", 1), ("at", -1)])
+    except Exception as e:
+        logger.warning(f"assistant_log index not created: {e}")
     try:
         # Hybrid fulfilment (docs/HYBRID_FULFILMENT.md): one row per order line; one bill per PO and vendor invoice.
         await asyncio.gather(
