@@ -14,6 +14,7 @@ jest.mock("@/components/TallyStockCompare", () => ({ __esModule: true, default: 
 jest.mock("@/components/stock/StockPictures", () => ({ __esModule: true, default: () => null }));
 jest.mock("@/components/stock/BulkPicturesDialog", () => ({ __esModule: true, default: () => null }));
 jest.mock("@/components/PicklistSelect", () => ({ __esModule: true, default: () => <select /> }));
+jest.mock("@/components/stock/CategoryPicker", () => ({ __esModule: true, default: () => <select /> }));
 jest.mock("@/context/AuthContext", () => ({ useAuth: () => ({ user: { id: "a1", role: "admin" }, canDo: () => true }) }));
 global.IS_REACT_ACT_ENVIRONMENT = true;
 

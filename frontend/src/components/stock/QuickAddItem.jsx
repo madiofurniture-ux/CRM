@@ -3,7 +3,7 @@ import { Camera, Images, Minus, Plus, X, Package } from "lucide-react";
 import { toast } from "sonner";
 import api from "@/lib/api";
 import { shrinkImage } from "@/lib/image";
-import PicklistSelect from "@/components/PicklistSelect";
+import CategoryPicker from "@/components/stock/CategoryPicker";
 
 // Quick add (docs/STOCK_QUICK_ADD.md): a short form for adding a stock item standing in front of it with a phone.
 // Photo first, then name, division, category, MRP, quantity and place; the code is given on save (docs/STOCK_SKU.md).
@@ -159,7 +159,7 @@ export default function QuickAddItem({ divisions = [], divisionLabel = "Division
             </div>
             <div>
               <label className={label}>Category</label>
-              <PicklistSelect list="inventory_categories" value={form.category} onChange={(v) => set({ category: v })}
+              <CategoryPicker division={form.division} value={form.category} onChange={(v) => set({ category: v })}
                               className={box} testId="qa-category" ariaLabel="Category" />
             </div>
           </div>

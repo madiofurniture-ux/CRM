@@ -503,6 +503,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   another category, each with a suggestion in the company's own names (`backend/stock_categories.py`: `suggest`, `own_name`,
   `acceptable`), and applies the ticked ones, bringing the `inventory_categories` list in step
   (`GET /inventory/categories/review`, `POST /inventory/categories/apply`). `StockCategoriesDialog`.
+  Adding one where stock is added ("Adding a category"): stock form and quick add use `components/stock/CategoryPicker.jsx`
+  (`GET|POST /stock-categories`, per-division lists in settings `stock_categories.by_division`, `stock_categories.division_key`);
+  stock add / edit grant adds; a save accepts the Master Data list + every division's list + the standard ones.
 - Price tags (`docs/PRICE_TAGS.md`): Inventory → Print price tags prints the listed items on A4, six to a page (picture, Product Code =
   `sku` (our stock code), Model No = `model_no` when different, Product Type = `name`, Material = `material_finish`, Dimensions = free-text `dimensions` else the `*_mm` sizes,
   Price = `mrp`; `backend/price_tags.py`, `POST /inventory/price-tags.pdf`; never the cost). Receive goods and Add from vendor document

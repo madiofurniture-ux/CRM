@@ -8,7 +8,7 @@ import { shrinkImage } from "@/lib/image";
 jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn(), post: jest.fn() } }));
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("@/lib/image", () => ({ shrinkImage: jest.fn() }));
-jest.mock("@/components/PicklistSelect", () => ({ __esModule: true,
+jest.mock("@/components/stock/CategoryPicker", () => ({ __esModule: true,
   default: ({ value, onChange, testId }) => (
     <select value={value} onChange={(e) => onChange(e.target.value)} data-testid={testId}>
       <option value="">—</option><option value="Sofas">Sofas</option><option value="Beds">Beds</option>

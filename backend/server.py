@@ -18303,6 +18303,10 @@ async def _check_picklists(collection: str, doc: dict, existing: dict | None, us
             continue
         lists = lists or await _picklists(user)
         allowed = lists[key]["values"]
+        if key == "inventory_categories" and allowed:
+            # A category a division's list holds, or a standard one, was chosen by the company (docs/STOCK_CATEGORIES.md).
+            allowed = [*allowed, *stock_categories.all_names(await _stock_category_lists(user)),
+                       *stock_categories.STANDARD]
         if allowed and value.lower() not in {v.lower() for v in allowed}:
             raise HTTPException(status_code=400, detail=(
                 f"“{value}” isn't in the {lists[key]['label'].lower()} list — pick one, or an admin can add it "
@@ -18425,6 +18429,67 @@ async def stock_categories_apply(payload: StockCategoryApply, user: dict = Depen
                                                  f"{len(by_category)} categories; list now {len(values)} values")
     return {"changed": changed, "categories": sorted(by_category, key=str.lower), "list": values[:300]}
 
+
+
+
+# ---------- Stock categories per division, added where stock is added (docs/STOCK_CATEGORIES.md "Adding a category") ----------
+class StockCategoryAdd(BaseModel):
+    name: str = Field(..., max_length=80)
+    division: str = Field("", max_length=60)
+
+
+async def _stock_category_lists(user: dict) -> dict:
+    doc = await db.settings.find_one(tenancy.scope({"key": "stock_categories"}, "settings", user), {"_id": 0}) or {}
+    return dict(doc.get("by_division") or {})
+
+
+async def _stock_categories_in_use(user: dict, division: str = "") -> list:
+    """The categories the company's stock carries now; with `division`, only that division's items."""
+    rows = await db.inventory.find(tenancy.scope({"category": {"$nin": [None, ""]}}, "inventory", user),
+                                   {"_id": 0, "category": 1, "division": 1}).to_list(50000)
+    key = stock_categories.division_key(division)
+    return stock_categories.merged(r.get("category") for r in rows
+                                   if not key or stock_categories.division_key(r.get("division")) == key)
+
+
+@api.get("/stock-categories")
+async def stock_categories_for_division(division: str = "", user: dict = Depends(get_current_user)):
+    """The categories offered on the stock form and phone quick add for a division, and whether this person may add one
+    (anyone who may add or edit stock)."""
+    roles = await _require_any_action("inventory", ("view", "create", "edit"), user)
+    saved, in_use, lists = await asyncio.gather(_stock_category_lists(user), _stock_categories_in_use(user, division),
+                                                _picklists(user))
+    company = lists["inventory_categories"]["values"]
+    return {"division": stock_categories.division_key(division),
+            "values": stock_categories.for_division(saved, division, in_use, company),
+            "can_add": any(perm.can(user, roles, "inventory", a) for a in ("create", "edit"))}
+
+
+@api.post("/stock-categories")
+async def stock_category_add(payload: StockCategoryAdd, user: dict = Depends(get_current_user)):
+    """Add a category to a division's list, right where stock is being added. Salesforce keeps product families to an
+    admin's picklist; Dynamics 365 lets the person filling an item create a category from its lookup. We follow
+    Dynamics: whoever may add or edit stock may add one, it is kept per division, and the admin still tidies it in
+    Inventory → Fix categories."""
+    await _require_any_action("inventory", ("create", "edit"), user)
+    name = stock_categories.clean_name(payload.name)
+    if not name or not re.search(r"[A-Za-z\u0900-\u0DFF]", name):
+        raise HTTPException(status_code=400, detail="Type a category name, like Sofas or Dining Chairs.")
+    async with _tenant_turn(_STOCK_CATEGORY_LOCKS, user):
+        saved, in_use = await asyncio.gather(_stock_category_lists(user),
+                                             _stock_categories_in_use(user, payload.division))
+        before = saved.get(stock_categories.division_key(payload.division) or "furniture") or []
+        saved, spelling = stock_categories.add(saved, payload.division or "Furniture", name, in_use)
+        await db.settings.update_one(
+            tenancy.scope({"key": "stock_categories"}, "settings", user),
+            {"$set": tenancy.stamp({"key": "stock_categories", "by_division": saved, "updated_at": now_iso()},
+                                   "settings", user)}, upsert=True)
+    added = spelling.lower() not in {v.lower() for v in before}
+    if added:
+        await _audit("stock_category_added", user, f"{spelling} ({payload.division or 'Furniture'})")
+    key = stock_categories.division_key(payload.division) or "furniture"
+    return {"name": spelling, "added": added, "division": key,
+            "values": stock_categories.for_division(saved, payload.division or "Furniture", in_use)}
 
 
 # ---------- Stock statuses: one list, older words tidied (docs/INVENTORY_REVAMP_PLAN.md step 3) ----------
