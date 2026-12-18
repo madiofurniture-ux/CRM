@@ -18349,7 +18349,7 @@ async def _doc_inbox_settings(user: dict) -> dict:
 
 
 async def _doc_inbox_reads_today(user: dict) -> int:
-    return await db.doc_inbox.count_documents(tenancy.scope({"created_at": {"$gte": lc.today_iso()}}, "doc_inbox", user))
+    return await db.doc_inbox.count_documents(tenancy.scope({"created_at": {"$gte": _ist_day_start_utc()}}, "doc_inbox", user))
 
 
 async def _doc_inbox_suggest(reading: dict, user: dict) -> tuple:
@@ -20564,6 +20564,14 @@ def _ist_today():
     from datetime import datetime as _dt
     from zoneinfo import ZoneInfo
     return _dt.now(ZoneInfo("Asia/Kolkata")).date()
+
+
+def _ist_day_start_utc() -> str:
+    """Today's IST midnight as a UTC ISO timestamp, to compare with stored now_iso() values (UTC). Comparing those
+    with a bare IST date string misses everything saved between midnight and 5:30 AM IST."""
+    from datetime import datetime as _dt, time as _time, timezone as _tz
+    from zoneinfo import ZoneInfo
+    return _dt.combine(_ist_today(), _time(0), tzinfo=ZoneInfo("Asia/Kolkata")).astimezone(_tz.utc).isoformat()
 
 
 async def _navaki_phones(user: dict) -> set:
@@ -26318,7 +26326,7 @@ def _ask_caller(request: Request):
 
 
 async def _ask_used_today(user: dict) -> int:
-    start = _ist_today().isoformat()
+    start = _ist_today().isoformat()   # assistant_log "at" is stored as IST wall-clock time
     return await db.assistant_log.count_documents(
         tenancy.scope({"user_id": user.get("id"), "kind": "ask", "at": {"$gte": start}}, "assistant_log", user))
 
