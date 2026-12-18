@@ -26355,6 +26355,13 @@ async def ask_madio_ask(payload: AskTurn, request: Request, user: dict = Depends
     except po_reader.ReadError as e:
         await _ask_log(user, {"kind": "ask", "question": question[:500], "ok": False, "error": str(e)[:200]})
         return {"reply": str(e), "cards": [], "actions": [], "ai": ask_madio.available()}
+    except Exception as e:  # never a bare 500: say what happened and keep the panel usable
+        logger.exception("Ask MADIO failed")
+        await _ask_log(user, {"kind": "ask", "question": question[:500], "ok": False,
+                              "error": f"{type(e).__name__}: {e}"[:200]})
+        return {"reply": "Ask MADIO hit a problem on our server and couldn't answer. It's been logged for a fix. "
+                         "Meanwhile you can search from the box at the top of the screen.",
+                "cards": [], "actions": [], "ai": ask_madio.available()}
     await _ask_log(user, {"kind": "ask", "question": question[:500], "ok": True, "tools": out["tools"][:20],
                           "proposed": [f"{a['op']} {a['entity']}" for a in out["actions"]],
                           "tokens_in": out["tokens_in"], "tokens_out": out["tokens_out"], "model": out["model"],
