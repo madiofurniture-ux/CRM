@@ -17,13 +17,17 @@ def item(sku, name, mrp, qty=1, **extra):
 
 
 def test_settings_defaults_and_checks():
-    assert S["bands"] == [100000.0, 150000.0, 200000.0] and S["target_margin_pct"] == 18 and S["margin_floor_pct"] == 10
+    assert S["bands"] == [100000.0, 150000.0, 200000.0] and S["discount_pct"] == 15 and S["max_discount_pct"] == 25
+    assert S["margin_floor_pct"] == 10 and S["recipes"] == ["dining", "bed", "sofa"]
     assert clr.clean_settings({"margin_floor_pct": "", "bands": [200000, 100000]})["bands"] == [100000, 200000]
     with pytest.raises(clr.ComboError):
-        clr.clean_settings({"margin_floor_pct": 30, "target_margin_pct": 20})
+        clr.clean_settings({"discount_pct": 30, "max_discount_pct": 20})
     with pytest.raises(clr.ComboError):
-        clr.clean_settings({"target_margin_pct": "lots"})
-    assert clr.clean_settings({"recipes": ["dining", "nope"]})["recipes"] == ["dining"]
+        clr.clean_settings({"discount_pct": "lots"})
+    assert clr.clean_settings({"discount_pct": 35})["max_discount_pct"] == 35      # most off follows a bigger discount
+    # Saved settings from before the MRP revamp: the old bedroom kind and target margin are dropped quietly.
+    old = clr.clean_settings({"recipes": ["dining", "bedroom", "nope"], "target_margin_pct": 18})
+    assert old["recipes"] == ["dining"] and "target_margin_pct" not in old
 
 
 def test_roles_sets_seats_and_sizes():
@@ -32,29 +36,45 @@ def test_roles_sets_seats_and_sizes():
     assert clr.role_of({"name": "King size hydraulic bed"}) == "Beds"
     assert clr.role_of({"name": "Bedside table"}) == "Side Tables"
     assert clr.role_of({"name": "Ortho mattress queen"}) == "Mattresses"
+    assert clr.role_of({"name": "Leather recliner 1 seater"}) == "Recliners"
+    assert clr.role_of({"name": "Marble centre table"}) == "Coffee Tables"
     assert clr.is_whole_set({"name": "Dining set 6 seater"}) and not clr.is_whole_set({"name": "Dining table 6 seater"})
     assert clr.seats_of({"name": "Marble dining table 4 seater"}, 6) == 4 and clr.seats_of({"name": "Round table"}, 6) == 6
     assert clr.size_of({"name": "Queen bed walnut"}) == "queen" and clr.size_of({"name": "Bed"}) == ""
 
 
-def test_offer_price_lands_under_a_band_and_keeps_the_floor():
-    # cost 70,000, list 1,30,000: target 18% -> 85,366 -> ₹84,999 under 1 lakh, saving 34.6%
-    o = clr.offer_price(130000, 70000, S)
-    assert o["price"] == 84999 and o["band"] == 100000 and o["band_label"] == "Under ₹1 lakh" and not o["stretched"]
-    # cost 84,000: target 1,02,439 is just over 1 lakh; 99,999 still clears the 10% floor (93,334) -> stretched
-    o = clr.offer_price(140000, 84000, S)
-    assert o["price"] == 99999 and o["stretched"]
-    # cost 92,000: 99,999 would break the floor (1,02,223) -> under 1.5 lakh instead
-    o = clr.offer_price(160000, 92000, S)
+def test_offer_price_comes_from_mrp():
+    # MRP 1,14,000 less 15% = 96,900 -> ₹95,999 under 1 lakh, whatever the landing cost
+    for cost in (0, 30000):
+        o = clr.offer_price(114000, cost, S)
+        assert o["price"] == 95999 and o["band"] == 100000 and o["band_label"] == "Under ₹1 lakh" and not o["stretched"]
+    # MRP 1,25,000: 15% off is 1,05,999, just over 1 lakh; 99,999 is 20% off, within the most off (25%) -> stretched
+    o = clr.offer_price(125000, 0, S)
+    assert o["price"] == 99999 and o["stretched"] and o["saving_pct"] == 20.0
+    # MRP 1,30,000: 99,999 would be 23% off but 1,09,999 is more than 8% over the band -> stays under 1.5 lakh
+    o = clr.offer_price(130000, 0, S)
+    assert o["price"] == 109999 and o["band"] == 150000 and not o["stretched"]
+    # MRP 2,40,000: 2,03,999 pulled to 1,99,999 under 2 lakh
+    assert clr.offer_price(240000, 0, S)["price"] == 199999
+    assert clr.offer_price(400000, 0, S) is None                       # above the top band
+
+
+def test_offer_price_keeps_the_lowest_margin_when_costs_are_known():
+    # cost 1,05,000: the 10% floor is 1,16,667, above 15% off MRP (1,09,999) -> lifted to 1,16,999, 10% saving
+    o = clr.offer_price(130000, 105000, S)
+    assert o["price"] == 116999 and o["price"] >= clr.price_at_margin(105000, 10, S) and o["saving_pct"] == 10.0
+    # cost 92,000 on MRP 1,25,000: 99,999 breaks the floor (1,02,223), so no pull under 1 lakh
+    o = clr.offer_price(125000, 92000, S)
     assert o["band"] == 150000 and o["price"] >= clr.price_at_margin(92000, 10, S)
-    assert clr.offer_price(400000, 300000, S) is None                 # above the top band
-    assert clr.offer_price(50000, 45000, S) is None                   # no real saving left at the floor
+    assert clr.offer_price(50000, 48000, S) is None                    # the floor is above MRP: no offer
 
 
 def test_margin_card():
     card = clr.margin_card(84999, 70000, S)
-    assert card["status"] == "ok" and 17 < card["net_pct"] < 18
+    assert card["status"] == "ok" and 17 < card["net_pct"] < 18 and card["discount_pct"] == 15
     assert clr.margin_card(80000, 75000, S)["status"] == "below"
+    unknown = clr.margin_card(84999, 0, S)
+    assert unknown["status"] == "unknown" and unknown["net_pct"] is None and unknown["cost"] is None
 
 
 def _stock():
@@ -64,11 +84,14 @@ def _stock():
              item("C3", "Tiny dining chair", 7000, qty=3),                     # not enough for six
              item("B1", "King bed Aria", 70000), item("M1", "King mattress ortho", 30000),
              item("M2", "Queen mattress", 25000), item("X1", "Dining set 4 seater", 50000),
-             item("S1", "Bedside table Aria", 8000, qty=2), item("NOC", "Dining table no cost", 40000)]
+             item("S1", "Bedside table Aria", 8000, qty=2), item("NOC", "Dining table no cost", 40000),
+             item("SF1", "Grey 3 seater sofa", 60000), item("R1", "Leather recliner 1 seater", 45000),
+             item("CT1", "Marble centre table", 20000)]
     positions = {i["sku"]: {"available": i["qty"]} for i in items}
     positions["C2"] = {"available": 2}                                         # four of six held by an order
-    costs = {"T1": 30000, "C1": 4000, "C2": 3500, "C3": 3000, "B1": 38000, "M1": 15000, "M2": 12000, "X1": 30000, "S1": 4000}
-    ages = {"T1": 400, "C1": 200, "B1": 30, "M1": 30, "S1": 30}
+    costs = {"T1": 30000, "C1": 4000, "C2": 3500, "C3": 3000, "B1": 38000, "M1": 15000, "M2": 12000, "X1": 30000, "S1": 4000,
+             "SF1": 30000, "CT1": 9000}
+    ages = {"T1": 400, "C1": 200, "B1": 30, "M1": 30, "S1": 30, "R1": 500}
     return clr.pieces(items, positions, S, ages), costs
 
 
@@ -77,22 +100,28 @@ def test_build_pairs_pieces_and_skips_what_does_not_fit():
     combos = clr.build(stock, costs, S)
     titles = [c["title"] for c in combos]
     dining = [c for c in combos if c["recipe"] == "dining"]
-    assert [c["parts"][1]["sku"] for c in dining] == ["C1"]                  # C2 has only two free, C3 three
+    assert [c["parts"][1]["sku"] for c in dining] == ["C1", "C1"]            # C2 has only two free, C3 three
     d = dining[0]
     assert d["title"] == "Walnut dining table 6 seater + 6 chairs" and d["pieces"] == 7 and d["list_total"] == 114000
-    assert d["price"] < 100000 and d["sets_free"] == 1 and d["age_days"] == 400
-    assert combos[0]["recipe"] == "dining"                                   # oldest stock first
+    assert d["price"] == 95999 and d["sets_free"] == 1 and d["age_days"] == 400   # 15% off MRP, rounded down
+    assert combos[0]["title"] == "Leather recliner 1 seater + centre table"   # oldest stock first: the recliner
     bed = next(c for c in combos if c["recipe"] == "bed")
     assert [p["sku"] for p in bed["parts"]] == ["B1", "M1"]                  # the queen mattress never goes on a king bed
-    assert not any("X1" in c["key"] or "NOC" in c["key"] for c in combos)    # a whole set, a piece without cost
-    assert all(c["margin_status"] == "ok" for c in combos) and "Bedroom set" in {c["name"] for c in combos}
+    assert not any("X1" in c["key"] for c in combos)                         # a whole set
+    # A piece without a landing price still makes a combo; its margin is not known.
+    noc = next(c for c in combos if "NOC" in c["key"])
+    assert noc["margin_status"] == "unknown" and noc["net_margin_pct"] is None and noc["cost"] == 0
+    sofas = [c for c in combos if c["recipe"] == "sofa"]
+    assert {c["parts"][0]["sku"] for c in sofas} == {"SF1", "R1"} and all(c["parts"][1]["sku"] == "CT1" for c in sofas)
+    assert {c["name"] for c in combos} == {"Dining set", "Bed + mattress", "Sofa or recliner + centre table"}
+    assert all(c["margin_status"] in ("ok", "unknown") for c in combos)
     assert "cost" not in clr.strip_cost(combos[0]) and len(titles) == len(set(c["key"] for c in combos))
 
 
 def test_min_age_keeps_only_old_stock():
     stock, costs = _stock()
     combos = clr.build(stock, costs, clr.clean_settings({"min_age_days": 100}))
-    assert {c["recipe"] for c in combos} == {"dining"}
+    assert {c["recipe"] for c in combos} == {"dining", "sofa"}
 
 
 def test_reconcile_inserts_updates_and_retires():
