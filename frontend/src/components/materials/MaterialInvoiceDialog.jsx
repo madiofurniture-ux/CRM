@@ -20,6 +20,7 @@ export default function MaterialInvoiceDialog({ division = "MAP", onClose, onDon
   const [plan, setPlan] = useState(null);
   const [head, setHead] = useState({});
   const [rows, setRows] = useState([]);
+  const [poComplete, setPoComplete] = useState(true);
   const [vendors, setVendors] = useState([]);
   const [stock, setStock] = useState([]);
 
@@ -65,7 +66,7 @@ export default function MaterialInvoiceDialog({ division = "MAP", onClose, onDon
         draft_id: plan.draft_id, vendor_id: head.vendor_id, vendor_name: head.vendor_name, vendor_gstin: plan.vendor_gstin || "",
         division: plan.division || division, invoice_no: head.invoice_no, invoice_date: head.invoice_date,
         po_id: plan.po?.id || "", po_reference: plan.po_reference || "", markup: plan.markup || null, note: head.note,
-        invoice_total: plan.grand_total ?? null,
+        invoice_total: plan.grand_total ?? null, po_complete: plan.po?.status === "Issued" && poComplete,
         lines: rows.map((r) => ({
           description: r.line.description, qty: +r.qty || 0, rate: r.line.rate, unit: r.unit, hsn: r.line.hsn,
           tax_pct: r.line.tax_pct, discount_pct: r.line.discount_pct, is_charge: r.line.is_charge,
@@ -132,6 +133,12 @@ export default function MaterialInvoiceDialog({ division = "MAP", onClose, onDon
           </div>
           <div className="flex flex-wrap gap-x-5 gap-y-1 text-sm text-[var(--ink-2)]">
             {plan.po && <span>Against PO <span className="font-medium">{plan.po.po_no}</span></span>}
+            {plan.po && plan.po.status === "Issued" && (
+              <label className="flex items-center gap-1" data-testid="mi-po-complete-row">
+                <input type="checkbox" checked={poComplete} onChange={(e) => setPoComplete(e.target.checked)} data-testid="mi-po-complete" />
+                This invoice brings in the rest of {plan.po.po_no} (mark it received)
+              </label>
+            )}
             {plan.grand_total != null && <span>Invoice total {inrFull(plan.grand_total)} (before GST {inrFull(plan.subtotal)})</span>}
             <span>Division {plan.division}</span>
           </div>

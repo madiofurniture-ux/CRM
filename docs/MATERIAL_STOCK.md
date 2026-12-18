@@ -35,6 +35,15 @@ name editable). Then **Add to stock**:
 **Undo** (Invoices tab, Stock edit grant) takes a wrongly loaded invoice back off the shelf with an Adjustment per
 line. It is refused once some of that material has been used or sold; items it made stay.
 
+### Against a purchase order
+
+When the invoice quotes a PO in the CRM, the receipt is linked to it and the PO remembers it: **Receive goods** on
+that PO is refused (the goods are in stock already). If the PO is Issued, **This invoice brings in the rest of the
+PO** (ticked by default) marks it Received and closes its goods receipt, so it stops showing as stock on its way.
+Undoing the receipt takes it off the PO and, if it completed the PO, puts the PO and its goods receipt back as they
+were. A PO already partly received with Receive goods can't take an invoice here (finish it there, or save the
+invoice without the PO).
+
 ## 2. Material used on a project
 **Record material used** (on this screen, or the project page's **Material used** card): project, date, note, and
 each item with how much went. Not more than is on hand. Each line is an **Issue** with `project_use: true`,

@@ -109,6 +109,30 @@ API:
 
 It needs Stock edit rights, plus Stock create rights to make new items.
 
+### Topping up existing stock, the multiplier and unit conversion (2026-12-13)
+
+- **Average landing price.** A line received into an item that is already in stock moves the item's landing price to
+  the average of what was on hand and what arrived (`material_stock.average_cost`, as MAP material receipts do), and its
+  margin follows. Before, a top-up kept the item's old landing price, so margins and stock value drifted from what the
+  stock really cost. The Receipt movement carries the landing price per stock unit (`unit_cost`).
+- **The multiplier.** MRP = landing price × the multiplier (1 to 20, rounded up to the next ₹100) for every new item,
+  as before. Ticking **Also re-price existing items** applies it to the items this receipt tops up as well, on their
+  new average landing price; each change is in the item's history and listed back (`repriced_items`). Unticked, an
+  existing item's MRP is never touched.
+- **Ordered in one unit, stocked in another.** Each line has "×" (stock units in one ordered unit: 1 box = 4 chairs,
+  1 tonne = 40 bags) and the stock unit. Received quantities on the PO stay in the ordered unit; stock goes up by
+  qty × the factor, at landing ÷ the factor each, and a new item is made in the stock unit. Both are kept on the line,
+  so the next receipt uses them without asking (`per_unit`, `stock_unit`).
+- **Match by name.** With no same-model item, the plan suggests an item of the PO's division with the same name (MAP
+  materials have no model numbers).
+- **A PO loaded from the vendor's invoice in Materials** (docs/MATERIAL_STOCK.md) can't be received here as well: the
+  dialog says which receipt loaded it and the server refuses (409). Before, only a note warned about counting twice.
+
+**Dynamics 365 / Salesforce.** Dynamics 365 Supply Chain posts a product receipt against the PO line, converts the
+purchase unit to the inventory unit with a unit conversion, and values stock at moving average (or standard) cost;
+the sales price is kept separately in trade agreements. Here the conversion and moving average follow Dynamics; the
+multiplier stays as MADIO prices today (MRP from landing). Salesforce has no receiving or inventory of its own.
+
 ## Sign-off on a large purchase order
 A PO whose payable total is above the sign-off limit (`lifecycle.PO_APPROVAL_AMOUNT`, ₹1,00,000) carries
 `approval: "pending"`: it can be saved as Draft but not Issued. The PO form shows a **Needs sign-off** banner with
