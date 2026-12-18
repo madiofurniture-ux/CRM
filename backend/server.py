@@ -42024,6 +42024,103 @@ async def _portal_enquiry_save(c: dict, row: dict, viewer: dict, writer: dict, k
 
 
 # ══════════════════════════════════════════════════════════════════
+# Website enquiries into leads (docs/WEB_ENQUIRIES.md). Rules: web_enquiry.py.
+# ══════════════════════════════════════════════════════════════════
+import web_enquiry as webq  # noqa: E402
+
+_WEBQ_LIMIT = webq.RateLimit()
+
+
+def _webq_writer(tenant_id: str) -> dict:
+    return {"id": "website", "name": "Website", "username": "website", "tenant_id": tenant_id, "role": "admin"}
+
+
+async def _webq_settings(user: dict) -> dict:
+    return await db.settings.find_one(tenancy.scope({"key": webq.SETTINGS_KEY}, "settings", user), {"_id": 0}) or {}
+
+
+def _webq_out(row: dict) -> dict:
+    token = row.get("token") or ""
+    return {"enabled": bool(row.get("enabled")), "assign_to": row.get("assign_to") or "",
+            "default_division": row.get("default_division") or "", "token": token,
+            "path": f"/api/public/web-enquiry/{token}" if token else "", "received": int(row.get("received") or 0),
+            "last_at": row.get("last_at") or ""}
+
+
+@api.get("/web-enquiries/settings")
+async def web_enquiry_settings(user: dict = Depends(require_admin)):
+    return _webq_out(await _webq_settings(user))
+
+
+@api.put("/web-enquiries/settings")
+async def web_enquiry_settings_save(payload: dict, user: dict = Depends(require_admin)):
+    """Admin: switch website enquiries on or off, who gets them, the division when the form doesn't say, and
+    `new_key: true` to replace the address (the old one stops working at once)."""
+    current = await _webq_settings(user)
+    data = webq.clean_settings(payload, current)
+    await db.settings.update_one(tenancy.scope({"key": webq.SETTINGS_KEY}, "settings", user),
+                                 {"$set": tenancy.stamp({"key": webq.SETTINGS_KEY, **data, "updated_at": now_iso(),
+                                                         "updated_by": user.get("name", "")}, "settings", user)},
+                                 upsert=True)
+    await record_activity("settings", webq.SETTINGS_KEY, "update", user,
+                          after={k: data[k] for k in ("enabled", "assign_to", "default_division")},
+                          note="New website address made" if data["token"] != current.get("token") else "")
+    return _webq_out({**current, **data})
+
+
+@api.post("/public/web-enquiry/{key}")
+async def public_web_enquiry(key: str, request: Request):
+    """The company website's enquiry form (JSON or an ordinary form post). A note on an open lead on the same number
+    in that division, else a new lead with Source Website. Salesforce: Web-to-Lead; Dynamics: Customer Insights
+    marketing forms."""
+    if not key or len(key) < 16:
+        raise HTTPException(status_code=404, detail="Not found")
+    row = await db.settings.find_one({"key": webq.SETTINGS_KEY, "token": key}, {"_id": 0})
+    if not row or not row.get("enabled"):
+        raise HTTPException(status_code=404, detail="Not found")
+    if not _WEBQ_LIMIT.allow(_client_ip(request)):
+        raise HTTPException(status_code=429, detail="Too many enquiries from here; please call us instead")
+    fields = webq.parse_body(await request.body(), request.headers.get("content-type", ""))
+    if webq.is_bot(fields):
+        return {"ok": True}
+    try:
+        f = webq.clean(fields)
+    except webq.WebEnquiryError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    writer = _webq_writer(row.get("tenant_id") or DEFAULT_TENANT)
+    profile = await _get_business_profile(writer)
+    division = webq.division_for(f"{f['interested_in']} {f['subject']}", profile.get("divisions") or [],
+                                 row.get("default_division") or "")
+    note = webq.note_text(f)
+    entry = {"at": now_iso(), "by": "Website", "kind": "note", "text": note}
+    found = await _open_leads_by_phone(f["phone"], writer, divisions=[division] if division else None)
+    if found:
+        await db.leads.update_one(tenancy.scope({"id": found[0]["id"]}, "leads", writer), {"$push": {"log": entry}})
+        await record_activity("lead", found[0]["id"], "update", writer, note="Website enquiry again")
+    else:
+        lead = {"id": new_id(), "created_at": now_iso(), "date": lc.today_iso(), "name": f["name"], "phone": f["phone"],
+                "phone_country_code": "+91", "email": f["email"], "source": "Website", "reference": "Website",
+                "stage": "New", "follow_up_date": "", "value": 0, "remarks": note,
+                "assigned_to": row.get("assign_to") or "", "division": division,
+                "divisions": [division] if division else [], "web_form": f["form"],
+                "web_tracking": f["tracking"], "log": [entry]}
+        await _link("leads", lead, writer)
+        stamp_fy(lead, "leads")
+        tenancy.stamp(lead, "leads", writer)
+        await _lead_response_start(lead, writer)
+        await db.leads.insert_one(dict(lead))
+        lead.pop("_id", None)
+        await record_activity("lead", lead["id"], "create", writer, after={"source": "Website"}, note=note)
+        try:
+            await run_stage_automation("leads", None, lead, writer, created=True)
+        except Exception:                           # a flow's failure never loses the enquiry
+            logging.getLogger(__name__).exception("lead automation after website enquiry")
+    await db.settings.update_one({"key": webq.SETTINGS_KEY, "token": key},
+                                 {"$inc": {"received": 1}, "$set": {"last_at": now_iso()}})
+    return {"ok": True}                            # the same answer either way: says nothing about who already enquired
+
+
+# ══════════════════════════════════════════════════════════════════
 # Payment reminders (docs/PAYMENT_REMINDERS.md). Rules: payment_reminders.py.
 # ══════════════════════════════════════════════════════════════════
 async def _reminder_settings(user: dict) -> dict:
