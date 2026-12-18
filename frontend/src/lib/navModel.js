@@ -51,20 +51,43 @@ export const FOLDED_BY_DEFAULT = ["insights", "people", "setup"];
 // as their saved landing page, still reaches the page itself.
 export const HIDDEN_FROM_SIDEBAR = ["alerts", "tasks", "meetplan", "followups", "work-schedule"];
 
-// The phone / tablet bottom bar: the first four pages here that the person can open, most used first. A sales login
-// gets Home, Leads, Store Walk, Quotes; an accounts login Home, Outstanding, Invoices, Payments.
+// The phone / tablet bottom bar (Salesforce-style: a few tabs per role, everything else under Menu).
+// 1. An admin can pick a Role's phone tabs on Roles & Permissions (role.mobile_tabs, up to four).
+// 2. Otherwise the tab set that fits what the person opens: owners (admin) get Home, Approvals, Quotes, Outstanding;
+//    sales Home, Leads, Store walk, Quotes; accounts Home, Outstanding, Invoices, Payments; stock Home, Stock,
+//    Goods in, Transfers; delivery Home, Orders, Challans, Service. The set with most pages the person may open wins.
+// 3. Short of four, the rest come from QUICK_IDS.
+export const TAB_SETS = {
+  owner: ["dashboard", "approvals", "quotes", "outstanding"],
+  sales: ["dashboard", "leads", "store-walk", "quotes"],
+  accounts: ["dashboard", "outstanding", "invoice-gen", "finance-payments"],
+  stock: ["dashboard", "inventory", "goods-receipts", "stock-transfers"],
+  delivery: ["dashboard", "sales", "delivery-challans", "service"],
+};
 export const QUICK_IDS = ["dashboard", "leads", "store-walk", "quotes", "outstanding", "invoice-gen", "finance-payments",
-  "expenses", "tasks", "projects", "daily-planner"];
+  "inventory", "sales", "expenses", "tasks", "projects", "daily-planner"];
 export const QUICK_LABELS = {
   dashboard: "Home", "store-walk": "Store walk", "invoice-gen": "Invoices", "finance-payments": "Payments",
-  expenses: "Requests", "daily-planner": "My day", quotes: "Quotes",
+  expenses: "Requests", "daily-planner": "My day", quotes: "Quotes", approvals: "Approvals", inventory: "Stock",
+  "goods-receipts": "Goods in", "stock-transfers": "Transfers", sales: "Orders", "delivery-challans": "Challans",
+  service: "Service",
 };
+export const MAX_PHONE_TABS = 4;
 
-/** Up to `n` bottom-bar pages for this person, in QUICK_IDS order. */
-export function quickItems(isVisible, n = 4, nav = NAV) {
+/** Up to `n` bottom-bar pages for this person: their Role's own phone tabs if an admin picked them, else the tab set
+ * that fits what they open (TAB_SETS), topped up from QUICK_IDS. Only pages the person may open. */
+export function quickItems(isVisible, n = MAX_PHONE_TABS, nav = NAV, { roleTabs = [], isAdmin = false } = {}) {
   const byId = Object.fromEntries(nav.map((i) => [i.id, i]));
-  return QUICK_IDS.map((id) => byId[id]).filter((i) => i && isVisible(i)).slice(0, n)
-    .map((i) => ({ ...i, short: QUICK_LABELS[i.id] || i.label }));
+  const ok = (id) => Boolean(byId[id]) && isVisible(byId[id]);
+  const pick = (ids) => [...new Set(ids)].filter(ok).slice(0, n);
+  let ids = pick(Array.isArray(roleTabs) ? roleTabs : []);
+  if (!ids.length) {
+    const order = isAdmin ? ["owner", "sales", "accounts", "stock", "delivery"] : ["sales", "accounts", "stock", "delivery"];
+    let best = order[0];
+    order.forEach((k) => { if (pick(TAB_SETS[k]).length > pick(TAB_SETS[best]).length) best = k; });
+    ids = pick([...TAB_SETS[best], ...QUICK_IDS]);
+  }
+  return ids.map((id) => ({ ...byId[id], short: QUICK_LABELS[id] || byId[id].label }));
 }
 
 // nav.js `app` group -> section, for a page that is not listed above.

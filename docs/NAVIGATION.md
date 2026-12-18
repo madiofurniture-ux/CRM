@@ -222,3 +222,16 @@ How others do it:
 - **Dynamics 365:** each app module's site map shows only the areas for that role, plus "Recent" and "Pinned" lists.
 - **MADIO:** roles already trim the list (like Salesforce profiles / Dynamics security roles); instead of asking an admin
   to curate nav items, the menu learns each person's regular pages from use, and search covers the rest.
+
+## Phone tabs per role (Dec 2026)
+
+On phones and portrait tablets the bottom bar holds four tabs and Menu (everything else, with search).
+- An admin can pick a Role's four tabs on **Roles & Permissions → Phone tabs** (`role.mobile_tabs`, cleaned to up to
+  four page ids on the server). A tab the person can't open is skipped.
+- Left blank, the tabs come from the set that fits what the person opens (`TAB_SETS` in `lib/navModel.js`):
+  owners (admin) Home, Approvals, Quotes, Outstanding; sales Home, Leads, Store walk, Quotes; accounts Home,
+  Outstanding, Invoices, Payments; stock Home, Stock, Goods in, Transfers; delivery Home, Orders, Challans, Service.
+
+How others do it: Salesforce mobile lets the admin set the navigation items per profile, with "More"/Menu for the
+rest; Dynamics 365 mobile follows the app's site map per security role. Here the admin's pick is optional because a
+sensible set is chosen from the Role's access.
