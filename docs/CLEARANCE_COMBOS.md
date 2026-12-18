@@ -10,25 +10,31 @@ themselves up to date. Screen: **Catalogues → Clearance combos** (`/catalogues
 |---|---|
 | Dining set | a dining table + its chairs (seats read from "6 seater", default 6) |
 | Bed with mattress | a bed + a mattress of the same size (king, queen, double, single) |
-| Sofa with coffee table | a sofa + a coffee table |
-| Bedroom set | a bed + a mattress of the same size + 2 side tables |
+| Sofa or recliner with centre table | a sofa or a recliner + a centre (coffee) table |
+
+(Dec 18: the "Bedroom set" kind was taken out on Jags' ask; saved bedroom combos turn **Dropped**.)
 
 Pieces are Furniture inventory items that are free to sell (on hand − held by orders), In Stock or Display, with an MRP
-and a landing price. Categories come from `stock_categories.suggest`. An item that is already a whole set ("dining set",
-"table with 6 chairs") is left out. Each anchor (table, bed, sofa) is paired with up to two partners that fit best: same
+(a landing price is not needed). Categories come from `stock_categories.suggest`. An item that is already a whole set ("dining set",
+"table with 6 chairs") is left out. Each anchor (table, bed, sofa or recliner) is paired with up to two partners that fit best: same
 model words, same size, same store. The oldest piece decides the combo's age, and the list shows oldest first.
 
 ## Price
 
-1. Landing cost of the pieces × quantities.
-2. Price at the target margin: `cost / (1 − target − commission% − delivery%)`, never above the list total.
-3. Rounded down to …999 under the band it falls in. If it is at most 8% above a band and `band − 1` still keeps the
-   lowest margin, it is pulled under that band (`stretched`).
-4. Never below the lowest allowed margin. A combo above the top band, or saving less than the smallest saving worth
-   offering, is not made.
+Combos are priced from MRP (Jags, Dec 18).
 
-Defaults (admin can change them in **Margins & bands**): target 18%, lowest 10%, commission 0%, delivery 0%, saving at
-least 5%, any stock age, bands ₹1 lakh / ₹1.5 lakh / ₹2 lakh, all four kinds, rebuild on its own.
+1. MRP total of the pieces × quantities (before GST).
+2. Less the clearance discount: `MRP × (1 − discount%)`, rounded down to …999.
+3. If it is at most 8% above a band and `band − 1` is still within the most off MRP (and the lowest margin, below), it
+   is pulled under that band (`stretched`).
+4. When every piece has a landing price, never below the lowest allowed margin:
+   `cost / (1 − lowest − commission% − delivery%)`. Pieces without a landing price still make combos; their margin shows
+   as not known to landing-price holders.
+5. A combo above the top band, or saving less than the smallest saving worth offering, is not made.
+
+Defaults (admin can change them in **Margins & bands**): 15% off MRP, at most 25% off MRP, lowest margin 10%,
+commission 0%, delivery 0%, saving at least 5%, any stock age, bands ₹1 lakh / ₹1.5 lakh / ₹2 lakh, all three kinds,
+rebuild on its own. A saved "target margin" from before Dec 18 is ignored.
 
 ## Keeping itself current
 

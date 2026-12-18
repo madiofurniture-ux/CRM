@@ -42113,7 +42113,9 @@ async def _clearance_margin(combos: list, user: dict) -> None:
     costs = {i["sku"]: lc.money(i.get("cost")) async for i in
              db.inventory.find(tenancy.scope({"sku": {"$in": skus}}, "inventory", user), {"_id": 0, "sku": 1, "cost": 1})}
     for c in combos:
-        cost = sum(costs.get(p["sku"], 0) * lc.money(p.get("qty")) for p in c.get("parts") or [])
+        parts = c.get("parts") or []
+        known = bool(parts) and all(costs.get(p["sku"], 0) > 0 for p in parts)
+        cost = sum(costs.get(p["sku"], 0) * lc.money(p.get("qty")) for p in parts) if known else 0.0
         c["margin"] = clr.margin_card(lc.money(c.get("price")), cost, settings)
 
 
