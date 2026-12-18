@@ -37,6 +37,7 @@ const Quotes = lazyRetry(() => import("@/pages/Quotes"));
 const Sales = lazyRetry(() => import("@/pages/Sales"));
 const DeliveryChallans = lazyRetry(() => import("@/pages/DeliveryChallans"));
 const EWayBills = lazyRetry(() => import("@/pages/EWayBills"));
+const BillMatching = lazyRetry(() => import("@/pages/BillMatching"));
 const Visitors = lazyRetry(() => import("@/pages/Visitors"));
 const Calls = lazyRetry(() => import("@/pages/Calls"));
 const WhatsAppInbox = lazyRetry(() => import("@/pages/WhatsAppInbox"));
@@ -329,6 +330,7 @@ function App() {
           <Route path="/finance/pnl" element={<ProtectedRoute page="pnl"><Layout><ProfitLoss /></Layout></ProtectedRoute>} />
           <Route path="/cashbook" element={<ProtectedRoute page="cashbook"><Layout><Cashbook /></Layout></ProtectedRoute>} />
           <Route path="/finance/tally" element={<ProtectedRoute page="cashbook"><Layout><TallyLedger /></Layout></ProtectedRoute>} />
+          <Route path="/finance/matching" element={<ProtectedRoute page="cashbook"><Layout><BillMatching /></Layout></ProtectedRoute>} />
           <Route path="/meets" element={<ProtectedRoute page="meetplan"><Layout><Meets /></Layout></ProtectedRoute>} />
 
           {/* Recovered parity modules */}
