@@ -186,3 +186,20 @@ test("the GST row shows the rate at 18% and only the amount at a negotiated rate
   expect($("[data-testid=quote-lines-totals]").textContent).not.toContain("9%");
   expect($("[data-testid=quote-lines-totals]").textContent).toContain("5,130");
 });
+
+test("Copy opens the copy dialog, makes the new quotation and opens it; Details shows where a copy came from", async () => {
+  const copy = { ...CONTEXT, quote: { ...CONTEXT.quote, id: "Q1", copied_from_id: "Q0" },
+                 copied_from: { id: "Q0", quote_no: "AF-0", customer: "ZZ Ravi" } };
+  api.get.mockResolvedValue({ data: copy });
+  api.post.mockResolvedValue({ data: { id: "Q9", quote_no: "AF-9" } });
+  mockSearch = new URLSearchParams("tab=details");                                     // the open tab lives in ?tab=
+  await mount();
+  await act(async () => { $("[data-testid=quote-page-copy]").click(); });
+  expect($("[data-testid=quote-copy-dialog]").textContent).toContain("Same customer (ZZ Ravi)");
+  await act(async () => { $("[data-testid=quote-copy-save]").click(); });
+  expect(api.post).toHaveBeenCalledWith("/quotes/Q1/copy", {});
+  expect(mockNavigate).toHaveBeenCalledWith("/quotes/Q9");
+  const from = $("[data-testid=quote-copied-from]");
+  expect(from.textContent).toBe("AF-0 (ZZ Ravi)");
+  expect(from.querySelector("a").getAttribute("href")).toBe("/quotes/Q0");
+});

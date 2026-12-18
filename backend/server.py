@@ -27968,7 +27968,15 @@ async def quote_context(quote_id: str, user: dict = Depends(get_current_user)):
                    "open_in_division": sum(1 for r in open_rows if lc.deal_key(r) == lc.deal_key(q)),
                    "division": q.get("division") or "", "primary_id": effective}
     insight = await _quote_insight(q, customer, sale, user)
-    return {**view, "sale": sale or None, "primary": primary, **insight,
+    copied_from = None
+    if q.get("copied_from_id"):
+        # The quotation this one was copied from: opened when the person may open it, else just its number.
+        try:
+            orig = await _quote_or_404(q["copied_from_id"], user)
+            copied_from = {"id": orig["id"], "quote_no": orig.get("quote_no", ""), "customer": orig.get("customer", "")}
+        except HTTPException:
+            copied_from = {"id": "", "quote_no": q.get("copied_from_no", ""), "customer": ""}
+    return {**view, "sale": sale or None, "primary": primary, **insight, "copied_from": copied_from,
             "customer": customer, "records": records, "deal": deal,
             "reference_link": reference_link, "trace": trace,
             "totals_by_kind": {k: len(v) for k, v in records.items()},
@@ -29023,6 +29031,122 @@ async def quote_revise(quote_id: str, user: dict = Depends(get_current_user)):
     out["derived_status"] = lc.quote_status(out)
     await record_activity("quote", quote_id, "revise", user,
                           before={"version": cur}, after={"version": new_version})
+    return out
+
+
+# ── Copy a quotation (docs/QUOTATIONS.md "Copying a quotation") ──
+# Salesforce's Clone with related and Dynamics 365's Copy quote: a new quotation that starts from an existing one, with
+# its own number, today's date and its own validity. Revise stays the way to change an offer already sent (same number,
+# next version). The copy takes the lines (pictures, specs, discounts, sizes) and the pricing set-up; it takes nothing
+# that belongs to the old deal's history: no order, payments, approval, follow-ups, shares, files or versions. It keeps a
+# "copied from" link back. Stock limits apply as on any new quotation, and only selling figures leave the route.
+QUOTE_COPY_KEEP = ("division", "mode", "remarks", "terms", "tax_pct", "discount", "transport", "extra", "print_layout",
+                   "template_id", "layout_config", "sections", "line_items")
+# Who it is for: kept for the same customer, taken from the other customer's card otherwise.
+QUOTE_COPY_CUSTOMER = ("customer_id", "contact_id", "customer", "phone", "reference", "reference_type", "reference_id",
+                       "architect_id", "architect_name", "gst_type", "gstin", "gst_legal_name", "place_of_supply",
+                       "is_igst")
+# The deal it sits in: kept only while the copy is another option for the same open deal (same customer, no order yet).
+QUOTE_COPY_DEAL = ("lead_id", "project_id")
+# Set by Save totals only (normalize_quote_template drops them from a create), so written straight after the copy is made.
+QUOTE_COPY_PRICING = ("discount_pct", "deal_price", "deal_price_basis")
+# A line's own bookkeeping that a copy starts afresh; the site links (a D&W opening, a finish selection) stay only in the
+# same deal, since another customer's or another order's openings are not these.
+QUOTE_COPY_LINE_DROP = ("_id", "tenant_id", "id", "quote_id", "version", "created_at", "updated_at", "origin_line_id",
+                        "hand_code")
+QUOTE_COPY_SITE_LINKS = ("opening_id", "finish_selection_id")
+
+
+async def _copy_target_customer(customer_id: str, user: dict) -> dict:
+    """The other customer a copy is for, from this company's customers (another company's id reads as not found)."""
+    cust = await db.customers.find_one(tenancy.scope({"id": customer_id}, "customers", user),
+                                       {"_id": 0, "id": 1, "name": 1, "phone": 1, "company": 1})
+    if not cust:
+        raise HTTPException(status_code=404, detail="That customer isn't here. Pick one from the list.")
+    return cust
+
+
+def _copy_quote_fields(src: dict, other_customer: dict | None, same_deal: bool) -> dict:
+    """What the new quotation is made with: the offer's shape, who it is for and (in the same deal) where it sits."""
+    base = {k: copy.deepcopy(src[k]) for k in QUOTE_COPY_KEEP if src.get(k) not in (None, "")}
+    if other_customer is None:
+        base.update({k: src[k] for k in QUOTE_COPY_CUSTOMER if src.get(k) not in (None, "")})
+        if same_deal:
+            base.update({k: src[k] for k in QUOTE_COPY_DEAL if src.get(k)})
+    else:
+        base.update({"customer_id": other_customer["id"],
+                     "customer": other_customer.get("name") or other_customer.get("company") or "",
+                     "phone": other_customer.get("phone") or ""})
+    base["date"] = lc.today_iso()
+    base.setdefault("customer", src.get("customer") or "")
+    return base
+
+
+def _copy_quote_line(line: dict, quote_id: str, same_deal: bool, created_at: str) -> dict:
+    out = {k: copy.deepcopy(v) for k, v in line.items() if k not in QUOTE_COPY_LINE_DROP}
+    if not same_deal:
+        for k in QUOTE_COPY_SITE_LINKS:
+            out.pop(k, None)
+    out.update({"id": new_id(), "quote_id": quote_id, "version": 1, "created_at": created_at})
+    return out
+
+
+@api.post("/quotes/{quote_id}/copy")
+async def quote_copy(quote_id: str, payload: dict | None = None, user: dict = Depends(get_current_user)):
+    """Start a new quotation from this one (docs/QUOTATIONS.md "Copying a quotation").
+
+    Body (optional): `customer_id` — make the copy for another customer; left out, it is for the same one. Needs the
+    quotation's view grant and the quotes create grant in its division. The copy is the caller's (Prepared by), dated
+    today, with the division's validity, stage back to the start, unapproved (its discount is checked again), and
+    `copied_from_id` / `copied_from_no` pointing back. Its stock lines are checked against what is free before anything
+    is written."""
+    src = await _quote_or_404(quote_id, user, "view")
+    await _require_permission("quotes", "create", user)
+    wanted = str((payload or {}).get("customer_id") or "").strip()
+    other = await _copy_target_customer(wanted, user) \
+        if wanted and wanted != str(src.get("customer_id") or "") else None
+    won = await _quote_sale(quote_id, user)
+    same_deal = other is None and not won           # another option on the same open deal
+
+    version = int(src.get("version") or 1)
+    lines = [l for l in await _quote_lines(quote_id, user) if int(l.get("version") or 1) == version]
+    if not src.get("sections"):
+        await _refuse_quote_over_stock(lines, [], src.get("division", ""), user)
+
+    made = await _QUOTE_CRUD["create"](QuoteCreate(**_copy_quote_fields(src, other, same_deal)), user=user)
+    new_qid = made["id"]
+    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+    start = _dt.now(_tz.utc)      # one microsecond apart, so the copy lists its lines in the same order
+    copies = [_copy_quote_line(l, new_qid, same_deal, (start + _td(microseconds=i)).isoformat())
+              for i, l in enumerate(lines)]
+    for c in copies:
+        tenancy.stamp(c, "quote_lines", user)
+    if copies:
+        await db.quote_lines.insert_many(copies)
+    costing = await _quote_costing(quote_id, user)
+    if costing.get("markup"):
+        await _save_costing(new_qid, user, {"markup": costing["markup"]})   # how its vendor rates are marked up
+    owned = tenancy.scope({"id": new_qid}, "quotes", user)
+    await db.quotes.update_one(owned, {"$set": {
+        **{k: src[k] for k in QUOTE_COPY_PRICING if src.get(k) not in (None, "")},
+        "priced_by_lines": bool(src.get("priced_by_lines") or copies),
+        "copied_from_id": quote_id, "copied_from_no": src.get("quote_no", ""),
+    }})
+    out = await _refresh_quote_totals(new_qid, user) or await db.quotes.find_one(owned, {"_id": 0})
+    await _sync_quote_opportunity(out, user)
+    src_no, new_no = src.get("quote_no", ""), out.get("quote_no", "")
+    who = f" for {out.get('customer')}" if other else ""
+    await record_activity("quote", new_qid, "copy", user, after={"copied_from_id": quote_id, "copied_from_no": src_no},
+                          note=f"Copied from {src_no}{who} ({len(copies)} line{'s' if len(copies) != 1 else ''})")
+    await record_activity("quote", quote_id, "copied_to", user, after={"copy_id": new_qid, "copy_no": new_no},
+                          note=f"Copied to {new_no}{who}")
+    for qid, text in ((new_qid, f"Copied from {src_no}{who}"), (quote_id, f"Copied to {new_no}{who}")):
+        # On each quotation's Activity timeline (log kind "copy"; not follow-up: operations.NOT_ACTIVITY_KINDS).
+        await db.quotes.update_one(tenancy.scope({"id": qid}, "quotes", user), {"$push": {"log": {
+            "at": now_iso(), "by": user.get("name", ""), "by_id": user.get("id", ""), "text": text, "kind": "copy"}}})
+    out = await db.quotes.find_one(owned, {"_id": 0})
+    out["derived_status"] = lc.quote_status(out)
+    out["copied_lines"] = len(copies)
     return out
 
 

@@ -352,6 +352,32 @@ Tests: `backend/tests/test_quote_line_remove_by_editors.py`.
 
 "Revise" copies the lines into a new version. The quotation number then reads `AF-2610-182 /1` on the screen and the PDF (`_quote_display_no`).
 
+## Copying a quotation (2026-12-18)
+
+**Copy** on the quotation page starts a **new quotation** from an existing one (Salesforce's *Clone with related*,
+Dynamics 365's *Copy quote*). Revise stays the way to change an offer already sent: same number, next version.
+`POST /quotes/{id}/copy` (`quote_copy`), body `{customer_id}` optional. It needs the quotation in reach (view) and the
+quotes **create** grant; another company's quotation reads as not found.
+
+- **Carried over:** the current version's lines (pictures, specs, sizes, line discounts, behaviour), division, terms and
+  remarks, GST rate, discount (₹ and %), deal price, transport, the per-quotation extras, print layout, Quote Builder
+  sections and layout, and the D&W vendor markup. Landing prices on the lines stay server-side and are hidden from
+  Roles without "Can see landing price", as on any quotation.
+- **Starts fresh:** a new number, today's date, the division's validity, stage back to the start, version 1, approval
+  checked again from the discount, Prepared by = whoever copies it, no cash/bank split, no team credit, no follow-up
+  log or confidence, no order, payments, files or referral share.
+- **Same customer:** customer, contact, referral / architect and GST details are kept. The lead and project are kept
+  only while the original has no order, so the copy is another option on the same deal; once the original became an
+  order, the copy is not tied to that deal (no project, no D&W opening links) and, like any new quotation, joins the
+  customer's open lead or gets a new one (`_quote_parent_lead`).
+- **Another customer** (picked in the dialog): name and phone come from their card, GST from their card; the referral,
+  project and D&W opening / finish links are left off, and the copy joins that customer's open lead or a new one.
+- **Stock:** the copied lines are checked against what is free before anything is written (409 "Not enough stock").
+- **Link back:** the copy keeps `copied_from_id` / `copied_from_no`; the record page shows "Copied from" under Details →
+  System information (a link when the person may open the original, else just its number). Both quotations get a
+  timeline note (log kind `copy`, not counted as follow-up) and an activity entry.
+- Like any new quotation, making the copy runs the usual "quotation created" customer notification.
+
 ## Tests
 
 `backend/tests/test_quote_formats.py` rebuilds the three sample quotations figure for figure, plus:

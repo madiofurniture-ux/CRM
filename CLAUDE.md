@@ -456,6 +456,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   Master Data → Quotations), one counter per prefix (`quote_no:<PREFIX>`).
 - Quote versions (`docs/QUOTATIONS.md` "Versions and saved PDFs"): `?version=N` on the PDF / Excel routes; Revise keeps the outgoing
   version's PDF and conversion keeps the final one in Documents (`_keep_quote_pdf`, `quote_version` / `quote_pdf`); `POST /quotes/{id}/final-pdf`.
+- Copy a quotation (`docs/QUOTATIONS.md` "Copying a quotation"): `POST /quotes/{id}/copy` (`quote_copy`, optional `customer_id`)
+  makes a new quotation via `_QUOTE_CRUD["create"]` with the current version's lines; history (order, approval, log, cash
+  split, team credit) never copies; stock checked first; `copied_from_id` / `copied_from_no` shown on the record page.
 - Payroll reads attendance like the muster (`docs/ATTENDANCE.md` "Attendance and salary", `api_hr._attendance_breakdown`): kiosk
   correction, else Attendance check-in vs shift, else leave (LOP unpaid), holiday / weekly off paid, else LOP; monthly = payable days,
   daily = worked days.
