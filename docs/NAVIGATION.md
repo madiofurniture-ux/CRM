@@ -159,3 +159,23 @@ The owner asked for a simpler, better-ordered menu that works on phones, tablets
 - Borrowed: Salesforce's App Launcher (apps, then every item, searchable) and Dynamics 365's site map (areas → groups →
   subareas), with Dynamics' grouping shown as a strip under the tab rather than a deep left tree, so phones keep the
   bottom bar and one row of tabs.
+
+### Menu search and recent pages (2026-12-18)
+
+Jags asked for "a search for Menu function for quick access". Finding a page no longer needs knowing which section it sits in:
+
+- **Left menu:** a "Search menu" box under Quick add lead. Type two letters of a page's name, or a word people use for it
+  (`PAGE_KEYWORDS` in `lib/apps.js`: "GRN", "salary", "e-way", "petty", "walk-in"…). While typing, the hits (with the
+  section each one lives in) take the sections' place; ↑/↓ pick, Enter opens, Esc clears. Empty and focused, it lists the
+  six pages you opened last. With the menu collapsed to icons, a search icon opens the same search as a box.
+- **Any screen, either layout:** press `/` (not while typing in a field) for a "Go to a page" box
+  (`components/nav/PageJumper.jsx`). The top-menu (Lightning) layout gets it too, beside its App Launcher search.
+- **Top bar search (Ctrl/⌘ K) in the left-menu layout** now also lists matching pages above records, as the top-menu
+  layout's did already.
+- Only pages the person may open are ever offered: the search runs on the same sections the menu draws
+  (`buildSections(makeVisible(...))`, or the launcher's sections), so cost-only and admin-only pages stay hidden.
+- Recent pages are kept per browser (`madio.nav.recent`, ids only), and pages the person can no longer open drop out.
+
+How the big CRMs do it: Salesforce's App Launcher has a "Search apps and items" box and the navigation bar keeps recent
+items per object; Dynamics 365 model-driven apps have a site-map search ("Search pages") in the left pane plus Recent and
+Pinned lists. MADIO now has both pieces: a menu search with recent pages, and a shortcut key to reach it from anywhere.

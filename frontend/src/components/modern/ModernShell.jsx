@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useLocation } from "react-router-dom";
 import ModernSidebar from "@/components/modern/ModernSidebar";
 import ModernTopbar from "@/components/modern/ModernTopbar";
@@ -6,6 +6,9 @@ import MobileTabBar, { showsTabBar } from "@/components/modern/MobileTabBar";
 import { X } from "lucide-react";
 import useDialogFocus from "@/components/ui/useDialogFocus";
 import { CompanyLogo } from "@/components/BrandLogo";
+import PageJumper from "@/components/nav/PageJumper";
+import { useAuth } from "@/context/AuthContext";
+import { buildSections, makeVisible } from "@/lib/navModel";
 
 const KEY = "madio.nav.collapsed";
 const read = () => { try { return window.localStorage.getItem(KEY) === "1"; } catch { return false; } };
@@ -19,13 +22,17 @@ export default function ModernShell({ children }) {
   const [drawer, setDrawer] = useState(false);
   const { pathname } = useLocation();
   const drawerRef = useDialogFocus(drawer, () => setDrawer(false));
+  const { user, canAccess, canOpen, canSeeCost } = useAuth();
+  // The menu's sections (only pages this person may open): the "/" page search and the top bar's page matches use them.
+  const groups = useMemo(() => buildSections(makeVisible({ user, canAccess, canOpen, canSeeCost })), [user, canAccess, canOpen, canSeeCost]);
+  const pages = useMemo(() => groups.flatMap((g) => g.items), [groups]);
 
   useEffect(() => { try { window.localStorage.setItem(KEY, collapsed ? "1" : "0"); } catch { /* optional */ } }, [collapsed]);
   useEffect(() => setDrawer(false), [pathname]);
 
   return (
     <div className="min-h-screen flex flex-col bg-[var(--color-bg)]" data-testid="modern-shell">
-      <ModernTopbar collapsed={collapsed} onToggle={() => setCollapsed((v) => !v)} onOpenMobile={() => setDrawer(true)} />
+      <ModernTopbar pages={pages} collapsed={collapsed} onToggle={() => setCollapsed((v) => !v)} onOpenMobile={() => setDrawer(true)} />
       <div className="flex-1 flex min-h-0">
         <div className="hidden lg:block shrink-0 sticky top-14 h-[calc(100vh-3.5rem)]"><ModernSidebar collapsed={collapsed} /></div>
         {drawer && (
@@ -43,6 +50,7 @@ export default function ModernShell({ children }) {
               className={`flex-1 min-w-0 outline-none overflow-x-hidden ${showsTabBar(pathname) ? "pb-[calc(4.5rem+env(safe-area-inset-bottom,0px))] lg:pb-0" : ""}`}>{children}</main>
       </div>
       <MobileTabBar onMenu={() => setDrawer(true)} />
+      <PageJumper groups={groups} />
     </div>
   );
 }
