@@ -94,6 +94,15 @@ export default function VirtualCatalogue() {
   useEffect(() => { if (urlQ !== null) setQ(urlQ); }, [urlQ]);         // a global-search hit
   const [sel, setSel] = useState(() => new Set());
   const [importing, setImporting] = useState(null);   // {} | {brochureId}
+  // ?import=1 (the combo board's "Upload a vendor catalogue"): open the import straight away.
+  const wantImport = params.get("import") === "1";
+  useEffect(() => {
+    if (!wantImport || !canSeeCost) return;
+    setImporting({});
+    const next = new URLSearchParams(params);
+    next.delete("import");
+    setParams(next, { replace: true });
+  }, [wantImport, canSeeCost]); // eslint-disable-line react-hooks/exhaustive-deps
   const [editing, setEditing] = useState(null);
   const [mockup, setMockup] = useState(null);
   const [making, setMaking] = useState(false);
