@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Link, useLocation } from "react-router-dom";
 import { Sparkles, X, Mic, Square, Send, Check, Ban, ExternalLink, AlertTriangle } from "lucide-react";
 import api, { formatApiError } from "@/lib/api";
@@ -54,6 +55,18 @@ export default function AskMadio({ className = "lx-icon-btn" }) {
     document.addEventListener("keydown", onKey);
     setTimeout(() => box.current?.focus?.(), 50);
     return () => document.removeEventListener("keydown", onKey);
+  }, [open]);
+  // On phones the keyboard covers the bottom of the screen, so size the panel to the part
+  // that is still visible (iPhone Safari reports it through visualViewport).
+  const [view, setView] = useState(null);
+  useEffect(() => {
+    const vv = typeof window !== "undefined" ? window.visualViewport : null;
+    if (!open || !vv) return undefined;
+    const fit = () => setView({ height: vv.height, top: vv.offsetTop });
+    fit();
+    vv.addEventListener("resize", fit);
+    vv.addEventListener("scroll", fit);
+    return () => { vv.removeEventListener("resize", fit); vv.removeEventListener("scroll", fit); };
   }, [open]);
   useEffect(() => { end.current?.scrollIntoView?.({ behavior: "smooth", block: "end" }); }, [messages, busy]);
   useEffect(() => () => { try { rec.current?.abort(); } catch { /* already stopped */ } }, []);
@@ -167,19 +180,21 @@ export default function AskMadio({ className = "lx-icon-btn" }) {
               onClick={() => setOpen(true)} data-testid="ask-madio-btn">
         <Sparkles size={18} />
       </button>
-      {open && (
-        <div className="fixed inset-0 z-[70]" data-testid="ask-madio">
+      {open && createPortal(
+        // Rendered on the page body: inside the sticky header it was stuck under the phone's
+        // bottom tab bar and other bars, which hid the box you type in.
+        <div className="fixed inset-x-0 top-0 h-[100dvh] z-[1000]" style={view ? { height: view.height, top: view.top } : undefined} data-testid="ask-madio">
           <div className="absolute inset-0 bg-black/30" onClick={() => setOpen(false)} aria-hidden="true" />
           <aside role="dialog" aria-label="Ask MADIO" aria-modal="true"
                  className="absolute right-0 top-0 h-full w-full sm:w-[420px] bg-[var(--color-surface)] text-[var(--color-text)] shadow-2xl flex flex-col border-l border-[var(--color-border)]">
-            <header className="flex items-center gap-2 px-4 py-3 border-b border-[var(--color-border)]">
+            <header className="flex items-center gap-2 px-4 py-3 border-b border-[var(--color-border)]" style={{ paddingTop: "max(0.75rem, env(safe-area-inset-top))" }}>
               <span className="w-8 h-8 rounded-full bg-[var(--color-primary-soft)] text-[var(--color-primary-hover)] grid place-items-center"><Sparkles size={16} /></span>
               <div className="flex-1 min-w-0">
                 <div className="font-semibold text-sm">Ask MADIO</div>
                 <div className="text-xs text-[var(--color-text-muted)] truncate">Ask, add or update by typing or talking</div>
               </div>
               <select value={lang} onChange={(e) => chooseLang(e.target.value)} aria-label="Voice language"
-                      className="text-xs border border-[var(--color-border)] rounded-md px-1.5 py-1 bg-[var(--color-surface)]" data-testid="ask-madio-lang">
+                      className="text-base sm:text-xs border border-[var(--color-border)] rounded-md px-1.5 py-1 bg-[var(--color-surface)]" data-testid="ask-madio-lang">
                 {LANGUAGES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
               </select>
               <button type="button" onClick={() => setOpen(false)} aria-label="Close" className="w-9 h-9 grid place-items-center rounded-md hover:bg-[var(--color-surface-muted)]"><X size={18} /></button>
@@ -227,14 +242,14 @@ export default function AskMadio({ className = "lx-icon-btn" }) {
               <div ref={end} />
             </div>
 
-            <footer className="border-t border-[var(--color-border)] p-3 space-y-2">
+            <footer className="border-t border-[var(--color-border)] p-3 space-y-2" style={{ paddingBottom: "max(0.75rem, env(safe-area-inset-bottom))" }}>
               {micError && <div className="text-xs text-red-600">{micError}</div>}
               {listening && <div className="text-xs text-[var(--color-text-muted)]">Listening… {interim}</div>}
               <form className="flex items-end gap-2" onSubmit={(e) => { e.preventDefault(); send(); }}>
                 <textarea ref={box} rows={1} value={input} onChange={(e) => setInput(e.target.value)} disabled={off}
                           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
                           placeholder={off ? "Ask MADIO is off" : "Type a question or an update…"}
-                          className="flex-1 resize-none rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-sm max-h-32 focus:outline-none focus:border-[var(--color-primary)]"
+                          className="flex-1 resize-none rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-base sm:text-sm max-h-32 focus:outline-none focus:border-[var(--color-primary)]"
                           data-testid="ask-madio-input" />
                 {supported && (
                   <button type="button" onClick={listening ? stop : listen} disabled={busy || off} aria-label={listening ? "Stop listening" : "Speak"}
@@ -253,7 +268,8 @@ export default function AskMadio({ className = "lx-icon-btn" }) {
               </p>
             </footer>
           </aside>
-        </div>
+        </div>,
+        document.body,
       )}
     </>
   );

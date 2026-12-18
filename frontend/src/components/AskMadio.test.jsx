@@ -9,7 +9,7 @@ jest.mock("@/context/AuthContext", () => ({ useAuth: () => ({ user: { id: "u1", 
 
 global.IS_REACT_ACT_ENVIRONMENT = true;
 let host, root;
-const q = (id) => host.querySelector(`[data-testid="${id}"]`);
+const q = (id) => document.body.querySelector(`[data-testid="${id}"]`);
 const click = async (el) => { await act(async () => { el.dispatchEvent(new MouseEvent("click", { bubbles: true })); }); };
 const type = async (el, value) => {
   const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
@@ -83,10 +83,18 @@ test("voice that hears nothing stops by itself instead of listening forever", as
     await act(async () => { jest.advanceTimersByTime(10000); });
     expect(made.stop).toHaveBeenCalled();
     expect(q("ask-madio-mic").getAttribute("aria-label")).toBe("Speak");
-    expect(host.textContent).toContain("didn't catch anything");
+    expect(document.body.textContent).toContain("didn't catch anything");
     expect(api.post).not.toHaveBeenCalled();
   } finally {
     delete window.webkitSpeechRecognition;
     jest.useRealTimers();
   }
+});
+
+test("the panel opens on the page body so phone tab bars and headers can't cover it", async () => {
+  await click(q("ask-madio-btn"));
+  const panel = document.querySelector('[data-testid="ask-madio"]');
+  expect(panel).not.toBeNull();
+  expect(host.contains(panel)).toBe(false);
+  expect(panel.parentElement).toBe(document.body);
 });
