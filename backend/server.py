@@ -26153,6 +26153,12 @@ async def normalize_role(doc: dict, existing: dict | None, user: dict) -> None:
         doc["kind"] = perm.SET_KIND if doc.get("kind") == perm.SET_KIND else perm.ROLE_KIND
     if "special" in doc:
         doc["special"] = [k for k in perm.SPECIAL_ACCESS if k in (doc.get("special") or [])]
+        if perm.is_promoter_role(existing):
+            # The Promoter Role's landing-price and cash switches change only on People & access → Promoter access
+            # (PUT /admin/access/promoter/switches), so editing its modules here never flips them.
+            kept = set(perm.GUARDED_SPECIAL).intersection(existing.get("special") or [])
+            doc["special"] = [k for k in perm.SPECIAL_ACCESS
+                              if (k in doc["special"] and k not in perm.GUARDED_SPECIAL) or k in kept]
     if "screens" in doc:
         doc["screens"] = screens_mod.clean_screens(doc.get("screens"), perm.kind_of(doc if "kind" in doc else existing))
     if perm.kind_of(doc if "kind" in doc else existing) == perm.SET_KIND and "mobile_tabs" in doc:
@@ -39395,6 +39401,107 @@ async def seed_landing_cash_set() -> dict:
         tenant_cache.drop(tid, "roles")
         out[tid] = made
     return out
+
+
+# ---------- Promoter Role (owner, Dec 18 2026) ----------
+# "Promoter access with access to all the data, except landing prices ... put as toggle option ... for now, give that
+# access to that particular role. And ensure that I can disable or enable from time to time." One Role, flagged by the
+# server (permissions.PROMOTER_FLAG), that opens every module company-wide; landing prices and cash are two switches on
+# it that only an administrator flips (both on when it is made). Made by an administrator's click, not at start-up, so
+# nothing in a live company changes by itself. Salesforce: a permission set group the admin mutes / unmutes;
+# Dynamics 365: a field security profile switched on or off for a team.
+PROMOTER_ROLE_NAME = "Promoter"
+PROMOTER_SWITCHES = {"landing_prices": ("view_cost",), "cash": ("view_cash", "split_payments")}
+_PROMOTER_LOCKS: dict = {}
+
+
+def _promoter_role_doc(name: str) -> dict:
+    return {"name": name, "kind": perm.ROLE_KIND, "active": True, "divisions": [], perm.PROMOTER_FLAG: True,
+            "permissions": [{"module": m, "view": True, "create": True, "edit": True, "delete": False,
+                             "approve": True, "export": True, "scope": "all"} for m in ROLE_MODULES],
+            "special": list(perm.SPECIAL_ACCESS),
+            "description": "Promoters: every module, company-wide. Landing prices and cash are switches an "
+                           "administrator turns on or off on People & access."}
+
+
+async def _promoter_role(tid: str) -> dict | None:
+    return await db.roles.find_one({"tenant_id": tid, perm.PROMOTER_FLAG: True, "kind": {"$ne": perm.SET_KIND}},
+                                   {"_id": 0})
+
+
+def _promoter_switches(role: dict | None) -> dict:
+    ticks = set((role or {}).get("special") or [])
+    return {k: all(x in ticks for x in keys) for k, keys in PROMOTER_SWITCHES.items()}
+
+
+async def _promoter_answer(user: dict) -> dict:
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    role = await _promoter_role(tid)
+    people = []
+    if role:
+        people = await db.users.find({"tenant_id": tid, "role_id": role["id"]},
+                                     {"_id": 0, "id": 1, "name": 1, "username": 1, "active": 1}).to_list(200)
+    return {"role": ({"id": role["id"], "name": role.get("name", ""), "active": role.get("active") is not False,
+                      **_promoter_switches(role)} if role else None),
+            "people": sorted(({"id": p["id"], "name": p.get("name") or p.get("username") or "",
+                               "username": p.get("username", ""), "active": p.get("active") is not False}
+                              for p in people), key=lambda p: p["name"].lower())}
+
+
+@api.get("/admin/access/promoter")
+async def access_promoter(user: dict = Depends(require_admin)):
+    """The Promoter Role, its two switches (landing prices, cash) and who holds it. Reads only."""
+    return await _promoter_answer(user)
+
+
+@api.post("/admin/access/promoter/setup")
+async def access_promoter_setup(user: dict = Depends(require_admin)):
+    """Make the company's Promoter Role (every module, company-wide; landing prices and cash on). Nobody is put on it:
+    the administrator picks the promoters. Does nothing if it already exists."""
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    async with _tenant_turn(_PROMOTER_LOCKS, user):
+        if await _promoter_role(tid):
+            return await _promoter_answer(user)
+        name = PROMOTER_ROLE_NAME
+        if await db.roles.find_one({"tenant_id": tid, "name": name}, {"_id": 1}):
+            name = f"{PROMOTER_ROLE_NAME} (all data)"       # the company already has its own Role of that name
+        await _access_backup(user, "Before making the Promoter role")
+        doc = tenancy.stamp({"id": new_id(), "created_at": now_iso(), **_promoter_role_doc(name)}, "roles", user)
+        await db.roles.insert_one(dict(doc))
+        _roles_changed(user)
+        await _audit("role_changed", user, f"{name} made (Promoter role: landing prices on, cash on)")
+    return await _promoter_answer(user)
+
+
+class PromoterSwitches(BaseModel):
+    landing_prices: Optional[bool] = None
+    cash: Optional[bool] = None
+
+
+@api.put("/admin/access/promoter/switches")
+async def access_promoter_switches(payload: PromoterSwitches, user: dict = Depends(require_admin)):
+    """Turn landing prices and / or cash on or off for everyone on the Promoter Role, at once and at any time."""
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    async with _tenant_turn(_PROMOTER_LOCKS, user):
+        role = await _promoter_role(tid)
+        if not role:
+            raise HTTPException(status_code=404, detail="There is no Promoter role yet. Make it first.")
+        ticks = set(role.get("special") or [])
+        said = []
+        for switch, keys in PROMOTER_SWITCHES.items():
+            on = getattr(payload, switch)
+            if on is None:
+                continue
+            ticks = (ticks | set(keys)) if on else (ticks - set(keys))
+            said.append(f"{switch.replace('_', ' ')} {'on' if on else 'off'}")
+        if not said:
+            raise HTTPException(status_code=400, detail="Say which switch to turn on or off.")
+        special = [k for k in perm.SPECIAL_ACCESS if k in ticks]
+        await db.roles.update_one({"tenant_id": tid, "id": role["id"]},
+                                  {"$set": {"special": special, "updated_at": now_iso()}})
+        _roles_changed(user)
+        await _audit("role_changed", user, f"{role.get('name', '')}: " + ", ".join(said))
+    return await _promoter_answer(user)
 
 
 async def go_live_auto_starter_flows():

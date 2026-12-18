@@ -179,7 +179,8 @@ Have to be cautious with exposure to Audits."
 
 - Three special access keys are **guarded** (`permissions.GUARDED_SPECIAL`): `view_cost` (landing prices and margins),
   `view_cash` (cash amounts) and `split_payments` (set a sales order's bank / cash split).
-- They come only from an administrator account or a **permission set** given to the person by name. A Role's tick, the
+- They come only from an administrator account, a **permission set** given to the person by name, or the switches on
+  the **Promoter role** (below). Any other Role's tick, the
   Accountant account type and the person's old "Can see landing price" tick no longer grant them.
 - A permission set "Landing prices and cash" with all three is made once per company at start-up; nobody is given it.
   An administrator adds it to each promoter on Users & access.
@@ -198,6 +199,34 @@ Have to be cautious with exposure to Audits."
 
 Salesforce: field-level security on cost fields, granted by permission set only. Dynamics 365: column (field) security
 profiles given to named users or teams. Both keep the list of who sees a sensitive field short and named.
+
+## Promoter role (2026-12-18)
+
+The owner, Dec 18 2026, after finding his partners' access missing: "Promoter access with access to all the data ...
+put as toggle option ... for now, give that access to that particular role. And ensure that I can disable or enable
+from time to time."
+
+- **Why access went missing:** promoter access was three pieces given separately: a Role, the "Partner analytics" set and
+  the "Landing prices and cash" set. Both sets were made once per company but given to nobody, and a set counts for
+  nothing on a person without a working Role. A shared role login (`promoter`) is never counted as a promoter.
+- **Promoter role:** Users → **Promoter access** → *Make Promoter role* makes one Role (named "Promoter", or "Promoter
+  (all data)" when the company already has a Role of that name) that opens every module (view, create, edit, approve,
+  export; no delete) for everyone's records in every division, with every special access. The server flags it
+  (`promoter: true`, `permissions.PROMOTER_FLAG`); no form can set or clear that flag, and a backup restore cannot
+  either. Made only on an administrator's click, never at start-up, so nothing in a live company changes by itself.
+- **Two switches**, only for an administrator, on Users → Promoter access: *Landing prices and margins* (`view_cost`) and
+  *Cash amounts* (`view_cash` + `split_payments`). Both are on when the role is made. A switch changes access for
+  everyone on the role at once (`PUT /admin/access/promoter/switches`) and is written to the change log. Editing the
+  role's modules on Roles & Permissions never flips a switch: the server keeps the switches as they were.
+- The Promoter role is the one Role whose landing-price and cash ticks count (`permissions.is_promoter_role`). Every
+  other Role's tick still counts for nothing, and the "Landing prices and cash" report lists each promoter with
+  "via Promoter role".
+- **Make promoter** on a person's card puts them on the role (it replaces their Role, after a confirm). Copy access never
+  copies the Promoter role. A card with no working Role shows a red **No Role: opens nothing** badge.
+
+Salesforce: a permission set group whose cost and cash permissions the admin mutes and unmutes (muting permission set),
+given to named partners. Dynamics 365: a security role for the partners plus a column security profile the admin
+switches on or off for that team. Both keep the people short and named, and the sensitive fields a switch away.
 
 ## Easier access management (2026-12-18)
 

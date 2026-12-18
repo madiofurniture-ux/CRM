@@ -87,6 +87,12 @@ GUARDED_SPECIAL = frozenset({"view_cost", "view_cash", "split_payments"})
 # prices. It has its own key so staff keep doing it without seeing them (owner's choice, Dec 16 2026). Anyone whose
 # landing-price access stopped counting (a Role tick, the old personal tick, the accountant) keeps catalogue work.
 CATALOGUE_FROM_COST = "manage_catalogue"
+# The one exception (owner, Dec 18 2026: "give that access to that particular role. And ensure that I can disable or
+# enable from time to time"): the company's Promoter Role, flagged `promoter: True` by the server alone (never from a
+# form), carries landing prices and cash as two switches only an administrator flips on People & access. Its people are
+# still a short named list (whoever the administrator puts on that Role), and guarded_report lists them.
+# Salesforce: a permission set group the admin mutes / unmutes; Dynamics 365: a field security profile switched per team.
+PROMOTER_FLAG = "promoter"
 # The account types that carry special access of their own, unchanged from before (never configurable away, so the
 # accounts login keeps exactly what it had). Everything else comes from a Role or a permission set.
 ACCOUNT_TYPE_SPECIAL = {
@@ -106,6 +112,11 @@ MODULE_FALLBACK = {"vendor-orders": "inventory"}
 
 def kind_of(role: Optional[dict]) -> str:
     return SET_KIND if (role or {}).get("kind") == SET_KIND else ROLE_KIND
+
+
+def is_promoter_role(role: Optional[dict]) -> bool:
+    """The company's Promoter Role (PROMOTER_FLAG), the one Role whose landing-price and cash ticks count."""
+    return kind_of(role) == ROLE_KIND and (role or {}).get(PROMOTER_FLAG) is True
 
 
 def find_role(roles: list[dict], role_id: str) -> Optional[dict]:
@@ -228,7 +239,7 @@ def scope_for(user: dict, roles: list[dict], module: str) -> str:
 def special_access(user: dict, roles: Optional[list[dict]] = None) -> frozenset:
     """The special access this person holds: everything for an administrator; what their account type carries
     ("accountant"); and what their Role and permission sets tick. Landing prices and cash (GUARDED_SPECIAL) only
-    from a permission set.
+    from a permission set or the Promoter Role's switches.
     `roles` None = only what the account itself says (no Role lookup)."""
     if user.get("active") is False:
         return frozenset()
@@ -240,7 +251,7 @@ def special_access(user: dict, roles: Optional[list[dict]] = None) -> frozenset:
     if user.get("can_view_cost"):
         out.add(CATALOGUE_FROM_COST)
     for grant in grants_for(user, roles or []):
-        guarded_ok = kind_of(grant) == SET_KIND
+        guarded_ok = kind_of(grant) == SET_KIND or is_promoter_role(grant)
         ticks = grant.get("special") or []
         out.update(k for k in ticks if k in SPECIAL_ACCESS and (guarded_ok or k not in GUARDED_SPECIAL))
         if "view_cost" in ticks and not guarded_ok:      # a Role's landing-price tick: catalogue work stays
@@ -330,6 +341,12 @@ def guarded_report(users: list[dict], roles: list[dict]) -> dict:
                             "via": ["Administrator account"], "until": {}})
             continue
         keys, via, until = set(), [], {}
+        role = find_role(roles, u.get("role_id") or "")
+        if is_promoter_role(role):
+            got = GUARDED_SPECIAL.intersection(role.get("special") or [])
+            if got:
+                keys |= got
+                via.append(f"{role.get('name') or 'Promoter'} role")
         for s in permission_sets_for(u, roles):
             got = GUARDED_SPECIAL.intersection(s.get("special") or [])
             if got:
@@ -340,7 +357,7 @@ def guarded_report(users: list[dict], roles: list[dict]) -> dict:
         if keys:
             holders.append({"id": u.get("id"), "name": name, "keys": sorted(keys), "via": via, "until": until})
     stale_roles = sorted(r.get("name") or "" for r in roles
-                         if kind_of(r) == ROLE_KIND and GUARDED_SPECIAL.intersection(r.get("special") or []))
+                         if kind_of(r) == ROLE_KIND and not is_promoter_role(r) and GUARDED_SPECIAL.intersection(r.get("special") or []))
     return {"keys": {k: SPECIAL_ACCESS[k] for k in sorted(GUARDED_SPECIAL)},
             "holders": sorted(holders, key=lambda h: (h["via"] != ["Administrator account"], h["name"].lower())),
             "stale": {"roles": stale_roles, "ticks": sorted(ticks), "accountants": sorted(accountants)}}

@@ -2669,6 +2669,9 @@ class RoleCreate(RoleBase):
 class Role(RoleBase):
     id: str
     created_at: str
+    # The company's Promoter Role (permissions.PROMOTER_FLAG): set by the server alone, never from a form (RoleCreate
+    # has no such field), shown so the screens can mark it and offer its two switches.
+    promoter: bool = False
 
 
 # ------- Saved views (per-user or shared filter presets on a list page) -------
