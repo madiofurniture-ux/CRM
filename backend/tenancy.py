@@ -171,6 +171,8 @@ TENANT_COLLECTIONS = {
     # settings and the sync idempotency ledger.
     "tally_connections", "tally_sync_runs", "tally_sync_items",
     "tally_connector_keys", "tally_imports", "tally_outbox", "tally_ledgers", "tally_purchases", "po_invoices",
+    # Bill matching (bill_matching.py): who reviewed which mismatch, against which figures.
+    "match_reviews",
     # Wallets (prompt_1_wallets.md, models_wallet.py / api_wallets.py) —
     # petty-cash -> project cash-position ledger.
     "wallets", "wallet_transactions",

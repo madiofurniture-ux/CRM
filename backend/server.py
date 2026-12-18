@@ -124,6 +124,7 @@ import payment_split as psplit
 import referral_share as rshare
 import customer_statement as cstmt
 import payables
+import bill_matching
 import annual_report
 import permissions as perm
 import feature_flags as ff
@@ -18066,6 +18067,180 @@ async def vendor_statement(vendor_id: str, start: str = "", end: str = "", mask_
     out["privacy"] = bool(mask_other)
     out["as_of"] = lc.today_iso()
     return out
+
+
+# ---------- BILL MATCHING (docs/BILL_MATCHING.md) ----------
+# Vendor bills against purchase orders, goods received and payments; customer receipts against sales orders; and the
+# duplicates in both. Read-only checks, listed for a person to review (Dynamics 365's three-way match review list).
+# Gated like Creditors: Cashbook view, company-wide. Cash (cash parts, cash payments and receipts, Cashbook wallet
+# payments) is read only for whoever holds view_cash: the administrator and the promoters (owner, Dec 16 2026).
+MATCH_STATUSES = ("ok", "fixing", "open")
+
+
+async def _match_flags(user: dict, days: int) -> dict:
+    from datetime import date
+    today = date.today()
+    since = bill_matching.default_since(today, days)
+    show_cash = perm.has_special(user, "view_cash")
+    pos = await db.purchase_orders.find(
+        tenancy.scope({"status": {"$in": list(bill_matching.PO_COMMITTED)}}, "purchase_orders", user),
+        {"_id": 0, "id": 1, "po_no": 1, "date": 1, "status": 1, "vendor_id": 1, "vendor_name": 1, "line_items": 1,
+         "received_qty": 1, "grand_total": 1, "cash_part": 1}).to_list(50000)
+    po_ids = [p["id"] for p in pos if p.get("id")]
+    bills = await db.vendor_bills.find(tenancy.scope({"purchase_order_id": {"$in": po_ids}}, "vendor_bills", user),
+                                       {"_id": 0, "id": 1, "purchase_order_id": 1, "vendor_invoice_no": 1, "date": 1,
+                                        "total": 1}).to_list(50000)
+    invoices = await db.po_invoices.find(tenancy.scope({"po_id": {"$in": po_ids}, "status": "attached"},
+                                                       "po_invoices", user),
+                                         {"_id": 0, "id": 1, "po_id": 1, "invoice_no": 1, "date": 1, "grand_total": 1,
+                                          "status": 1}).to_list(50000)
+    tally = await db.tally_purchases.find(tenancy.scope({}, "tally_purchases", user),
+                                          {"_id": 0, "id": 1, "voucher_no": 1, "supplier_ref": 1, "date": 1,
+                                           "party": 1, "vendor_id": 1, "total": 1, "cancelled": 1,
+                                           "crm_vendor_bill_id": 1, "matched_po_id": 1}).to_list(50000)
+    vps = await db.vendor_payments.find(tenancy.scope({"purchase_order_id": {"$in": po_ids},
+                                                       "status": {"$ne": "Cancelled"}}, "vendor_payments", user),
+                                        {"_id": 0, "id": 1, "purchase_order_id": 1, "date": 1, "amount": 1, "mode": 1,
+                                         "reference_no": 1, "status": 1}).to_list(50000)
+    cash = []
+    if show_cash:
+        cash = await db.cashbook_entries.find(tenancy.scope({"purchase_order_id": {"$in": po_ids}, "type": "CASH_OUT",
+                                                            "status": "Approved"}, "cashbook_entries", user),
+                                              {"_id": 0, "id": 1, "purchase_order_id": 1, "type": 1, "status": 1,
+                                               "amount": 1, "date": 1, "vendor_payment_id": 1,
+                                               "manufacturer_order_id": 1}).to_list(50000)
+    received_on: dict = {}
+    async for g in db.goods_receipts.find(tenancy.scope({"purchase_order_id": {"$in": po_ids}}, "goods_receipts", user),
+                                          {"_id": 0, "purchase_order_id": 1, "receipts": 1, "received_at": 1}):
+        days_in = [str(r.get("at") or "")[:10] for r in g.get("receipts") or [] if r.get("at")]
+        if g.get("received_at"):
+            days_in.append(str(g["received_at"])[:10])
+        if days_in:
+            received_on[g["purchase_order_id"]] = min(days_in)
+    vend = bill_matching.vendor_checks(pos, bills, invoices, tally, vps, cash, received_on, today,
+                                       show_cash=show_cash, since=since)
+    flags = vend["flags"]
+    customers_shown = True
+    try:
+        await _require_any_permission(RECEIPT_MODULES, "view", user, company_wide=True)
+    except HTTPException:
+        customers_shown = False
+    if customers_shown:
+        pays = await db.payments.find(tenancy.scope({}, "payments", user),
+                                      {"_id": 0, "id": 1, "payment_id": 1, "customer_id": 1, "date": 1, "direction": 1,
+                                       "amount": 1, "mode": 1, "utr": 1, "against_sale_id": 1,
+                                       "against_invoice_id": 1}).to_list(100000)
+        sales = await db.sales.find(tenancy.scope({}, "sales", user),
+                                    {"_id": 0, "id": 1, "sale_no": 1, "customer": 1, "customer_id": 1, "value": 1,
+                                     "paid": 1, "balance": 1, "status": 1, "date": 1}).to_list(100000)
+        invs = await db.invoices.find(tenancy.scope({}, "invoices", user),
+                                      {"_id": 0, "id": 1, "sale_id": 1}).to_list(100000)
+        names = {c["id"]: c.get("name") or "" for c in await db.customers.find(
+            tenancy.scope({}, "customers", user), {"_id": 0, "id": 1, "name": 1}).to_list(100000) if c.get("id")}
+        for p in pays:
+            p["customer_name"] = names.get(p.get("customer_id") or "", "")
+        flags += bill_matching.customer_checks(pays, sales, invs, today, show_cash=show_cash, since=since)["flags"]
+    vendors = {v["id"]: v for v in await db.vendors.find(tenancy.scope({}, "vendors", user),
+                                                         {"_id": 0, "id": 1, "name": 1, "code": 1,
+                                                          "vendor_type": 1}).to_list(20000) if v.get("id")}
+    see_names = _can_see_vendor_names(user)
+    for f in flags:
+        if f["side"] != "vendor":
+            continue
+        v = vendors.get(f["party_id"]) or {}
+        if not (see_names or v.get("vendor_type") == "Applicator"):
+            f["party_name"] = v.get("code") or "Vendor"     # supplier-name rule: the code, never the Tally party
+        elif v.get("name"):
+            f["party_name"] = v["name"]
+    reviews = await db.match_reviews.find(tenancy.scope({"key": {"$in": [f["key"] for f in flags]}},
+                                                        "match_reviews", user), {"_id": 0}).to_list(50000)
+    bill_matching.merge_reviews(flags, reviews)
+    flags.sort(key=lambda f: f.get("date") or "", reverse=True)
+    flags.sort(key=lambda f: bool(f.get("review")))
+    # No count of hidden cash-part POs either: even the number would tell a reader that cash parts exist.
+    return {"flags": flags, "since": since.isoformat(), "show_cash": show_cash,
+            "customers_shown": customers_shown}
+
+
+@api.get("/finance/matching")
+async def bill_matching_list(days: int = 180, user: dict = Depends(get_current_user)):
+    """Everything that does not match, newest first, reviewed ones last (docs/BILL_MATCHING.md)."""
+    await _require_any_permission(("cashbook",), "view", user, company_wide=True)
+    days = max(7, min(int(days or 180), 3650))
+    data = await _match_flags(user, days)
+    return {**data, "as_of": lc.today_iso(), "checks": bill_matching.CHECKS,
+            "summary": bill_matching.summary(data["flags"]),
+            "definition": "Committed purchase orders against their vendor bills, goods received and payments; Tally "
+                          "purchase bills against purchase orders; customer receipts against sales orders; and "
+                          f"entries made twice. Tally bills, payments and receipts from the last {days} days."}
+
+
+class MatchReviewBody(BaseModel):
+    key: str
+    status: str                      # ok | fixing | open
+    note: str = ""
+
+
+@api.post("/finance/matching/review")
+async def bill_matching_review(body: MatchReviewBody, user: dict = Depends(get_current_user)):
+    """Mark a flag as checked and fine ("ok"), being fixed ("fixing"), or open again. Kept against the figures it was
+    made on: if they change, the flag opens again. Every mark goes to the audit log."""
+    await _require_any_permission(("cashbook",), "edit", user, company_wide=True)
+    status = (body.status or "").strip().lower()
+    if status not in MATCH_STATUSES:
+        raise HTTPException(status_code=400, detail="Status must be ok, fixing or open.")
+    data = await _match_flags(user, 3650)
+    flag = next((f for f in data["flags"] if f["key"] == body.key), None)
+    if not flag:
+        raise HTTPException(status_code=404, detail="That item is no longer in the list.")
+    note = (body.note or "").strip()[:500]
+    owned = tenancy.scope({"key": body.key}, "match_reviews", user)
+    if status == "open":
+        await db.match_reviews.delete_one(owned)
+    else:
+        doc = {"key": body.key, "check": flag["check"], "fingerprint": flag["fingerprint"], "status": status,
+               "note": note, "by": user.get("name", ""), "by_id": user.get("id", ""), "at": now_iso()}
+        tenancy.stamp(doc, "match_reviews", user)
+        await db.match_reviews.update_one(owned, {"$set": doc}, upsert=True)
+    await _audit("bill_match_review", user, f"{flag['check']} {flag['ref']}: {status}" + (f" ({note})" if note else ""))
+    return {"key": body.key, "status": status, "note": note}
+
+
+class TallyLinkBody(BaseModel):
+    tally_id: str
+    po_id: str = ""                  # empty: remove the link
+
+
+@api.post("/finance/matching/tally-link")
+async def bill_matching_tally_link(body: TallyLinkBody, user: dict = Depends(get_current_user)):
+    """Say which purchase order a Tally purchase bill belongs to. Only the link is written (on the CRM's read-only copy
+    of the Tally voucher); no money, stock or Tally record changes. Audited."""
+    await _require_any_permission(("cashbook",), "edit", user, company_wide=True)
+    t = await db.tally_purchases.find_one(tenancy.scope({"id": body.tally_id}, "tally_purchases", user),
+                                          {"_id": 0, "id": 1, "voucher_no": 1, "supplier_ref": 1, "vendor_id": 1,
+                                           "matched_po_id": 1})
+    if not t:
+        raise HTTPException(status_code=404, detail="Tally bill not found")
+    if body.po_id:
+        po = await db.purchase_orders.find_one(tenancy.scope({"id": body.po_id}, "purchase_orders", user),
+                                               {"_id": 0, "id": 1, "po_no": 1, "vendor_id": 1, "status": 1,
+                                                "cash_part": 1})
+        if not po:
+            raise HTTPException(status_code=404, detail="Purchase order not found")
+        if lc.money(po.get("cash_part")) > 0 and not perm.has_special(user, "view_cash"):
+            raise HTTPException(status_code=404, detail="Purchase order not found")
+        if t.get("vendor_id") and po.get("vendor_id") and t["vendor_id"] != po["vendor_id"]:
+            raise HTTPException(status_code=400, detail="That purchase order is with a different vendor.")
+        if po.get("status") not in bill_matching.PO_COMMITTED:
+            raise HTTPException(status_code=400, detail="Only an issued or received purchase order can carry a bill.")
+        upd = {"$set": {"matched_po_id": po["id"], "matched_by": user.get("name", ""), "matched_at": now_iso()}}
+        what = f"Tally bill {t.get('supplier_ref') or t.get('voucher_no')} linked to {po.get('po_no')}"
+    else:
+        upd = {"$unset": {"matched_po_id": "", "matched_by": "", "matched_at": ""}}
+        what = f"Tally bill {t.get('supplier_ref') or t.get('voucher_no')} unlinked"
+    await db.tally_purchases.update_one(tenancy.scope({"id": t["id"]}, "tally_purchases", user), upd)
+    await _audit("bill_match_tally_link", user, what)
+    return {"tally_id": t["id"], "po_id": body.po_id or ""}
 
 
 # ---------- Outstanding report ----------

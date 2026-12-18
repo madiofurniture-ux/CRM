@@ -31,7 +31,7 @@ export const SECTIONS = [
   { id: "stock", label: "Stock & Purchasing", ids: ["inventory", "purchase-orders", "goods-receipts", "stock-transfers", "product-sets", "map-materials", "stock-ledger", "stock-counts", "inv-analytics"] },
   { id: "orders", label: "Orders & Delivery", ids: ["sales", "delivery-challans", "projects", "dwsurvey", "service",
     "procurement", "manufacturer-orders"] },
-  { id: "accounts", label: "Accounts", ids: ["accounts-home", "outstanding", "invoice-gen", "eway-bills", "finance-payments", "expenses", "cashbook", "petty", "pnl",
+  { id: "accounts", label: "Accounts", ids: ["accounts-home", "outstanding", "invoice-gen", "eway-bills", "finance-payments", "bill-matching", "expenses", "cashbook", "petty", "pnl",
     "project-pnl", "incentives", "payroll"] },
   { id: "catalogue", label: "Catalogues & Studio", ids: ["catalogues", "virtual-catalogue", "architect-studio", "vendor-brochures", "samples"] },
   { id: "insights", label: "Reports", ids: ["pulse", "sales-charts", "sales-tracker", "analytics", "reports", "executive", "record-chain"] },
