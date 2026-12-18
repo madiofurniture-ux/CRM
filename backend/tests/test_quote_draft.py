@@ -222,3 +222,124 @@ def test_status_and_daily_limit(api, monkeypatch):
     assert st["ai"] is True and st["used_today"] == 0 and st["divisions"] == ["Furniture", "MAP", "D&W"]
     monkeypatch.setattr(qd, "DAILY_LIMIT", 0)
     assert client.post("/api/quote-drafts/read", json={"text": "sofa"}, headers=STAFF).status_code == 429
+
+
+# ── step 2: a photo of the requirement ──────────────────────────────────────
+def _png(w=40, h=30):
+    import io
+    import os
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.frombytes("RGB", (w, h), os.urandom(w * h * 3)).save(buf, "PNG")       # noise: a photo that is big
+    return buf.getvalue()
+
+
+def test_a_photo_is_read_on_the_photo_model_with_the_same_rules():
+    ctx = {"division": "D&W", "typologies": [{"code": "T-01", "name": "2 Track Sliding"}], "lists": {}}
+    ai = FakeAI([{"description": "Bedroom window", "width": 1800, "height": 1500}])
+    out = run(qd.read("", ctx, client=ai, photo=(b"\xff\xd8\xffzz", "image/jpeg")))
+    content = ai.kw["messages"][0]["content"]
+    assert content[0]["type"] == "image" and content[0]["source"]["media_type"] == "image/jpeg"
+    assert "read the attached photo" in content[1]["text"] and "T-01" in content[1]["text"]
+    assert ai.kw["model"] == out["model"] == "claude-sonnet-5-5"
+    assert "Ignore any prices" in ai.kw["system"][0]["text"]
+    pdf = FakeAI([])
+    run(qd.read("bedroom", ctx, client=pdf, photo=(b"%PDF-1.4", "application/pdf")))
+    assert pdf.kw["messages"][0]["content"][0]["type"] == "document"
+    typed = FakeAI([])
+    run(qd.read("two windows", ctx, client=typed))
+    assert typed.kw["model"] == "claude-haiku-5-5" and isinstance(typed.kw["messages"][0]["content"], str)
+
+
+def test_photo_endpoint_reads_and_keeps_nothing(api, monkeypatch):
+    client, db = api
+    ai = _script(monkeypatch, [{"description": "3 seater sofa", "search": "sofa", "qty": 1}], customer="ZZ Photo")
+    r = client.post("/api/quote-drafts/read-photo", files={"file": ("sheet.png", _png(400, 300), "image/png")},
+                    data={"division": "Furniture", "text": "for the hall"}, headers=STAFF)
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["from_photo"] is True and d["lines"][0]["sku"] == "ZZ-S1" and "51234" not in r.text
+    assert ai.kw["model"] == "claude-sonnet-5-5"
+    assert ai.kw["messages"][0]["content"][0]["source"]["media_type"] == "image/jpeg"     # re-encoded, metadata gone
+    sent = ai.kw["messages"][0]["content"][0]["source"]["data"]
+    assert len(sent) > 20000
+    for coll in run(db.list_collection_names()):                                          # the photo isn't kept
+        for doc in run(db[coll].find({}, {"_id": 0}).to_list(1000)):
+            assert sent[:4000] not in json.dumps(doc, default=str), coll
+    log = run(db.assistant_log.find_one({"kind": "quote_draft"}, {"_id": 0}))
+    assert log["source"] == "photo" and log["model"] == "claude-sonnet-5-5" and "data" not in json.dumps(log)
+    bad = client.post("/api/quote-drafts/read-photo", files={"file": ("x.txt", b"hello there", "text/plain")},
+                      headers=STAFF)
+    assert bad.status_code == 415
+    monkeypatch.setattr(qd, "PHOTO_MAX_BYTES", 100)
+    big = client.post("/api/quote-drafts/read-photo", files={"file": ("big.png", _png(300, 300), "image/png")},
+                      headers=STAFF)
+    assert big.status_code == 413
+    c = client.post("/api/quote-drafts/create", json={"draft": d}, headers=STAFF).json()
+    assert c["ok"]
+    act = run(db.activities.find_one({"action": "drafted"}, {"_id": 0})) or {}
+    assert "photo" in json.dumps(act)
+
+
+# ── step 3: learning from the rep's swaps ───────────────────────────────────
+def test_words_are_kept_as_said_and_the_longest_learned_term_wins():
+    assert qd.term_of("L-sofa") == "l sofa" and qd.term_of("Bedroom sliding window", "Bedroom") == "sliding window"
+    mem = [{"kind": "item", "term": "sofa", "value": "ZZ-S1", "count": 9},
+           {"kind": "item", "term": "l sofa", "value": "ZZ-L1", "count": 1},
+           {"kind": "finish", "term": "venetian", "value": "Marmarino"}]
+    assert qd.recall(mem, "item", "L sofa grey")["value"] == "ZZ-L1"
+    assert qd.recall(mem, "item", "sofa 3 seater")["value"] == "ZZ-S1"
+    assert qd.recall(mem, "item", "dining table") is None and qd.recall(None, "item", "sofa") is None
+    assert qd.recall(mem, "finish", "Venetian plaster")["value"] == "Marmarino"
+
+
+def test_learned_finish_and_typology_apply_and_corrections_are_only_real_swaps():
+    m = {"division": "MAP", "lists": {"map_finishes": ["Marmarino", "Lime Wash"]}}
+    line = qd.clean_line({"description": "Hall wall", "finish": "venetian", "area_sft": 200}, m,
+                         [{"kind": "finish", "term": "venetian", "value": "Marmarino"}])
+    assert line["specs"]["finish"] == "Marmarino" and line["learned"] and line["ai_pick"] == "Marmarino"
+    gone = qd.clean_line({"description": "Hall wall", "finish": "venetian"}, m,
+                         [{"kind": "finish", "term": "venetian", "value": "Old Finish"}])    # no longer in the list
+    assert not gone.get("learned")
+    dw = {"division": "D&W", "typologies": [{"code": "T-01"}, {"code": "T-02"}], "lists": {}}
+    w = qd.clean_line({"description": "Kitchen slider window", "group": "Kitchen", "typology": "T-01"}, dw,
+                      [{"kind": "typology", "term": "slider window", "value": "t-02"}])
+    assert w["typology"] == "T-02" and w["learned"] and w["said"] == "slider window"
+    lines = [{"said": "l sofa", "ai_pick": "ZZ-S1", "sku": "ZZ-L1", "item_name": "ZZ L Sectional"},   # swapped
+             {"said": "dining table", "ai_pick": "ZZ-D1", "sku": "ZZ-D1"},                            # kept
+             {"said": "swing", "ai_pick": "ZZ-W1", "sku": ""}]                                        # cleared
+    assert qd.corrections({"division": "Furniture", "lines": lines}) == [
+        {"kind": "item", "term": "l sofa", "value": "ZZ-L1", "label": "ZZ L Sectional"}]
+    assert qd.corrections({"division": "D&W", "lines": [{"said": "slider", "ai_pick": "", "typology": "T-02"}]}) == [
+        {"kind": "typology", "term": "slider", "value": "T-02", "label": "T-02"}]
+
+
+def test_a_swap_teaches_the_next_draft_for_the_whole_company(api, monkeypatch):
+    client, db = api
+    run(db.inventory.insert_one({"id": "i2", "tenant_id": T, "sku": "ZZ-L1", "name": "ZZ Corner Sectional",
+                                 "category": "Sectional", "division": "Furniture", "qty": 2, "mrp": 150000,
+                                 "cost": 80000, "status": "In Stock"}))
+    _script(monkeypatch, [{"description": "L sofa in grey", "search": "L sofa", "qty": 1}], customer="ZZ Ravi")
+    first = client.post("/api/quote-drafts/read", json={"text": "L sofa grey", "division": "Furniture"},
+                        headers=STAFF).json()
+    ln = first["lines"][0]
+    assert ln["sku"] == "ZZ-S1" and ln["ai_pick"] == "ZZ-S1" and not ln.get("learned")
+    ln.update(sku="ZZ-L1", item_name="ZZ Corner Sectional", rate=150000, price_auto=True)   # the rep's swap
+    made = client.post("/api/quote-drafts/create", json={"draft": first}, headers=STAFF).json()
+    assert made["ok"] and made["learned"] == [{"kind": "item", "term": "l sofa", "label": "ZZ Corner Sectional"}]
+    row = run(db.quote_draft_memory.find_one({}, {"_id": 0}))
+    assert row["tenant_id"] == T and row["value"] == "ZZ-L1" and row["division"] == "Furniture" and "cost" not in row
+    again = client.post("/api/quote-drafts/read", json={"text": "another L sofa", "division": "Furniture"},
+                        headers=ADMIN).json()
+    assert again["lines"][0]["sku"] == "ZZ-L1" and again["lines"][0]["learned"] is True
+    assert again["lines"][0]["options"][0]["learned"] is True and "80000" not in json.dumps(again)
+    # a made-up code in a tampered draft is never learned
+    fake = {**first, "lines": [{**ln, "said": "teak swing", "sku": "ZZ-NOPE", "ai_pick": ""}]}
+    out = client.post("/api/quote-drafts/create", json={"draft": fake}, headers=STAFF).json()
+    assert out["learned"] == [] and run(db.quote_draft_memory.count_documents({})) == 1
+    listed = client.get("/api/quote-drafts/memory?division=Furniture", headers=STAFF).json()
+    assert [r["term"] for r in listed["rows"]] == ["l sofa"] and listed["can_remove"] is False
+    rid = listed["rows"][0]["id"]
+    assert client.delete(f"/api/quote-drafts/memory/{rid}", headers=STAFF).status_code == 403
+    assert client.delete(f"/api/quote-drafts/memory/{rid}", headers=ADMIN).status_code == 200
+    assert run(db.quote_draft_memory.count_documents({})) == 0

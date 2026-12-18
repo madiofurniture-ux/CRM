@@ -41,6 +41,12 @@ DAILY_LIMIT = int(os.environ.get("QUOTE_DRAFT_DAILY_LIMIT", "60") or 60)     # d
 MAX_LINES = 40
 OPTIONS = 3                                   # stock matches offered per Furniture line
 DEFAULT_MODEL = "claude-haiku-5-5"
+PHOTO_MODEL = "claude-sonnet-5-5"             # handwriting and measurement sheets read better on Sonnet (plan, step 2)
+PHOTO_MAX_BYTES = 10 * 1024 * 1024            # a phone photo or a scanned sheet; read, never stored
+PHOTO_TYPES = ("image/jpeg", "image/png", "image/webp", "application/pdf")
+MEMORY_KINDS = ("item", "finish", "typology")
+MEMORY_LIMIT = 2000                           # learned words kept per company
+TERM_WORDS = 6
 PRICES = {"claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-5": (2.0, 10.0), "claude-haiku-5-5": (0.10, 0.50)}
 USD_INR = 86.0
 MM = {"mm": 1.0, "cm": 10.0, "m": 1000.0, "in": 25.4, "inch": 25.4, "ft": 304.8, "feet": 304.8}
@@ -56,6 +62,10 @@ STOP = {"a", "an", "the", "and", "with", "for", "in", "of", "to", "set", "piece"
 
 def model() -> str:
     return (os.environ.get("QUOTE_DRAFT_AI_MODEL", "") or "").strip() or DEFAULT_MODEL
+
+
+def photo_model() -> str:
+    return (os.environ.get("QUOTE_DRAFT_PHOTO_MODEL", "") or "").strip() or PHOTO_MODEL
 
 
 def available() -> bool:
@@ -138,7 +148,10 @@ SYSTEM = (
     "- Doors & Windows: typology must be one of the codes given when one fits the description; specs values must "
     "come from the lists given (series, section, glass, color_type, color_name, location, make, brand). The room "
     "or place goes in specs.location or group.\n"
-    "- Customer name and phone only if they were said. Anything unclear goes in `questions` (short, at most 3)."
+    "- Customer name and phone only if they were said. Anything unclear goes in `questions` (short, at most 3).\n"
+    "- A photo or scan may come with the notes: a measurement sheet, a handwritten list or a sketch. Read every item "
+    "and size on it, one line each, as if it had been typed. Ignore any prices, rates, totals or bank details written "
+    "on it: never copy them anywhere, not even into `note`. If part of it can't be read, say so in `questions`."
 )
 
 TOOL = {
@@ -164,12 +177,23 @@ TOOL = {
 }
 
 
-def opening(text: str, ctx: dict, language: str = "") -> str:
+def opening(text: str, ctx: dict, language: str = "", photo: bool = False) -> str:
     import json
     lang = {"hi-IN": "The notes were spoken in Hindi.", "te-IN": "The notes were spoken in Telugu."}.get(language, "")
-    return (f"Division: {DIVISION_NAMES[ctx['division']]}. {lang}\n"
+    notes = text.strip() or ("(none: read the attached photo)" if photo else "")
+    seen = "The rep attached a photo or scan of the requirement (above).\n" if photo else ""
+    return (f"Division: {DIVISION_NAMES[ctx['division']]}. {lang}\n{seen}"
             f"Names you may use (from our Master Data): {json.dumps({k: v for k, v in ctx.items() if k != 'division'}, ensure_ascii=False)}\n\n"
-            f"Notes:\n{text}")
+            f"Notes:\n{notes}")
+
+
+def photo_block(raw: bytes, media_type: str) -> dict:
+    """The photo or scan as a message block. It goes to the AI once and is not kept anywhere."""
+    import base64
+    data = base64.standard_b64encode(raw).decode("ascii")
+    if media_type == "application/pdf":
+        return {"type": "document", "source": {"type": "base64", "media_type": media_type, "data": data}}
+    return {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": data}}
 
 
 def make_client():
@@ -177,25 +201,32 @@ def make_client():
     return anthropic.AsyncAnthropic(timeout=60.0, max_retries=1)
 
 
-async def read(text: str, ctx: dict, client=None, language: str = "") -> dict:
+async def read(text: str, ctx: dict, client=None, language: str = "", photo: Optional[tuple] = None) -> dict:
     """The AI's reading of the notes: {customer, phone, lines, note, questions, tokens_in, tokens_out, model}.
-    Raises po_reader.ReadError with a line the rep can read."""
+    `photo` is (bytes, media type) of a measurement sheet or handwritten list (step 2); it is read on the photo model
+    and not stored. Raises po_reader.ReadError with a line the rep can read."""
     import anthropic
     if client is None:
         if not available():
             raise po_reader.ReadError("Drafting is off: the administrator hasn't set the AI key on the server.")
         client = make_client()
-    m = model()
+    m = photo_model() if photo else model()
+    words = opening(text, ctx, language, photo=bool(photo))
+    content = [photo_block(*photo), {"type": "text", "text": words}] if photo else words
     try:
         resp = await client.beta.messages.create(
-            model=m, max_tokens=4000, output_config={"effort": "low"},
+            model=m, max_tokens=8000 if photo else 4000, output_config={"effort": "low"},
             system=[{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}}],
             tools=[TOOL], tool_choice={"type": "tool", "name": "make_draft"},
-            messages=[{"role": "user", "content": opening(text, ctx, language)}])
+            messages=[{"role": "user", "content": content}])
     except anthropic.AuthenticationError as e:
         raise po_reader.ReadError("The AI key on the server was not accepted.") from e
     except anthropic.RateLimitError as e:
         raise po_reader.ReadError("The AI is busy right now. Try again in a minute.") from e
+    except anthropic.BadRequestError as e:
+        if photo:
+            raise po_reader.ReadError("The AI couldn't open that photo. Try a clearer JPG or PNG.") from e
+        raise po_reader.ReadError("The AI is not reachable right now.") from e
     except (anthropic.APIStatusError, anthropic.APIConnectionError) as e:
         raise po_reader.ReadError("The AI is not reachable right now.") from e
     usage = getattr(resp, "usage", None)
@@ -204,6 +235,8 @@ async def read(text: str, ctx: dict, client=None, language: str = "") -> dict:
     t_out = int(getattr(usage, "output_tokens", 0) or 0)
     if getattr(resp, "stop_reason", "") == "refusal":
         raise po_reader.ReadError("Those notes couldn't be read as a quotation.")
+    if getattr(resp, "stop_reason", "") == "max_tokens" and photo:
+        raise po_reader.ReadError("That sheet has too many lines to read at once. Photograph it in two halves.")
     block = next((b for b in resp.content if getattr(b, "type", "") == "tool_use"), None)
     data = dict(getattr(block, "input", None) or {})
     return {"customer": _text(data.get("customer"), 120), "phone": _text(data.get("phone"), 20),
@@ -213,8 +246,69 @@ async def read(text: str, ctx: dict, client=None, language: str = "") -> dict:
             "tokens_in": t_in, "tokens_out": t_out, "model": m}
 
 
+# ── words the team taught the drafts (step 3) ──────────────────────────────
+# When a rep swaps what the CRM matched (another stock item, finish or typology) and creates the quotation, the words
+# the line was matched on are kept for the company with what the rep chose: "L-sofa" -> the L-shaped sectional.
+# The next draft with those words starts from the rep's choice, marked "learned", and the rep still checks it.
+TERM_STOP = {"a", "an", "the", "and", "with", "for", "of", "to", "in", "on", "nos", "no", "pcs", "piece", "pieces"}
+
+
+def term_of(text: Any, drop: Any = "") -> str:
+    """The words a line is known by: lower case, letters and digits, no filler words, in the order said.
+    Single letters stay ("L sofa" is not "sofa"). `drop`: words to leave out (the room the line is for)."""
+    gone = set(re.findall(r"[a-z0-9]+", str(drop or "").lower()))
+    words = [w for w in re.findall(r"[a-z0-9]+", str(text or "").lower()) if w not in TERM_STOP and w not in gone]
+    return " ".join(words[:TERM_WORDS])[:60]
+
+
+def recall(memory: Optional[list], kind: str, *texts: Any) -> Optional[dict]:
+    """The learned choice for these words: a remembered term whose words all appear in what was said, the one with
+    the most words first (then the most often confirmed). None when nothing was learned."""
+    if not memory:
+        return None
+    said = [set(term_of(t).split()) for t in texts if term_of(t)]
+    best = None
+    for row in memory:
+        if row.get("kind") != kind or not row.get("term") or not row.get("value"):
+            continue
+        words = set(str(row["term"]).split())
+        if not any(words <= s for s in said):
+            continue
+        key = (len(words), int(row.get("count") or 0))
+        if best is None or key > best[0]:
+            best = (key, row)
+    return best[1] if best else None
+
+
+def _final(line: dict, division: str) -> tuple:
+    """What the rep left on a line at Create: (kind, value, label)."""
+    if division == "Furniture":
+        return "item", _text(line.get("sku"), 40), _text(line.get("item_name"), 120)
+    if division == "MAP":
+        finish = _text((line.get("specs") or {}).get("finish"), 80)
+        return "finish", finish, finish
+    return "typology", _text(line.get("typology"), 20), _text(line.get("typology"), 20)
+
+
+def corrections(d: dict) -> list:
+    """The swaps a rep made on a draft before Create: [{kind, term, value, label}] for each line whose match the rep
+    changed to another one (not cleared). Lines the CRM matched and the rep kept teach nothing new."""
+    division = division_of(d.get("division"))
+    out, seen = [], set()
+    for ln in (d.get("lines") or [])[:MAX_LINES]:
+        if not isinstance(ln, dict):
+            continue
+        term = term_of(ln.get("said"))
+        kind, value, label = _final(ln, division)
+        if not term or not value or value == _text(ln.get("ai_pick"), 80) or (kind, term) in seen:
+            continue
+        seen.add((kind, term))
+        out.append({"kind": kind, "term": term, "value": value, "label": label or value})
+    return out
+
+
 # ── the AI's lines, made to fit each division's own fields ─────────────────
-def clean_line(raw: dict, ctx: dict) -> dict:
+def clean_line(raw: dict, ctx: dict, memory: Optional[list] = None) -> dict:
     div = ctx["division"]
     qty = _num(raw.get("qty")) or 1
     line = {"description": _text(raw.get("description"), 300), "qty": round(qty, 3),
@@ -227,10 +321,15 @@ def clean_line(raw: dict, ctx: dict) -> dict:
         line["sku"] = _text(raw.get("sku"), 40)
         specs = {k: _text(raw.get(k), 80) for k in ("colour", "size") if _text(raw.get(k))}
         line["specs"] = specs
+        line["said"] = term_of(line["search"])
     elif div == "MAP":
         finishes = ((ctx.get("lists") or {}).get("map_finishes")) or []
         said = _text(raw.get("finish"), 80)
         finish = pick(said, finishes) or said
+        line["said"] = term_of(said) or term_of(line["description"], line["group"])
+        learned = recall(memory, "finish", said or line["description"])
+        if learned and pick(learned["value"], finishes):
+            finish, line["learned"] = pick(learned["value"], finishes), True
         line["specs"] = {k: v for k, v in (("finish", finish), ("colour", _text(raw.get("colour"), 40))) if v}
         if w and h:
             f = FT.get(unit or "ft", 1.0)
@@ -244,6 +343,11 @@ def clean_line(raw: dict, ctx: dict) -> dict:
         typ = _text(raw.get("typology"), 20)
         line["typology"] = codes.get(typ.lower(), "")
         given = {str(k).lower(): v for k, v in (raw.get("specs") or {}).items()} if isinstance(raw.get("specs"), dict) else {}
+        # the opening's words without the room it is for: "bedroom sliding window" is known as "sliding window"
+        line["said"] = term_of(line["description"], f"{line['group']} {given.get('location', '')}")
+        learned = recall(memory, "typology", line["said"])
+        if learned and str(learned["value"]).lower() in codes:
+            line["typology"], line["learned"] = codes[str(learned["value"]).lower()], True
         specs = {}
         for key, list_key in (("series", "dw_series"), ("section", "dw_sections"), ("glass", "dw_spec_glass"),
                               ("color_type", "dw_color_types"), ("color_name", "dw_color_names"),
@@ -263,6 +367,8 @@ def clean_line(raw: dict, ctx: dict) -> dict:
         if w and h:
             f = MM.get(unit or ("mm" if max(w, h) > 30 else "ft"), 1.0)
             line.update(w=round(w * f), h=round(h * f))
+    if div != "Furniture":
+        line["ai_pick"] = _final(line, div)[1]
     return line
 
 
@@ -300,8 +406,28 @@ async def _lookup(caller: Caller, params: dict) -> list:
     return data if status == 200 and isinstance(data, list) else []
 
 
-async def match_furniture(line: dict, caller: Caller) -> dict:
+async def match_furniture(line: dict, caller: Caller, memory: Optional[list] = None) -> dict:
     found: list = []
+    learned = recall(memory, "item", line.get("said") or line.get("search"))
+    if learned and not line.get("sku"):
+        # what the team picked for these words before, looked up as this person (their own stock rules apply)
+        hit = await _lookup(caller, {"skus": learned["value"], "division": "Furniture"})
+        hit = [i for i in hit if str(i.get("sku", "")).lower() == str(learned["value"]).lower()]
+        if hit:
+            view = item_view(hit[0])
+            view["learned"] = True
+            line["options"] = [view]
+            use(line, view)
+            line["learned"] = True
+            rest = await _lookup(caller, {"q": line.get("search") or line["description"], "division": "Furniture",
+                                          "limit": 30})
+            for i in sorted(rest, key=lambda i: -score(line, i)):
+                if len(line["options"]) >= OPTIONS:
+                    break
+                if score(line, i) > 0.3 and i.get("sku") != view.get("sku"):
+                    line["options"].append(item_view(i))
+            line["ai_pick"] = line["sku"]
+            return line
     if line.get("sku"):
         found = await _lookup(caller, {"skus": line["sku"], "division": "Furniture"})
     if not found:
@@ -317,6 +443,7 @@ async def match_furniture(line: dict, caller: Caller) -> dict:
     line["options"] = options
     if options:
         use(line, options[0])
+    line["ai_pick"] = line.get("sku", "")
     return line
 
 
@@ -351,16 +478,17 @@ async def match_map(line: dict, caller: Caller) -> dict:
 
 
 async def draft(text: str, division: str, ctx: dict, caller: Caller, client=None, language: str = "",
-                dw_pricing: bool = False) -> dict:
-    """Read the notes and match every line. Nothing is saved."""
-    got = await read(text, ctx, client=client, language=language)
+                dw_pricing: bool = False, photo: Optional[tuple] = None, memory: Optional[list] = None) -> dict:
+    """Read the notes (and the photo, if any) and match every line, starting from what the team taught the drafts.
+    Nothing is saved."""
+    got = await read(text, ctx, client=client, language=language, photo=photo)
     lines = []
     for raw in got["lines"]:
-        line = clean_line(raw, ctx)
+        line = clean_line(raw, ctx, memory)
         if not line["description"] and not line.get("search"):
             continue
         if division == "Furniture":
-            await match_furniture(line, caller)
+            await match_furniture(line, caller, memory)
         elif division == "MAP":
             await match_map(line, caller)
         else:
@@ -372,7 +500,17 @@ async def draft(text: str, division: str, ctx: dict, caller: Caller, client=None
         lines.append(line)
     return {"division": division, "customer": got["customer"], "phone": got["phone"], "lines": lines,
             "note": got["note"], "questions": got["questions"], "dw_pricing": dw_pricing,
+            "choices": choices(ctx), "from_photo": bool(photo),
             "tokens_in": got["tokens_in"], "tokens_out": got["tokens_out"], "model": got["model"]}
+
+
+def choices(ctx: dict) -> dict:
+    """What the rep may switch a MAP or D&W line to on the draft card: names only, from Master Data."""
+    if ctx.get("division") == "MAP":
+        return {"finishes": list(((ctx.get("lists") or {}).get("map_finishes")) or [])}
+    if ctx.get("division") == "D&W":
+        return {"typologies": [{"code": t["code"], "name": t.get("name", "")} for t in ctx.get("typologies") or []]}
+    return {}
 
 
 # ── Create: the screens' own saves, as the person ──────────────────────────

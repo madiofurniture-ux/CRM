@@ -99,6 +99,8 @@ TENANT_COLLECTIONS = {
     "approval_processes", "approval_requests",
     # Ask MADIO (ask_madio.py, docs/ASK_MADIO.md): one row per question asked and per record saved through it.
     "assistant_log",
+    # Quotation drafts (quote_draft.py, docs/QUOTE_DRAFTS.md step 3): words a rep's swap taught the drafts, per division.
+    "quote_draft_memory",
     # Goods receipts (docs/STOCK_FLOW.md): one per issued purchase order, Expected -> Received.
     "goods_receipts",
     # Warranties (docs/DATA_MODEL_FIXES.md fix 9): one stored record per completed project, terms per division.
