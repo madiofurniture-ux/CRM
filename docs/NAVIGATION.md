@@ -235,3 +235,17 @@ On phones and portrait tablets the bottom bar holds four tabs and Menu (everythi
 How others do it: Salesforce mobile lets the admin set the navigation items per profile, with "More"/Menu for the
 rest; Dynamics 365 mobile follows the app's site map per security role. Here the admin's pick is optional because a
 sensible set is chosen from the Role's access.
+
+## Ask MADIO in the phone bottom bar (Dec 2026)
+
+On phones and portrait tablets the bottom bar now reads: two role tabs, **Ask** (sparkle), the other two role tabs, Menu.
+- The Ask tab opens the same full-screen Ask MADIO panel as the sparkle button in the top bar (`openAskMadio()` sends one
+  window event that the top bar's AskMadio listens for), so there is one panel and one conversation, never two.
+- The panel keeps its iPhone behaviour from #218: full screen above the tabs, sized to the part not covered by the keyboard.
+- Screens with their own bottom action bar (store walk, quote builder, virtual catalogue) still hide the whole bar.
+
+How others do it:
+- **Salesforce mobile:** the Agentforce (Einstein) assistant is one tap away from every screen, opening as a full-screen
+  chat; the bottom navigation keeps four items plus Menu.
+- **Dynamics 365 Sales mobile:** Copilot opens as a full-height side pane from the app bar on any record or list.
+- MADIO follows both: a fixed one-tap entry on phones and the same panel everywhere.

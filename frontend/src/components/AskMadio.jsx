@@ -29,6 +29,11 @@ const LABEL = { name: "Name", phone: "Phone", source: "Source", reference: "Refe
   sku: "SKU", qty: "Quantity", mrp: "MRP (₹)", unit: "Unit", hsn: "HSN", gst_pct: "GST %", lost_reason: "Lost reason",
   status: "Status", done: "Done", linked_entity_name: "For" };
 
+// Other buttons (the phone bottom bar's Ask MADIO tab) open this same panel through one window event,
+// so there is only ever one panel, with one conversation, whichever button was tapped.
+export const ASK_MADIO_OPEN = "ask-madio:open";
+export const openAskMadio = () => { if (typeof window !== "undefined") window.dispatchEvent(new Event(ASK_MADIO_OPEN)); };
+
 export default function AskMadio({ className = "lx-icon-btn" }) {
   const { user } = useAuth();
   const { pathname } = useLocation();
@@ -48,6 +53,11 @@ export default function AskMadio({ className = "lx-icon-btn" }) {
   const nextId = useRef(1);
   const supported = !!speechApi();
 
+  useEffect(() => {
+    const show = () => setOpen(true);
+    window.addEventListener(ASK_MADIO_OPEN, show);
+    return () => window.removeEventListener(ASK_MADIO_OPEN, show);
+  }, []);
   useEffect(() => {
     if (!open) return undefined;
     api.get("/assistant/ask/status", { skipCache: true }).then(({ data }) => setStatus(data)).catch(() => setStatus({ ai: null }));
