@@ -12,7 +12,7 @@ import { useAuth } from "@/context/AuthContext";
  */
 const LABELS = {
   dashboard: { dashboard: "Home", "start-here": "Start here" },
-  leads: { followups: "Follow-ups", whatsapp: "WhatsApp", "whatsapp-campaigns": "Campaigns" },
+  leads: { followups: "Follow-ups", whatsapp: "WhatsApp", "whatsapp-campaigns": "Campaigns", "email-campaigns": "Email" },
   quotes: { quotes: "Quotes", deals: "Deals board", pipeline: "Quotation board", "quote-followups": "Follow-ups" },
   service: { service: "Service & Warranty", feedback: "Feedback" },
   inventory: { inventory: "Stock", "inv-analytics": "Analytics" },

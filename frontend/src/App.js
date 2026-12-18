@@ -43,6 +43,7 @@ const Visitors = lazyRetry(() => import("@/pages/Visitors"));
 const Calls = lazyRetry(() => import("@/pages/Calls"));
 const WhatsAppInbox = lazyRetry(() => import("@/pages/WhatsAppInbox"));
 const WhatsAppCampaigns = lazyRetry(() => import("@/pages/WhatsAppCampaigns"));
+const EmailCampaigns = lazyRetry(() => import("@/pages/EmailCampaigns"));
 const Analytics = lazyRetry(() => import("@/pages/Analytics"));
 const SalesTracker = lazyRetry(() => import("@/pages/SalesTracker"));
 const Leads = lazyRetry(() => import("@/pages/Leads"));
@@ -269,6 +270,7 @@ function App() {
           <Route path="/calls" element={<ProtectedRoute page="calls"><Layout><Calls /></Layout></ProtectedRoute>} />
           <Route path="/whatsapp" element={<ProtectedRoute page="whatsapp"><Layout><WhatsAppInbox /></Layout></ProtectedRoute>} />
           <Route path="/whatsapp/campaigns" element={<ProtectedRoute page="whatsapp"><Layout><WhatsAppCampaigns /></Layout></ProtectedRoute>} />
+          <Route path="/email/campaigns" element={<ProtectedRoute page="email-campaigns"><Layout><EmailCampaigns /></Layout></ProtectedRoute>} />
           <Route path="/pulse" element={<ProtectedRoute page="analytics"><Layout><BusinessPulse /></Layout></ProtectedRoute>} />
           <Route path="/analytics" element={<ProtectedRoute page="analytics"><Layout><Analytics /></Layout></ProtectedRoute>} />
           <Route path="/sales-tracker" element={<ProtectedRoute page="analytics"><Layout><SalesTracker /></Layout></ProtectedRoute>} />

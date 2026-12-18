@@ -2134,6 +2134,7 @@ ALL_MODULE_IDS = [
     "audit-trail", "data-health", "discussions", "record-chain", "data-check", "greetings",
     "whatsapp", "staff-import", "approvals",
     "promoter-meetings",   # docs/PROMOTER_MEETINGS.md: promoters only (admin / Partner analytics), not a Role grant
+    "email-campaigns",     # docs/EMAIL_CAMPAIGNS.md: admin and promoters only, not a Role grant
 ]
 
 # Entity/branding config layered onto a tenant doc — additive fields, not a
@@ -2155,7 +2156,7 @@ RETIRED_MODULE_IDS = {"requirements", "configurator"}
 MODULES_ADDED_AFTER_TRACKING = ("calls", "analytics", "expenses", "pnl", "flows", "go-live",
                                 "audit-trail", "data-health", "discussions", "record-chain", "forms",
                                 "data-check", "greetings", "whatsapp", "staff-import", "approvals",
-                                "promoter-meetings")
+                                "promoter-meetings", "email-campaigns")
 MODULES_BEFORE_SEEN_TRACKING = [m for m in ALL_MODULE_IDS if m not in MODULES_ADDED_AFTER_TRACKING]
 
 
@@ -36398,6 +36399,582 @@ async def _maybe_run_wa_broadcasts() -> None:
         logger.exception("WhatsApp broadcast check failed")
 
 
+# ═════════════ Email campaigns to architects, designers and builders (email_campaigns.py, brevo_client.py) ═════════════
+# docs/EMAIL_CAMPAIGNS.md. Sent through Brevo's marketing campaigns, so Brevo adds the unsubscribe link and keeps its own
+# blocklist; the CRM keeps who got what, its own opt-out list and the daily limit. Off until BREVO_API_KEY and
+# BREVO_SENDER_EMAIL are set. Who may: admin and promoters (_is_promoter) prepare and send; settings are admin only.
+# Nothing priced leaves the CRM: the email is only what a promoter typed (email_campaigns.problems refuses words about
+# landing prices, costs, margins and cash) plus each person's first name.
+import email_campaigns as emc
+import brevo_client as brevo
+
+EMAIL_SETTINGS_KEY = "email_marketing"
+_EMAIL_RUNS: set = set()
+_EMAIL_TASKS: set = set()
+EMAIL_CAMPAIGN_LEAN = {"_id": 0}
+
+
+def _email_require(user: dict) -> None:
+    if not _is_promoter(user):
+        raise HTTPException(status_code=403, detail="Email campaigns are open to the admin and promoters only")
+
+
+async def _email_settings(user: dict) -> dict:
+    s = await _wa_setting(EMAIL_SETTINGS_KEY, user)
+    return {"daily_cap": int(s.get("daily_cap") or emc.DEFAULT_DAILY_CAP),
+            "allow_customers": bool(s.get("allow_customers")),
+            "footer_address": s.get("footer_address") or "",
+            "company": s.get("company") or "MADIO",
+            "brevo_folder_id": s.get("brevo_folder_id")}
+
+
+def _email_today() -> str:
+    return _ist_today().isoformat()
+
+
+async def _email_sent_today(user: dict) -> int:
+    """Emails handed to Brevo today (India time), test sends included, across this company."""
+    return await db.email_campaign_recipients.count_documents(
+        tenancy.scope({"sent_on": _email_today()}, "email_campaign_recipients", user)) + \
+        await db.email_test_sends.count_documents(tenancy.scope({"sent_on": _email_today()}, "email_test_sends", user))
+
+
+async def _email_optout_set(user: dict) -> set:
+    rows = await db.email_optouts.find(tenancy.scope({}, "email_optouts", user), {"_id": 0, "email": 1}).to_list(50000)
+    return {r["email"] for r in rows}
+
+
+async def _email_audience_rows(audience: dict, user: dict) -> dict:
+    a = emc.clean_audience(audience)
+    rows: dict = {}
+    fields = {"_id": 0, "id": 1, "name": 1, "firm": 1, "type": 1, "location": 1, "city": 1, "email": 1}
+    if "architects" in a["sources"]:
+        rows["architects"] = await db.architects.find(tenancy.scope({}, "architects", user), fields).to_list(20000)
+    if "customers" in a["sources"]:
+        q = {"division": {"$in": a["divisions"]}} if a["divisions"] else {}
+        rows["customers"] = await db.customers.find(tenancy.scope(q, "customers", user), fields).to_list(20000)
+    if "leads" in a["sources"]:
+        q: dict = {}
+        if a["divisions"]:
+            q["division"] = {"$in": a["divisions"]}
+        if a["lead_stages"]:
+            q["stage"] = {"$in": a["lead_stages"]}
+        rows["leads"] = await db.leads.find(tenancy.scope(q, "leads", user), fields).to_list(20000)
+    return rows
+
+
+async def _email_build_audience(audience: dict, user: dict) -> tuple:
+    settings = await _email_settings(user)
+    rows = await _email_audience_rows(audience, user)
+    return emc.shape_recipients(rows, audience, await _email_optout_set(user), settings["allow_customers"])
+
+
+def _email_campaign_doc(body: dict) -> dict:
+    return {"name": str(body.get("name") or "").strip()[:120] or "Untitled campaign",
+            "subject": str(body.get("subject") or "").strip()[:200],
+            "preview_text": str(body.get("preview_text") or "").strip()[:200],
+            "greeting": str(body.get("greeting") or "Dear").strip()[:30] or "Dear",
+            "show_greeting": bool(body.get("show_greeting", True)),
+            "blocks": emc.clean_blocks(body.get("blocks")),
+            "audience": emc.clean_audience(body.get("audience"))}
+
+
+async def _email_get(campaign_id: str, user: dict) -> dict:
+    doc = await db.email_campaigns.find_one(tenancy.scope({"id": campaign_id}, "email_campaigns", user),
+                                            EMAIL_CAMPAIGN_LEAN)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Campaign not found")
+    return doc
+
+
+@api.get("/email/status")
+async def email_status(user: dict = Depends(get_current_user)):
+    _email_require(user)
+    s = await _email_settings(user)
+    return {"connected": brevo.connected(), "sender": brevo.sender(), "reply_to": brevo.reply_to(),
+            "events_connected": bool(os.environ.get("BREVO_WEBHOOK_SECRET", "").strip()),
+            "daily_cap": s["daily_cap"], "sent_today": await _email_sent_today(user),
+            "allow_customers": s["allow_customers"], "footer_address": s["footer_address"], "company": s["company"],
+            "can_change_settings": user.get("role") == "admin"}
+
+
+@api.put("/email/settings")
+async def email_save_settings(body: dict, user: dict = Depends(require_admin)):
+    cap = int(body.get("daily_cap") or emc.DEFAULT_DAILY_CAP)
+    if not 1 <= cap <= 100000:
+        raise HTTPException(status_code=400, detail="The daily limit must be between 1 and 100,000")
+    current = await _wa_setting(EMAIL_SETTINGS_KEY, user)
+    doc = {"daily_cap": cap, "allow_customers": bool(body.get("allow_customers")),
+           "footer_address": str(body.get("footer_address") or "").strip()[:300],
+           "company": str(body.get("company") or "MADIO").strip()[:80] or "MADIO",
+           "brevo_folder_id": current.get("brevo_folder_id")}
+    await _wa_save_setting(EMAIL_SETTINGS_KEY, doc, user)
+    if bool(current.get("allow_customers")) != doc["allow_customers"]:
+        await record_activity("email_settings", EMAIL_SETTINGS_KEY, "customers_" + ("on" if doc["allow_customers"] else "off"),
+                              user, note="Marketing email to customers and leads")
+    return await email_status(user)
+
+
+@api.post("/email/audience")
+async def email_audience_preview(body: dict, user: dict = Depends(get_current_user)):
+    """How many people a campaign would reach, why others are left out, and a few names to check."""
+    _email_require(user)
+    recipients, skipped = await _email_build_audience(body.get("audience") or body, user)
+    return {"count": len(recipients), "skipped": skipped,
+            "sample": [{k: r[k] for k in ("name", "firm", "email", "type")} for r in recipients[:8]]}
+
+
+@api.get("/email/campaigns")
+async def email_campaigns_list(user: dict = Depends(get_current_user)):
+    _email_require(user)
+    rows = await db.email_campaigns.find(tenancy.scope({}, "email_campaigns", user),
+                                         {"_id": 0, "blocks": 0}).sort("created_at", -1).to_list(500)
+    return rows
+
+
+@api.post("/email/campaigns")
+async def email_campaign_create(body: dict, user: dict = Depends(get_current_user)):
+    _email_require(user)
+    doc = {"id": new_id(), **_email_campaign_doc(body), "status": "draft", "counts": emc.summarize([]),
+           "parts": [], "created_at": now_iso(), "updated_at": now_iso(), "created_by": user.get("name", ""),
+           "created_by_id": user.get("id", "")}
+    tenancy.stamp(doc, "email_campaigns", user)
+    await db.email_campaigns.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+@api.get("/email/campaigns/{campaign_id}")
+async def email_campaign_get(campaign_id: str, user: dict = Depends(get_current_user)):
+    _email_require(user)
+    doc = await _email_get(campaign_id, user)
+    doc["problems"] = emc.problems(doc)
+    if doc["status"] != "draft":
+        doc["recipients"] = await db.email_campaign_recipients.find(
+            tenancy.scope({"campaign_id": campaign_id}, "email_campaign_recipients", user),
+            {"_id": 0, "email": 1, "name": 1, "firm": 1, "status": 1, "part": 1, "type": 1, "updated_at": 1,
+             "error": 1}).sort("name", 1).to_list(20000)
+    return doc
+
+
+@api.put("/email/campaigns/{campaign_id}")
+async def email_campaign_update(campaign_id: str, body: dict, user: dict = Depends(get_current_user)):
+    _email_require(user)
+    doc = await _email_get(campaign_id, user)
+    if doc["status"] != "draft":
+        raise HTTPException(status_code=409, detail="A campaign that has started sending can't be changed")
+    changes = {**_email_campaign_doc({**doc, **body}), "updated_at": now_iso()}
+    await db.email_campaigns.update_one(tenancy.scope({"id": campaign_id}, "email_campaigns", user), {"$set": changes})
+    return await email_campaign_get(campaign_id, user)
+
+
+@api.delete("/email/campaigns/{campaign_id}")
+async def email_campaign_delete(campaign_id: str, user: dict = Depends(get_current_user)):
+    _email_require(user)
+    doc = await _email_get(campaign_id, user)
+    if doc["status"] != "draft":
+        raise HTTPException(status_code=409, detail="Only a draft can be deleted; a sent campaign stays as the record")
+    await db.email_campaigns.delete_one(tenancy.scope({"id": campaign_id}, "email_campaigns", user))
+    return {"deleted": True}
+
+
+@api.post("/email/campaigns/{campaign_id}/preview")
+async def email_campaign_preview(campaign_id: str, body: Optional[dict] = None, user: dict = Depends(get_current_user)):
+    _email_require(user)
+    doc = await _email_get(campaign_id, user)
+    s = await _email_settings(user)
+    name = str((body or {}).get("name") or "Priya")[:40]
+    return {"html": emc.render_html(doc, company=s["company"], footer_address=s["footer_address"],
+                                    preview_name=name), "problems": emc.problems(doc)}
+
+
+@api.post("/email/campaigns/{campaign_id}/test")
+async def email_campaign_test(campaign_id: str, body: Optional[dict] = None, user: dict = Depends(get_current_user)):
+    """One copy to the person preparing it (their own CRM email, or an address they type)."""
+    _email_require(user)
+    doc = await _email_get(campaign_id, user)
+    if not brevo.connected():
+        raise HTTPException(status_code=400, detail="Brevo is not connected yet, so a test can't be sent")
+    issues = emc.problems(doc)
+    if issues:
+        raise HTTPException(status_code=400, detail=" ".join(issues))
+    me = await db.users.find_one({"id": user.get("id")}, {"_id": 0, "email": 1}) or {}
+    to = emc.normalize_email((body or {}).get("to") or me.get("email") or user.get("email") or "")
+    if not to:
+        raise HTTPException(status_code=400, detail="Type the address the test should go to")
+    s = await _email_settings(user)
+    if emc.remaining_today(s["daily_cap"], await _email_sent_today(user)) < 1:
+        raise HTTPException(status_code=429, detail="Today's email limit is used up; try again tomorrow")
+    html_body = emc.render_html(doc, company=s["company"], footer_address=s["footer_address"],
+                                preview_name=emc.first_name(user.get("name")) or "there", for_test=True)
+    ok, data = await asyncio.to_thread(brevo.send_single, to=to, subject="[Test] " + doc["subject"], html=html_body)
+    if not ok:
+        raise HTTPException(status_code=502, detail=data)
+    await db.email_test_sends.insert_one(tenancy.stamp(
+        {"id": new_id(), "campaign_id": campaign_id, "to": to, "sent_on": _email_today(), "at": now_iso(),
+         "by_user": user.get("name", "")}, "email_test_sends", user))
+    return {"sent_to": to}
+
+
+@api.post("/email/campaigns/{campaign_id}/send")
+async def email_campaign_send(campaign_id: str, body: dict, user: dict = Depends(get_current_user)):
+    """Start sending. Needs {"confirm": true}: the promoter's own yes on the confirm screen, which names the count."""
+    _email_require(user)
+    if body.get("confirm") is not True:
+        raise HTTPException(status_code=400, detail="Confirm the send first")
+    doc = await _email_get(campaign_id, user)
+    if doc["status"] != "draft":
+        raise HTTPException(status_code=409, detail="This campaign has already been sent or cancelled")
+    if not brevo.connected():
+        raise HTTPException(status_code=400, detail="Brevo is not connected yet, so nothing can be sent")
+    issues = emc.problems(doc)
+    if issues:
+        raise HTTPException(status_code=400, detail=" ".join(issues))
+    recipients, skipped = await _email_build_audience(doc["audience"], user)
+    if not recipients:
+        raise HTTPException(status_code=400, detail="Nobody in this audience can be emailed")
+    expected = body.get("expected_count")
+    if expected is not None and int(expected) != len(recipients):
+        raise HTTPException(status_code=409, detail=f"The audience changed to {len(recipients)} people; check it again")
+    now = now_iso()
+    rows = [tenancy.stamp({"id": new_id(), "campaign_id": campaign_id, **r, "status": "queued", "part": 0,
+                           "created_at": now, "updated_at": now}, "email_campaign_recipients", user) for r in recipients]
+    await db.email_campaign_recipients.insert_many(rows)
+    counts = emc.summarize(rows)
+    res = await db.email_campaigns.update_one(
+        tenancy.scope({"id": campaign_id, "status": "draft"}, "email_campaigns", user),
+        {"$set": {"status": "sending", "counts": counts, "skipped": skipped, "send_requested_at": now,
+                  "send_requested_by": user.get("name", ""), "send_requested_by_id": user.get("id", ""),
+                  "updated_at": now}})
+    if not res.modified_count:
+        await db.email_campaign_recipients.delete_many(
+            tenancy.scope({"campaign_id": campaign_id}, "email_campaign_recipients", user))
+        raise HTTPException(status_code=409, detail="This campaign has already been sent or cancelled")
+    await record_activity("email_campaign", campaign_id, "send", user,
+                          note=f"{doc['name']}: {len(recipients)} people")
+    _email_start(tenancy.tenant_of(user), campaign_id)
+    return await email_campaign_get(campaign_id, user)
+
+
+@api.post("/email/campaigns/{campaign_id}/cancel")
+async def email_campaign_cancel(campaign_id: str, user: dict = Depends(get_current_user)):
+    """Stop the parts not yet handed to Brevo. A part Brevo already has can't be called back."""
+    _email_require(user)
+    doc = await _email_get(campaign_id, user)
+    if doc["status"] not in ("sending", "failed"):
+        raise HTTPException(status_code=409, detail="Only a campaign that is still sending can be stopped")
+    await db.email_campaign_recipients.update_many(
+        tenancy.scope({"campaign_id": campaign_id, "status": "queued"}, "email_campaign_recipients", user),
+        {"$set": {"status": "cancelled", "updated_at": now_iso()}})
+    await db.email_campaigns.update_one(tenancy.scope({"id": campaign_id}, "email_campaigns", user),
+                                        {"$set": {"status": "cancelled", "cancelled_by": user.get("name", ""),
+                                                  "updated_at": now_iso()}})
+    await _email_refresh_counts(tenancy.tenant_of(user), campaign_id)
+    await record_activity("email_campaign", campaign_id, "cancel", user, note=doc["name"])
+    return await email_campaign_get(campaign_id, user)
+
+
+@api.post("/email/campaigns/{campaign_id}/retry")
+async def email_campaign_retry(campaign_id: str, user: dict = Depends(get_current_user)):
+    """After a failed part (Brevo down, key wrong): send the people still queued."""
+    _email_require(user)
+    doc = await _email_get(campaign_id, user)
+    if doc["status"] != "failed":
+        raise HTTPException(status_code=409, detail="Only a failed campaign can be retried")
+    await db.email_campaigns.update_one(tenancy.scope({"id": campaign_id}, "email_campaigns", user),
+                                        {"$set": {"status": "sending", "last_error": "", "updated_at": now_iso()}})
+    _email_start(tenancy.tenant_of(user), campaign_id)
+    return await email_campaign_get(campaign_id, user)
+
+
+@api.post("/email/campaigns/{campaign_id}/refresh")
+async def email_campaign_refresh(campaign_id: str, user: dict = Depends(get_current_user)):
+    """Brevo's own totals for each part (opens, clicks), for when its events don't reach the CRM."""
+    _email_require(user)
+    doc = await _email_get(campaign_id, user)
+    totals = {"sent": 0, "delivered": 0, "opened": 0, "clicked": 0, "unsubscribed": 0, "bounced": 0, "complaints": 0}
+    errors = []
+    for p in doc.get("parts") or []:
+        if not p.get("brevo_campaign_id"):
+            continue
+        ok, data = await asyncio.to_thread(brevo.campaign_stats, p["brevo_campaign_id"])
+        if not ok:
+            errors.append(data)
+            continue
+        for k in totals:
+            totals[k] += int(data.get(k) or 0)
+    await db.email_campaigns.update_one(tenancy.scope({"id": campaign_id}, "email_campaigns", user),
+                                        {"$set": {"brevo_totals": totals, "brevo_totals_at": now_iso()}})
+    return {"brevo_totals": totals, "errors": errors[:3]}
+
+
+# ── opt-outs ──
+@api.get("/email/optouts")
+async def email_optouts_list(user: dict = Depends(get_current_user)):
+    _email_require(user)
+    return await db.email_optouts.find(tenancy.scope({}, "email_optouts", user), {"_id": 0}) \
+        .sort("created_at", -1).to_list(5000)
+
+
+async def _email_set_optout(email: str, user: dict, *, out: bool, source: str, reason: str = "") -> str:
+    e = emc.normalize_email(email)
+    if not e:
+        return ""
+    owned = tenancy.scope({"email": e}, "email_optouts", user)
+    if out:
+        existing = await db.email_optouts.find_one(owned, {"_id": 0, "id": 1})
+        await db.email_optouts.update_one(owned, {"$set": tenancy.stamp(
+            {"email": e, "source": source, "reason": reason[:200], "created_at": now_iso(),
+             "by_user": user.get("name", "")}, "email_optouts", user), "$setOnInsert": {"id": new_id()}}, upsert=True)
+        if not existing:
+            await record_activity("email_optout", e, "opt_out", user, note=f"{source}: {reason}"[:300])
+    elif (await db.email_optouts.delete_one(owned)).deleted_count:
+        await record_activity("email_optout", e, "opt_in", user, note=source)
+    return e
+
+
+@api.post("/email/optouts")
+async def email_optout_change(body: dict, user: dict = Depends(get_current_user)):
+    """{"email", "out": true|false}. Taking someone off the list here does not lift Brevo's own blocklist:
+    a person who unsubscribed in Brevo stays blocked there until they subscribe again themselves."""
+    _email_require(user)
+    e = await _email_set_optout(body.get("email", ""), user, out=bool(body.get("out", True)), source="manual",
+                                reason=str(body.get("reason") or ""))
+    if not e:
+        raise HTTPException(status_code=400, detail="That isn't an email address")
+    return {"email": e, "out": bool(body.get("out", True))}
+
+
+# ── Brevo's events (opened, clicked, bounced, unsubscribed) ──
+@api.post("/public/email/brevo-events/{secret}")
+async def email_brevo_events(secret: str, request: Request):
+    """Brevo's marketing webhook. The URL carries BREVO_WEBHOOK_SECRET; anything else is refused. Brevo can send
+    one event or a batch (a list). Only the recipient rows of campaigns this CRM sent are touched."""
+    expected = os.environ.get("BREVO_WEBHOOK_SECRET", "").strip()
+    if not expected or not hmac.compare_digest(secret, expected):
+        raise HTTPException(status_code=404, detail="Not found")
+    try:
+        payload = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Expected JSON")
+    events = payload if isinstance(payload, list) else [payload]
+    handled = 0
+    for ev in events[:1000]:
+        if not isinstance(ev, dict):
+            continue
+        email = emc.normalize_email(ev.get("email"))
+        camp = ev.get("camp_id")
+        if not email or camp in (None, ""):
+            continue
+        try:
+            camp = int(camp)
+        except (TypeError, ValueError):
+            continue
+        row = await db.email_campaign_recipients.find_one(  # tenant-safe: Brevo campaign ids are unique to the account
+            {"brevo_campaign_id": camp, "email": email}, {"_id": 0, "id": 1, "tenant_id": 1, "status": 1,
+                                                          "campaign_id": 1})
+        if not row or not row.get("tenant_id"):
+            continue
+        event = str(ev.get("event") or "")
+        new = emc.apply_event(row.get("status"), event)
+        entry = {"event": event[:30], "at": str(ev.get("date_event") or now_iso())[:40]}
+        if ev.get("URL"):
+            entry["url"] = str(ev["URL"])[:300]
+        upd: dict = {"$push": {"events": {"$each": [entry], "$slice": -20}}, "$set": {"updated_at": now_iso()}}
+        if new:
+            upd["$set"]["status"] = new
+        await db.email_campaign_recipients.update_one({"id": row["id"], "tenant_id": row["tenant_id"]}, upd)
+        if new in emc.OPT_OUT_EVENTS:
+            sys_user = {**_whatsapp_system_user(row["tenant_id"]), "id": "brevo-webhook", "name": "Brevo"}
+            await _email_set_optout(email, sys_user, out=True, source="brevo_" + new,
+                                    reason=str(ev.get("reason") or "")[:200])
+        await _email_refresh_counts(row["tenant_id"], row["campaign_id"])
+        handled += 1
+    return {"handled": handled}
+
+
+async def _email_refresh_counts(tenant_id: str, campaign_id: str) -> None:
+    rows = await db.email_campaign_recipients.find({"tenant_id": tenant_id, "campaign_id": campaign_id},
+                                                   {"_id": 0, "status": 1}).to_list(50000)
+    await db.email_campaigns.update_one({"id": campaign_id, "tenant_id": tenant_id},
+                                        {"$set": {"counts": emc.summarize(rows)}})
+
+
+# ── sending ──
+def _email_start(tenant_id: str, campaign_id: str) -> None:
+    if campaign_id in _EMAIL_RUNS:
+        return
+    task = asyncio.create_task(_email_run(tenant_id, campaign_id))
+    _EMAIL_TASKS.add(task)
+    task.add_done_callback(_EMAIL_TASKS.discard)
+
+
+async def _email_fail(tenant_id: str, campaign_id: str, reason: str) -> None:
+    await db.email_campaigns.update_one({"id": campaign_id, "tenant_id": tenant_id},
+                                        {"$set": {"status": "failed", "last_error": reason[:300],
+                                                  "updated_at": now_iso()}})
+
+
+async def _email_run(tenant_id: str, campaign_id: str) -> dict:
+    """Hand the next part of a campaign to Brevo: as many queued people as today's limit allows, as one Brevo list
+    and one Brevo campaign. The rest wait for tomorrow (the tick loop calls this again). Safe after a restart: a part
+    left half-made is either finished (Brevo has the campaign) or put back in the queue (it doesn't)."""
+    if campaign_id in _EMAIL_RUNS:
+        return {"busy": True}
+    _EMAIL_RUNS.add(campaign_id)
+    sys_user = {**_whatsapp_system_user(tenant_id), "id": "email-campaigns", "name": "Email campaigns"}
+    try:
+        camp = await db.email_campaigns.find_one({"id": campaign_id, "tenant_id": tenant_id}, {"_id": 0})
+        if not camp or camp.get("status") != "sending":
+            return {"skipped": True}
+        parts = camp.get("parts") or []
+        # A part this server didn't finish.
+        for p in parts:
+            if p.get("status") == "preparing" and not p.get("brevo_campaign_id"):
+                await db.email_campaign_recipients.update_many({"tenant_id": tenant_id, "campaign_id": campaign_id, "part": p["n"], "status": "sending"},
+                                                               {"$set": {"status": "queued", "part": 0}})
+                p["status"] = "dropped"
+            elif p.get("status") == "created":
+                ok, why = await asyncio.to_thread(brevo.send_now, p["brevo_campaign_id"])
+                if not ok and "sent" not in str(why).lower() and "process" not in str(why).lower():
+                    await db.email_campaigns.update_one({"id": campaign_id, "tenant_id": tenant_id},
+                                                        {"$set": {"parts": parts}})
+                    await _email_fail(tenant_id, campaign_id, why)
+                    return {"failed": why}
+                await _email_mark_part_sent(tenant_id, campaign_id, p)
+        parts = [p for p in parts if p.get("status") != "dropped"]
+        await db.email_campaigns.update_one({"id": campaign_id, "tenant_id": tenant_id}, {"$set": {"parts": parts}})
+
+        settings = await _email_settings(sys_user)
+        room = emc.remaining_today(settings["daily_cap"], await _email_sent_today(sys_user))
+        queued = await db.email_campaign_recipients.find({"tenant_id": tenant_id, "campaign_id": campaign_id, "status": "queued"}, {"_id": 0}) \
+            .sort("created_at", 1).to_list(max(room, 0) or 1)
+        if not queued:
+            await db.email_campaigns.update_one({"id": campaign_id, "tenant_id": tenant_id, "status": "sending"},
+                                                {"$set": {"status": "sent", "finished_at": now_iso(),
+                                                          "waiting_note": ""}})
+            await _email_refresh_counts(tenant_id, campaign_id)
+            return {"done": True}
+        if room < 1:
+            await db.email_campaigns.update_one(
+                {"id": campaign_id, "tenant_id": tenant_id},
+                {"$set": {"waiting_note": "Today's email limit is used up; the rest go out tomorrow"}})
+            return {"waiting": True}
+        # Don't hand Brevo anyone who opted out after the send was confirmed.
+        out = await _email_optout_set(sys_user)
+        batch = []
+        for r in queued[:room]:
+            if r["email"] in out:
+                await db.email_campaign_recipients.update_one({"id": r["id"], "tenant_id": tenant_id},
+                                                              {"$set": {"status": "skipped", "error": "opted out"}})
+            else:
+                batch.append(r)
+        if not batch:
+            return await _email_run_again(tenant_id, campaign_id)
+        n = max([p["n"] for p in parts] or [0]) + 1
+        part = {"n": n, "status": "preparing", "count": len(batch), "started_at": now_iso()}
+        parts.append(part)
+        await db.email_campaign_recipients.update_many(
+            {"id": {"$in": [r["id"] for r in batch]}, "tenant_id": tenant_id},
+            {"$set": {"status": "sending", "part": n, "updated_at": now_iso()}})
+        await db.email_campaigns.update_one({"id": campaign_id, "tenant_id": tenant_id}, {"$set": {"parts": parts}})
+
+        folder = settings.get("brevo_folder_id")
+        if not folder:
+            ok, folder = await asyncio.to_thread(brevo.create_folder, "MADIO CRM")
+            if not ok:
+                return await _email_part_failed(tenant_id, campaign_id, parts, part, folder)
+            s = await _wa_setting(EMAIL_SETTINGS_KEY, sys_user)
+            await _wa_save_setting(EMAIL_SETTINGS_KEY, {**{k: v for k, v in s.items() if k not in
+                                                         ("key", "tenant_id", "_id")}, "brevo_folder_id": folder},
+                                   sys_user)
+        list_name = f"{camp['name'][:30]} {_email_today()} p{n}"
+        ok, list_id = await asyncio.to_thread(brevo.create_list, list_name, folder)
+        if not ok:
+            return await _email_part_failed(tenant_id, campaign_id, parts, part, list_id)
+        part["brevo_list_id"] = list_id
+        added = 0
+        for r in batch:
+            ok, why = await asyncio.to_thread(brevo.upsert_contact, r["email"], r.get("first_name", ""),
+                                              r.get("firm", ""), list_id)
+            if ok:
+                added += 1
+            else:
+                await db.email_campaign_recipients.update_one({"id": r["id"], "tenant_id": tenant_id},
+                                                              {"$set": {"status": "failed", "error": str(why)[:200]}})
+        if not added:
+            return await _email_part_failed(tenant_id, campaign_id, parts, part, "Brevo took none of the contacts")
+        html_body = emc.render_html(camp, company=settings["company"], footer_address=settings["footer_address"])
+        name = camp["name"] if n == 1 else f"{camp['name']} (part {n})"
+        ok, brevo_id = await asyncio.to_thread(brevo.create_campaign, name=name, subject=camp["subject"],
+                                               html=html_body, list_id=list_id, preview_text=camp.get("preview_text", ""),
+                                               tag="crm:" + campaign_id[:20])
+        if not ok:
+            return await _email_part_failed(tenant_id, campaign_id, parts, part, brevo_id)
+        part.update({"brevo_campaign_id": brevo_id, "status": "created"})
+        await db.email_campaign_recipients.update_many({"tenant_id": tenant_id, "campaign_id": campaign_id, "part": n, "status": "sending"},
+                                                       {"$set": {"brevo_campaign_id": brevo_id}})
+        await db.email_campaigns.update_one({"id": campaign_id, "tenant_id": tenant_id}, {"$set": {"parts": parts}})
+        ok, why = await asyncio.to_thread(brevo.send_now, brevo_id)
+        if not ok:
+            await _email_fail(tenant_id, campaign_id, why)
+            return {"failed": why}
+        await _email_mark_part_sent(tenant_id, campaign_id, part)
+        await db.email_campaigns.update_one({"id": campaign_id, "tenant_id": tenant_id}, {"$set": {"parts": parts}})
+        return await _email_run_again(tenant_id, campaign_id)
+    except Exception as e:
+        logger.exception("Email campaign send failed")
+        await _email_fail(tenant_id, campaign_id, f"Unexpected error: {e}")
+        return {"failed": str(e)}
+    finally:
+        _EMAIL_RUNS.discard(campaign_id)
+        await _email_refresh_counts(tenant_id, campaign_id)
+
+
+async def _email_run_again(tenant_id: str, campaign_id: str) -> dict:
+    """After a part: finish the campaign now if nobody is left queued; otherwise the next tick sends more."""
+    left = await db.email_campaign_recipients.count_documents(
+        {"tenant_id": tenant_id, "campaign_id": campaign_id, "status": "queued"})
+    if not left:
+        await db.email_campaigns.update_one({"id": campaign_id, "tenant_id": tenant_id, "status": "sending"},
+                                            {"$set": {"status": "sent", "finished_at": now_iso(), "waiting_note": ""}})
+        return {"done": True}
+    return {"more": left}
+
+
+async def _email_mark_part_sent(tenant_id: str, campaign_id: str, part: dict) -> None:
+    await db.email_campaign_recipients.update_many(
+        {"tenant_id": tenant_id, "campaign_id": campaign_id, "part": part["n"], "status": "sending"},
+        {"$set": {"status": "sent", "sent_on": _email_today(), "sent_at": now_iso(), "updated_at": now_iso()}})
+    part.update({"status": "sent", "sent_at": now_iso()})
+
+
+async def _email_part_failed(tenant_id: str, campaign_id: str, parts: list, part: dict, reason) -> dict:
+    """Nothing of this part reached anyone: put its people back in the queue and stop until someone retries."""
+    await db.email_campaign_recipients.update_many(
+        {"tenant_id": tenant_id, "campaign_id": campaign_id, "part": part["n"], "status": "sending"},
+        {"$set": {"status": "queued", "part": 0}})
+    part["status"] = "dropped"
+    await db.email_campaigns.update_one({"id": campaign_id, "tenant_id": tenant_id},
+                                        {"$set": {"parts": [p for p in parts if p.get("status") != "dropped"]}})
+    await _email_fail(tenant_id, campaign_id, str(reason))
+    return {"failed": str(reason)}
+
+
+async def _maybe_run_email_campaigns() -> None:
+    """Every tick: send the next part of any campaign still sending (the rest of a big list, the day after)."""
+    try:
+        if not brevo.connected():
+            return
+        due = await db.email_campaigns.find({"status": "sending"},  # tenant-safe: each row carries its own tenant
+                                            {"_id": 0, "id": 1, "tenant_id": 1}).to_list(20)
+        for c in due:
+            if c["id"] not in _EMAIL_RUNS and c.get("tenant_id"):
+                _email_start(c["tenant_id"], c["id"])
+    except Exception:
+        logger.exception("Email campaign check failed")
+
+
 # ═════════════ WhatsApp → leads (wa_lead_capture.py, docs/WHATSAPP.md "Leads from WhatsApp") ═════════════
 # Salesforce web-to-lead for WhatsApp: every new chat, the lead tag, or a contact card a staff member shares with the
 # business number becomes a lead (source WhatsApp), through the same conversion as the Inbox's Make lead, so a
@@ -43497,6 +44074,7 @@ async def _agent_task_dispatch_loop():
         await _maybe_run_payment_reminders()
         await _maybe_run_lead_response_checks()
         await _maybe_run_wa_broadcasts()
+        await _maybe_run_email_campaigns()
         await _maybe_run_clearance_rebuilds()
         await asyncio.sleep(15)
 
@@ -43763,7 +44341,13 @@ async def _startup_upkeep_steps():
             db.whatsapp_broadcast_recipients.create_index([("tenant_id", 1), ("broadcast_id", 1), ("status", 1)]),
             db.whatsapp_broadcast_recipients.create_index([("tenant_id", 1), ("wa", 1), ("sent_at", -1)]),
             db.whatsapp_optouts.create_index([("tenant_id", 1), ("phone", 1)], unique=True),
-            db.whatsapp_wa_templates.create_index([("tenant_id", 1), ("name", 1), ("language", 1)]))
+            db.whatsapp_wa_templates.create_index([("tenant_id", 1), ("name", 1), ("language", 1)]),
+            # Email campaigns (docs/EMAIL_CAMPAIGNS.md): Brevo's events find a person by Brevo's campaign id alone;
+            # the daily limit counts today's sends; one opt-out per address per company.
+            db.email_campaign_recipients.create_index([("brevo_campaign_id", 1), ("email", 1)]),
+            db.email_campaign_recipients.create_index([("tenant_id", 1), ("campaign_id", 1), ("status", 1)]),
+            db.email_campaign_recipients.create_index([("tenant_id", 1), ("sent_on", 1)]),
+            db.email_optouts.create_index([("tenant_id", 1), ("email", 1)], unique=True))
     except Exception as e:
         logger.warning(f"WhatsApp indexes not created: {e}")
 

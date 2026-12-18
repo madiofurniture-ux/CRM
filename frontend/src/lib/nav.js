@@ -8,7 +8,7 @@ import {
   Layers, Database, Contact, PhoneCall, TrendingUp, Wallet, LineChart, CalendarCheck2, HandCoins,
   LayoutTemplate, CalendarClock, PackageCheck, Footprints, Landmark, ShoppingCart, Factory, ClipboardSignature, MessageSquare, PhoneOutgoing,
   AlarmClock, ClipboardList, LifeBuoy, Workflow, Zap, LayoutList, BookOpen, Images, BookLock, Palette, Truck, Link2, Compass,
-  PartyPopper, MessageCircle, Megaphone, CheckCircle2, Inbox, Star, RefreshCw, Trash2, PaintBucket, Sofa, SwatchBook,
+  PartyPopper, MessageCircle, Megaphone, Mail, CheckCircle2, Inbox, Star, RefreshCw, Trash2, PaintBucket, Sofa, SwatchBook,
 } from "lucide-react";
 
 // app: the switcher group · id: unique key · to: route · label/icon: display
@@ -39,6 +39,8 @@ export const NAV = [
   { app: "sell", id: "calls", to: "/calls", label: "Call Log", icon: PhoneOutgoing },
   { app: "sell", id: "whatsapp", to: "/whatsapp", label: "WhatsApp Inbox", icon: MessageCircle },
   { app: "sell", id: "whatsapp-campaigns", perm: "whatsapp", to: "/whatsapp/campaigns", label: "WhatsApp Campaigns", icon: Megaphone },
+  // Email campaigns to architects / designers / builders through Brevo (docs/EMAIL_CAMPAIGNS.md): admin and promoters only.
+  { app: "sell", id: "email-campaigns", perm: "email-campaigns", to: "/email/campaigns", label: "Email Campaigns", icon: Mail },
   // Deals board (docs/DEALS_BOARD.md): one card per deal (lead + division), read with the Quotations grant like /opportunities.
   { app: "sell", id: "deals", perm: "quotes", to: "/deals", label: "Deals", icon: Columns3 },
   { app: "sell", id: "pipeline", to: "/pipeline", label: "Quotation Board", icon: Columns3 },

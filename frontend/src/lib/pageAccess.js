@@ -56,6 +56,8 @@ export function pageAccess(ctx, pageId) {
   // The promoters' weekly meeting is for administrators and Partner analytics holders, not a Role grant
   // (backend _is_promoter; docs/PROMOTER_MEETINGS.md).
   if (pageId === "promoter-meetings") return user.role === "admin" || special.includes("view_company_analytics");
+  // Email campaigns go out in the company's name to architects: the same people (backend _email_require, docs/EMAIL_CAMPAIGNS.md).
+  if (pageId === "email-campaigns") return user.role === "admin" || special.includes("view_company_analytics");
   if (user.role === "admin") return true;
   if (user.role === "accountant" && HR_ROLE_BYPASS_MODULES.includes(pageId)) return true;
   if (pageId === "payroll" && special.includes("run_payroll")) return true;
