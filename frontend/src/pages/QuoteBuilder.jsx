@@ -9,6 +9,7 @@ import PdfPreviewModal from "@/components/PdfPreviewModal";
 import CurrencyInput from "@/components/CurrencyInput";
 import PicklistSelect from "@/components/PicklistSelect";
 import { DivisionLogo } from "@/components/BrandLogo";
+import QuoteDraftDialog from "@/components/QuoteDraftDialog";
 import { useAuth } from "@/context/AuthContext";
 import { useTenantConfig } from "@/context/TenantConfigContext";
 import { shrinkImage } from "@/lib/image";
@@ -16,7 +17,7 @@ import { inrFull, todayIST } from "@/lib/format";
 import { toast } from "sonner";
 import {
   GripVertical, Plus, X, FileText, Table2, Wallet, ClipboardList, PenTool,
-  Eye, Save, Camera, FilePlus,
+  Eye, Save, Camera, FilePlus, Sparkles,
 } from "lucide-react";
 
 // The starting points: one quotation per division, in that division's own format (the Quote Workspace, the same
@@ -96,7 +97,9 @@ export default function QuoteBuilder() {
   const { id } = useParams();
   const navigate = useNavigate();
   const [quote, setQuote] = useState(null);
-  const { user, allowedDivisions } = useAuth();
+  const { user, allowedDivisions, canDo } = useAuth();
+  const canDraft = typeof canDo === "function" ? canDo("quotes", "create") : true;
+  const [drafting, setDrafting] = useState(false);
   const { divisions: allDivisions } = useTenantConfig();
   // A Role limited to some divisions quotes in those only (same rule as the Quotations page).
   const divisions = allowedDivisions ? allDivisions.filter((d) => allowedDivisions.includes(d.slug)) : allDivisions;
@@ -276,7 +279,11 @@ export default function QuoteBuilder() {
   return (
     <>
       <Topbar title="Quote Builder" subtitle={quote ? `${quote.quote_no} — ${quote.customer}` : "Choose a starting point"}
-        actions={<button onClick={openTemplates} className="btn-ghost" data-testid="qb-new-quotation"><FilePlus size={14} /> New Quotation</button>} />
+        actions={<>
+          {canDraft && <button onClick={() => setDrafting(true)} className="btn-ghost" data-testid="qb-draft-notes"><Sparkles size={14} /> Draft from notes</button>}
+          <button onClick={openTemplates} className="btn-ghost" data-testid="qb-new-quotation"><FilePlus size={14} /> New Quotation</button>
+        </>} />
+      {drafting && <QuoteDraftDialog onClose={() => setDrafting(false)} />}
       <SectionTabs group="quotes" />
 
       {loading && <div className="p-6 text-sm text-[var(--ink-3)]">Loading…</div>}
