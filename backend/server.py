@@ -36476,6 +36476,172 @@ async def _email_build_audience(audience: dict, user: dict) -> tuple:
     return emc.shape_recipients(rows, audience, await _email_optout_set(user), settings["allow_customers"])
 
 
+# ── kit cards ──
+# A kit card shows one Published kit; its button opens the reader's own architect portal link (`studio_partner_links`)
+# at that kit, so Brevo's click report says which architect opened which kit. The picture comes from a public,
+# signed address on this server (mail apps load pictures without signing in), sized for email.
+EMAIL_PORTAL_LINK_DAYS = 90
+
+
+def _email_portal_base() -> str:
+    """The CRM's web address that architect portal links start with (PUBLIC_APP_URL), or ""."""
+    return price_tags.clean_link_base(os.environ.get("PUBLIC_APP_URL", ""))
+
+
+def _email_api_base() -> str:
+    """This server's own public address, for kit pictures in email: PUBLIC_API_URL, else Render's own."""
+    for key in ("PUBLIC_API_URL", "RENDER_EXTERNAL_URL"):
+        base = price_tags.clean_link_base(os.environ.get(key, ""))
+        if base.startswith("https://"):
+            return base
+    return ""
+
+
+def _email_kit_sig(tenant_id: str, kit_id: str) -> str:
+    msg = f"email-kit-picture:{tenant_id}:{kit_id}".encode()
+    return hmac.new(auth_mod._secret().encode(), msg, hashlib.sha256).hexdigest()[:32]
+
+
+def _email_kit_picture_url(tenant_id: str, kit_id: str) -> str:
+    base = _email_api_base()
+    if not base:
+        return ""
+    return f"{base}/api/public/email/kit-picture/{tenant_id}/{kit_id}/{_email_kit_sig(tenant_id, kit_id)}.jpg"
+
+
+async def _email_kit_cover(kit: dict, user: dict, *, images: bool = False) -> tuple:
+    """(price card without cost, the product shown on the card) for a kit's default pieces."""
+    slots = kit.get("slots") or []
+    prods = await _studio_products(skits.skus_of(slots), user, images=images)
+    try:
+        chosen = skits.choose(slots, {}, [])
+    except skits.KitError:
+        return None, None
+    card = skits.strip_cost(skits.price_card(kit, chosen, prods, await _kit_settings(user)))
+    first = None
+    for _, sku in chosen:
+        p = prods.get(sku)
+        if p and (sportal.pictures_of(p) or _studio_thumb(p, tenancy.tenant_of(user) or "")):
+            first = p
+            break
+    return card, first
+
+
+async def _email_kits(campaign: dict, user: dict, *, preview: bool = False) -> dict:
+    """kit id -> what its card may show, for each Published kit the campaign's cards name. In a preview the
+    picture is the small thumbnail (so it shows even before the server's public address is set)."""
+    ids = emc.kit_ids(campaign)
+    if not ids:
+        return {}
+    rows = await db.studio_kits.find(tenancy.scope({"id": {"$in": ids}, "status": "Published"}, "studio_kits", user),
+                                     {"_id": 0}).to_list(len(ids))
+    tid = tenancy.tenant_of(user) or ""
+    out = {}
+    for k in rows:
+        card, first = await _email_kit_cover(k, user)
+        pic = ""
+        if first:
+            pic = _studio_thumb(first, tid) if preview else _email_kit_picture_url(tid, k["id"])
+        out[k["id"]] = emc.email_kit(k, card, pic)
+    return out
+
+
+async def _email_problems(doc: dict, user: dict, kits: Optional[dict] = None) -> list:
+    if not emc.has_kits(doc):
+        return emc.problems(doc)
+    if kits is None:
+        kits = await _email_kits(doc, user)
+    return emc.problems(doc, kits, _email_portal_base())
+
+
+async def _email_portal_links(recipients: list, user: dict, *, make: bool) -> tuple:
+    """architect id -> portal address, and how many architects needed a new link. With `make`, a missing link
+    is made (90 days, the usual referral share) exactly as a staff member would make one on the architect's page."""
+    base = _email_portal_base()
+    ids = list(dict.fromkeys(r.get("ref_id") for r in recipients if r.get("source") == "architects" and r.get("ref_id")))
+    links = await db.studio_partner_links.find(tenancy.scope({"architect_id": {"$in": ids}, "revoked": False},
+                                                             "studio_partner_links", user), {"_id": 0}) \
+        .sort("created_at", -1).to_list(len(ids) * 5 + 10)
+    have: dict = {}
+    for row in links:
+        if row.get("architect_id") not in have and sportal.link_state(row) == "active":
+            have[row["architect_id"]] = f"{base}/sp/{row['token']}"
+    missing = [a for a in ids if a not in have]
+    if make and missing:
+        archs = await db.architects.find(tenancy.scope({"id": {"$in": missing}}, "architects", user),
+                                         {"_id": 0, "id": 1, "name": 1, "firm": 1}).to_list(len(missing))
+        for arch in archs:
+            row = {"id": new_id(), "token": sportal.new_token(sportal.ARCH_PREFIX), "architect_id": arch["id"],
+                   "architect_name": arch.get("name") or "", "architect_firm": arch.get("firm") or "",
+                   "share_pct": sportal.SHARE_DEFAULT, "note": "Made for an email campaign's kit cards",
+                   "expires_at": sportal.expires_at(EMAIL_PORTAL_LINK_DAYS), "revoked": False, "views": 0,
+                   "downloads": 0, "client_links": 0, "enquiries": 0, "created_by": user.get("name", ""),
+                   "created_by_id": user.get("id", ""), "created_at": now_iso()}
+            tenancy.stamp(row, "studio_partner_links", user)
+            await db.studio_partner_links.insert_one(dict(row))
+            await record_activity("architect", arch["id"], "share", user,
+                                  note=f"Architect portal link ({EMAIL_PORTAL_LINK_DAYS} days), for an email campaign")
+            have[arch["id"]] = f"{base}/sp/{row['token']}"
+    return have, len(missing)
+
+
+@api.get("/email/kits")
+async def email_kits_list(user: dict = Depends(get_current_user)):
+    """Published kits a kit card can show (names and facts only)."""
+    _email_require(user)
+    rows = await db.studio_kits.find(tenancy.scope({"status": "Published"}, "studio_kits", user),
+                                     {"_id": 0, "id": 1, "code": 1, "name": 1, "flat_type": 1, "range": 1, "slots": 1}) \
+        .sort([("flat_type", 1), ("name", 1)]).to_list(300)
+    return [{"id": k["id"], "code": k.get("code") or "", "name": k.get("name") or "", "flat_type": k.get("flat_type") or "",
+             "range": k.get("range") or "", "pieces": sum(int(s.get("qty") or 0) for s in k.get("slots") or [])}
+            for k in rows]
+
+
+_EMAIL_KIT_PICS: dict = {}
+
+
+@api.get("/public/email/kit-picture/{tenant_id}/{kit_id}/{sig}.jpg")
+async def email_kit_picture(tenant_id: str, kit_id: str, sig: str):
+    """A kit card's picture, for mail apps (no sign-in). The address is signed with the server's own key, so only
+    addresses this server wrote into an email work; it serves a Published kit's first product picture, 600 px wide."""
+    if not (re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tenant_id or "") and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", kit_id or "")
+            and hmac.compare_digest(str(sig or ""), _email_kit_sig(tenant_id, kit_id))):
+        raise HTTPException(status_code=404, detail="Not found")
+    viewer = _portal_viewer(tenant_id)
+    kit = await db.studio_kits.find_one({"tenant_id": tenant_id, "id": kit_id, "status": "Published"}, {"_id": 0})
+    if not kit:
+        raise HTTPException(status_code=404, detail="Not found")
+    _, first = await _email_kit_cover(kit, viewer, images=True)
+    pics = sportal.pictures_of(first or {})
+    src = pics[0] if pics else _studio_thumb(first or {}, tenant_id)
+    if not src:
+        raise HTTPException(status_code=404, detail="Not found")
+    key = (tenant_id, kit_id, len(src), hashlib.sha1(src[:2000].encode()).hexdigest())
+    if key not in _EMAIL_KIT_PICS:
+        try:
+            raw, _ = sportal.picture_bytes(src)
+            jpg = await asyncio.to_thread(emc_picture, raw)
+        except Exception:
+            raise HTTPException(status_code=404, detail="Not found")
+        if len(_EMAIL_KIT_PICS) > 200:
+            _EMAIL_KIT_PICS.clear()
+        _EMAIL_KIT_PICS[key] = jpg
+    return Response(content=_EMAIL_KIT_PICS[key], media_type="image/jpeg",
+                    headers={"Cache-Control": "public, max-age=86400"})
+
+
+def emc_picture(raw: bytes, width: int = 600) -> bytes:
+    """Any product picture -> a JPEG no wider than `width`, for email."""
+    from PIL import Image
+    im = Image.open(io.BytesIO(raw))
+    im = im.convert("RGB")
+    if im.width > width:
+        im = im.resize((width, max(1, round(im.height * width / im.width))), Image.LANCZOS)
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=82, optimize=True, progressive=True)
+    return buf.getvalue()
+
+
 def _email_campaign_doc(body: dict) -> dict:
     return {"name": str(body.get("name") or "").strip()[:120] or "Untitled campaign",
             "subject": str(body.get("subject") or "").strip()[:200],
@@ -36527,8 +36693,12 @@ async def email_audience_preview(body: dict, user: dict = Depends(get_current_us
     """How many people a campaign would reach, why others are left out, and a few names to check."""
     _email_require(user)
     recipients, skipped = await _email_build_audience(body.get("audience") or body, user)
-    return {"count": len(recipients), "skipped": skipped,
-            "sample": [{k: r[k] for k in ("name", "firm", "email", "type")} for r in recipients[:8]]}
+    out = {"count": len(recipients), "skipped": skipped,
+           "sample": [{k: r[k] for k in ("name", "firm", "email", "type")} for r in recipients[:8]]}
+    if body.get("kit_cards"):
+        have, missing = await _email_portal_links(recipients, user, make=False)
+        out["portal_links"] = {"have": len(have), "missing": missing}
+    return out
 
 
 @api.get("/email/campaigns")
@@ -36555,7 +36725,7 @@ async def email_campaign_create(body: dict, user: dict = Depends(get_current_use
 async def email_campaign_get(campaign_id: str, user: dict = Depends(get_current_user)):
     _email_require(user)
     doc = await _email_get(campaign_id, user)
-    doc["problems"] = emc.problems(doc)
+    doc["problems"] = await _email_problems(doc, user) if doc["status"] == "draft" else []
     if doc["status"] != "draft":
         doc["recipients"] = await db.email_campaign_recipients.find(
             tenancy.scope({"campaign_id": campaign_id}, "email_campaign_recipients", user),
@@ -36591,8 +36761,11 @@ async def email_campaign_preview(campaign_id: str, body: Optional[dict] = None, 
     doc = await _email_get(campaign_id, user)
     s = await _email_settings(user)
     name = str((body or {}).get("name") or "Priya")[:40]
+    kits = await _email_kits(doc, user, preview=True)
+    base = _email_portal_base()
     return {"html": emc.render_html(doc, company=s["company"], footer_address=s["footer_address"],
-                                    preview_name=name), "problems": emc.problems(doc)}
+                                    preview_name=name, kits=kits, portal_link=f"{base}/sp/…" if base else ""),
+            "problems": await _email_problems(doc, user, kits)}
 
 
 @api.post("/email/campaigns/{campaign_id}/test")
@@ -36602,7 +36775,8 @@ async def email_campaign_test(campaign_id: str, body: Optional[dict] = None, use
     doc = await _email_get(campaign_id, user)
     if not brevo.connected():
         raise HTTPException(status_code=400, detail="Brevo is not connected yet, so a test can't be sent")
-    issues = emc.problems(doc)
+    kits = await _email_kits(doc, user)
+    issues = await _email_problems(doc, user, kits)
     if issues:
         raise HTTPException(status_code=400, detail=" ".join(issues))
     me = await db.users.find_one({"id": user.get("id")}, {"_id": 0, "email": 1}) or {}
@@ -36613,7 +36787,7 @@ async def email_campaign_test(campaign_id: str, body: Optional[dict] = None, use
     if emc.remaining_today(s["daily_cap"], await _email_sent_today(user)) < 1:
         raise HTTPException(status_code=429, detail="Today's email limit is used up; try again tomorrow")
     html_body = emc.render_html(doc, company=s["company"], footer_address=s["footer_address"],
-                                preview_name=emc.first_name(user.get("name")) or "there", for_test=True)
+                                preview_name=emc.first_name(user.get("name")) or "there", for_test=True, kits=kits)
     ok, data = await asyncio.to_thread(brevo.send_single, to=to, subject="[Test] " + doc["subject"], html=html_body)
     if not ok:
         raise HTTPException(status_code=502, detail=data)
@@ -36634,7 +36808,7 @@ async def email_campaign_send(campaign_id: str, body: dict, user: dict = Depends
         raise HTTPException(status_code=409, detail="This campaign has already been sent or cancelled")
     if not brevo.connected():
         raise HTTPException(status_code=400, detail="Brevo is not connected yet, so nothing can be sent")
-    issues = emc.problems(doc)
+    issues = await _email_problems(doc, user)
     if issues:
         raise HTTPException(status_code=400, detail=" ".join(issues))
     recipients, skipped = await _email_build_audience(doc["audience"], user)
@@ -36643,6 +36817,19 @@ async def email_campaign_send(campaign_id: str, body: dict, user: dict = Depends
     expected = body.get("expected_count")
     if expected is not None and int(expected) != len(recipients):
         raise HTTPException(status_code=409, detail=f"The audience changed to {len(recipients)} people; check it again")
+    new_links = 0
+    if emc.has_kits(doc):
+        # Each architect's own portal link goes to Brevo with their contact; a missing one is made only on the
+        # promoter's yes on the confirm screen, which names how many.
+        links, new_links = await _email_portal_links(recipients, user, make=False)
+        if new_links and body.get("make_links") is not True:
+            raise HTTPException(status_code=409, detail=f"{new_links} of these architects don't have a portal link "
+                                                        "yet; confirm making them first")
+        if new_links:
+            links, _ = await _email_portal_links(recipients, user, make=True)
+        recipients = [{**r, "portal_url": links[r["ref_id"]]} for r in recipients if links.get(r.get("ref_id"))]
+        if not recipients:
+            raise HTTPException(status_code=400, detail="None of these architects has a portal link")
     now = now_iso()
     rows = [tenancy.stamp({"id": new_id(), "campaign_id": campaign_id, **r, "status": "queued", "part": 0,
                            "created_at": now, "updated_at": now}, "email_campaign_recipients", user) for r in recipients]
@@ -36658,7 +36845,8 @@ async def email_campaign_send(campaign_id: str, body: dict, user: dict = Depends
             tenancy.scope({"campaign_id": campaign_id}, "email_campaign_recipients", user))
         raise HTTPException(status_code=409, detail="This campaign has already been sent or cancelled")
     await record_activity("email_campaign", campaign_id, "send", user,
-                          note=f"{doc['name']}: {len(recipients)} people")
+                          note=f"{doc['name']}: {len(recipients)} people"
+                               + (f", {new_links} new portal links" if new_links else ""))
     _email_start(tenancy.tenant_of(user), campaign_id)
     return await email_campaign_get(campaign_id, user)
 
@@ -36895,6 +37083,15 @@ async def _email_run(tenant_id: str, campaign_id: str) -> dict:
             await _wa_save_setting(EMAIL_SETTINGS_KEY, {**{k: v for k, v in s.items() if k not in
                                                          ("key", "tenant_id", "_id")}, "brevo_folder_id": folder},
                                    sys_user)
+        kits = None
+        if emc.has_kits(camp):
+            kits = await _email_kits(camp, sys_user)
+            if any(k not in kits for k in emc.kit_ids(camp)):
+                return await _email_part_failed(tenant_id, campaign_id, parts, part,
+                                                "A kit card's kit isn't published any more")
+            ok, why = await asyncio.to_thread(brevo.ensure_text_attribute, emc.PORTAL_ATTR)
+            if not ok:
+                return await _email_part_failed(tenant_id, campaign_id, parts, part, why)
         list_name = f"{camp['name'][:30]} {_email_today()} p{n}"
         ok, list_id = await asyncio.to_thread(brevo.create_list, list_name, folder)
         if not ok:
@@ -36902,8 +37099,12 @@ async def _email_run(tenant_id: str, campaign_id: str) -> dict:
         part["brevo_list_id"] = list_id
         added = 0
         for r in batch:
-            ok, why = await asyncio.to_thread(brevo.upsert_contact, r["email"], r.get("first_name", ""),
-                                              r.get("firm", ""), list_id)
+            extra = {emc.PORTAL_ATTR: r.get("portal_url", "")} if kits is not None else None
+            if extra is not None and not r.get("portal_url"):
+                ok, why = False, "no portal link"
+            else:
+                ok, why = await asyncio.to_thread(brevo.upsert_contact, r["email"], r.get("first_name", ""),
+                                                  r.get("firm", ""), list_id, extra)
             if ok:
                 added += 1
             else:
@@ -36911,7 +37112,8 @@ async def _email_run(tenant_id: str, campaign_id: str) -> dict:
                                                               {"$set": {"status": "failed", "error": str(why)[:200]}})
         if not added:
             return await _email_part_failed(tenant_id, campaign_id, parts, part, "Brevo took none of the contacts")
-        html_body = emc.render_html(camp, company=settings["company"], footer_address=settings["footer_address"])
+        html_body = emc.render_html(camp, company=settings["company"], footer_address=settings["footer_address"],
+                                    kits=kits)
         name = camp["name"] if n == 1 else f"{camp['name']} (part {n})"
         ok, brevo_id = await asyncio.to_thread(brevo.create_campaign, name=name, subject=camp["subject"],
                                                html=html_body, list_id=list_id, preview_text=camp.get("preview_text", ""),

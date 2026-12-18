@@ -81,16 +81,28 @@ def create_list(name: str, folder_id: int):
     return (ok, data.get("id")) if ok else (ok, data)
 
 
-def upsert_contact(email: str, first_name: str, firm: str, list_id: int):
-    """Add or update one contact and put it on the list. Never touches the contact's unsubscribe state."""
+def upsert_contact(email: str, first_name: str, firm: str, list_id: int, extra: Optional[dict] = None):
+    """Add or update one contact and put it on the list. Never touches the contact's unsubscribe state.
+    `extra` adds text attributes (the architect's own portal link for kit cards)."""
     attrs = {}
     if first_name:
         attrs["FIRSTNAME"] = first_name[:40]
+    for k, v in (extra or {}).items():
+        if v:
+            attrs[str(k)[:40]] = str(v)[:500]
     body = {"email": email, "listIds": [list_id], "updateEnabled": True}
     if attrs:
         body["attributes"] = attrs
     ok, data = _call("POST", "/contacts", body)
     return ok, data
+
+
+def ensure_text_attribute(name: str):
+    """Make a text contact attribute if Brevo doesn't have it yet; one that already exists counts as done."""
+    ok, data = _call("POST", f"/contacts/attributes/normal/{name}", {"type": "text"})
+    if ok or "exist" in str(data).lower():
+        return True, ""
+    return False, data
 
 
 def create_campaign(*, name: str, subject: str, html: str, list_id: int, preview_text: str = "",

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useParams } from "react-router-dom";
+import { useParams, useSearchParams } from "react-router-dom";
 import { ArrowLeft, Copy, Download, FileText, Image as ImageIcon, MessageCircle, Send } from "lucide-react";
 import { API } from "@/lib/api";
 import { inrFull } from "@/lib/format";
@@ -14,7 +14,9 @@ export default function StudioPortal({ kind = "architect" }) {
   const base = `${API}/public/${client ? "studio-client" : "studio"}/${encodeURIComponent(token)}`;
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
-  const [open, setOpen] = useState(null);           // the kit id an architect opened
+  const [search] = useSearchParams();
+  // ?kit= opens one kit straight away: the button on an email campaign's kit card links here.
+  const [open, setOpen] = useState(() => (client ? null : (search.get("kit") || "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64) || null));
 
   useEffect(() => {
     let live = true;
