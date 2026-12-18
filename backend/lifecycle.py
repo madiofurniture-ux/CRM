@@ -92,6 +92,12 @@ def today_iso() -> str:
     return date.today().isoformat()
 
 
+def day_start_utc_iso() -> str:
+    """Today's start in business time (IST), as a UTC timestamp, to compare with `created_at` (now_iso).
+    today_iso() alone runs a day behind those between 00:00 and 05:30 IST."""
+    return datetime.combine(date.today(), datetime.min.time()).astimezone(timezone.utc).isoformat()
+
+
 def yymm(when: Optional[date] = None) -> str:
     d = when or date.today()
     return f"{d.year % 100:02d}{d.month:02d}"

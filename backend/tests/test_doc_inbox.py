@@ -332,3 +332,23 @@ def test_whatsapp_files_waiting():
         out = await wa_files_route(user=ACCOUNTS)
         assert {f["id"] for f in out["files"]} == {"M0", "M1"} and out["files"][0]["from"] == "Sri Timber"
     run(go())
+
+
+def test_day_start_counts_reads_after_ist_midnight():
+    """00:45 IST is still the previous day in UTC: a read then counts towards today's limit."""
+    import datetime as dt
+    import lifecycle as lc_mod
+
+    class Frozen(dt.date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 12, 19)
+
+    orig = lc_mod.date
+    lc_mod.date = Frozen
+    try:
+        start = lc_mod.day_start_utc_iso()
+    finally:
+        lc_mod.date = orig
+    assert start.startswith("2026-12-18T18:30:00")
+    assert "2026-12-18T19:15:00+00:00" >= start

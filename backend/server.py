@@ -18491,7 +18491,7 @@ async def _doc_inbox_settings(user: dict) -> dict:
 
 
 async def _doc_inbox_reads_today(user: dict) -> int:
-    return await db.doc_inbox.count_documents(tenancy.scope({"created_at": {"$gte": lc.today_iso()}}, "doc_inbox", user))
+    return await db.doc_inbox.count_documents(tenancy.scope({"created_at": {"$gte": lc.day_start_utc_iso()}}, "doc_inbox", user))
 
 
 async def _doc_inbox_suggest(reading: dict, user: dict) -> tuple:
