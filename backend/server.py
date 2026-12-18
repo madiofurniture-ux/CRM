@@ -8016,7 +8016,8 @@ async def purchase_order_receive_plan(po_id: str, user: dict = Depends(get_curre
     received = _po_received(po)
     units = lc.po_landing_units(po)
     items = await db.inventory.find(tenancy.scope({}, "inventory", user),
-                                    {"_id": 0, "id": 1, "sku": 1, "name": 1, "model_no": 1, "qty": 1}).to_list(50000)
+                                    {"_id": 0, "id": 1, "sku": 1, "name": 1, "model_no": 1, "qty": 1, "unit": 1,
+                                     "division": 1}).to_list(50000)
     by_sku = {str(i.get("sku") or "").lower(): i for i in items}
     by_model: dict = {}
     for i in items:
@@ -8024,6 +8025,9 @@ async def purchase_order_receive_plan(po_id: str, user: dict = Depends(get_curre
             by_model.setdefault(picmod.name_key(i["model_no"]), []).append(i)
     cats = (await _picklists(user)).get("inventory_categories", {}).get("values") or []
     division = po.get("division") or "Furniture"
+    # The same name in the PO's division (MAP materials have no model numbers: "White Plaster 25kg" is matched by name).
+    by_name = {picmod.name_key(i.get("name")): i for i in items
+               if i.get("name") and (i.get("division") or "Furniture") == division}
     markup = await _catalogue_markup(division, user)
     series, taken = await _division_sku_seed(division, user)
     see_cost = _can_see_cost_prices(user)
@@ -8045,15 +8049,20 @@ async def purchase_order_receive_plan(po_id: str, user: dict = Depends(get_curre
             taken.add(sku)
             series = sku
         match = (by_model.get(picmod.name_key(sug.get("model_no"))) or [None])[0] if sug.get("model_no") else None
+        if not match and not line.get("is_charge"):
+            match = by_name.get(picmod.name_key(sug.get("name"))) or by_name.get(picmod.name_key(line.get("description")))
+        per_unit = _po_per_unit(line.get("per_unit"))
         row = {"index": idx, "description": line.get("description", ""), "qty": lc.money(line.get("qty")),
                "is_charge": bool(line.get("is_charge")),
                "received": lc.money(received[idx]), "remaining": max(remaining, 0), "unit": line.get("unit") or "",
+               "per_unit": per_unit, "stock_unit": line.get("stock_unit") or (linked or {}).get("unit") or "",
                "thumb": line.get("thumb") or "", "picture_id": line.get("picture_id") or "",
                "linked": {"id": linked["id"], "sku": linked["sku"], "name": linked.get("name", ""),
-                          "qty": linked.get("qty", 0)} if linked else None,
-               "match": {"id": match["id"], "sku": match["sku"], "name": match.get("name", "")} if match else None,
+                          "qty": linked.get("qty", 0), "unit": linked.get("unit") or ""} if linked else None,
+               "match": {"id": match["id"], "sku": match["sku"], "name": match.get("name", ""),
+                         "unit": match.get("unit") or ""} if match else None,
                "new_item": {**sug, "sku": sku, "category": cat,
-                            "mrp": float(math.ceil(landing * markup / 100) * 100) if markup and landing else 0.0}}
+                            "mrp": _mrp_from_landing(landing / per_unit, markup) if markup and landing else 0.0}}
         if see_cost:
             row["landing_cost"] = landing
         out.append(row)
@@ -8061,7 +8070,8 @@ async def purchase_order_receive_plan(po_id: str, user: dict = Depends(get_curre
             "billing_pct": po.get("billing_pct") or 100 if see_cost else None, "markup": markup,
             "spread_total": lc.po_spread_pool(po) if see_cost else None,
             "cost_split": (po.get("cost_split") or "value") if see_cost else None,
-            "categories": cats, "lines": out, **(await _receive_sites(po, user))}
+            "categories": cats, "lines": out, "loaded_by_invoice": _po_material_lock(po),
+            **(await _receive_sites(po, user))}
 
 
 async def _receive_sites(po: dict, user: dict) -> dict:
@@ -8073,6 +8083,19 @@ async def _receive_sites(po: dict, user: dict) -> dict:
 
 
 STOCK_MARKUP_MIN, STOCK_MARKUP_MAX = 1.0, 20.0
+PER_UNIT_MAX = 100000.0
+
+
+def _po_per_unit(value) -> float:
+    """Stock units in one ordered unit ("1 box = 12 pcs", "1 tonne = 40 bags of 25 kg"): 1 when not set."""
+    v = lc.money(value)
+    return v if 0 < v <= PER_UNIT_MAX else 1.0
+
+
+def _po_material_lock(po: dict) -> str:
+    """The MAP material receipt(s) that loaded this PO's goods from the vendor's invoice ("" when none): the goods are
+    in stock already, so Receive goods on the PO would count them twice (docs/PURCHASE_RECEIPT.md)."""
+    return ", ".join(r.get("receipt_no") or "" for r in po.get("material_receipts") or [])
 
 
 def _mrp_from_landing(landing: float, markup: float) -> float:
@@ -8160,6 +8183,10 @@ async def purchase_order_receive(po_id: str, payload: dict, user: dict = Depends
         raise HTTPException(status_code=400, detail="Only an issued purchase order can be received")
     if po.get("approval") == "pending":
         raise HTTPException(status_code=400, detail="This purchase order is still pending approval")
+    if _po_material_lock(po):
+        raise HTTPException(status_code=409, detail=f"This PO's goods were loaded into stock from the vendor's invoice "
+                                                    f"({_po_material_lock(po)} in Materials). Receiving them here as "
+                                                    f"well would count them twice.")
 
     lines = [dict(ln) for ln in po.get("line_items") or []]
     received = _po_received(po)
@@ -8171,6 +8198,7 @@ async def purchase_order_receive(po_id: str, payload: dict, user: dict = Depends
     site = await _named_site(payload.get("site_id") or po.get("receive_site_id"), user, sites)
     warehouse = str(payload.get("warehouse") or (site["name"] if len(sites) > 1 else "Main"))
     typed_markup = _stock_markup(payload.get("markup"))
+    reprice = bool(payload.get("reprice_existing")) and typed_markup is not None
     # GRN (docs/HYBRID_FULFILMENT.md): the vendor's invoice number and, per line, the real unit price (cost viewers).
     vendor_invoice_no = str(payload.get("vendor_invoice_no") or "").strip()[:60]
     bill_date = _canon_date(payload.get("bill_date"), "bill_date") if payload.get("bill_date") else lc.today_iso()
@@ -8190,6 +8218,9 @@ async def purchase_order_receive(po_id: str, payload: dict, user: dict = Depends
                                 detail=f"Cannot receive {qty} on line {idx}: only {remaining} remaining")
         if lc.money(entry.get("actual_unit_cost")) < 0:
             raise HTTPException(status_code=400, detail=f"Line {idx + 1}: the actual cost can't be negative")
+        if entry.get("per_unit") not in (None, "") and not 0 < lc.money(entry.get("per_unit")) <= PER_UNIT_MAX:
+            raise HTTPException(status_code=400, detail=f"Line {idx + 1}: stock units per ordered unit must be "
+                                                        f"more than 0 and at most {PER_UNIT_MAX:g}")
         target = None
         if not line.get("sku") and entry.get("item_id"):
             target = await db.inventory.find_one(tenancy.scope({"id": str(entry["item_id"])}, "inventory", user),
@@ -8205,22 +8236,36 @@ async def purchase_order_receive(po_id: str, payload: dict, user: dict = Depends
     if len(new_skus) != len(set(new_skus)):
         raise HTTPException(status_code=400, detail="Two new items have the same code")
 
-    created = []
+    created, made_now = [], set()
     for idx, qty, entry, target in plan:
         line = lines[idx]
+        # Unit conversion: ordered in boxes / tonnes, stocked in pieces / bags. Kept on the line for later receipts.
+        if entry.get("per_unit") not in (None, ""):
+            line["per_unit"] = _po_per_unit(entry.get("per_unit"))
+        if str(entry.get("stock_unit") or "").strip():
+            line["stock_unit"] = str(entry["stock_unit"]).strip()[:12]
+        per_unit = _po_per_unit(line.get("per_unit"))
         if not line.get("sku"):
             if target:
                 line["sku"] = target["sku"]
             elif isinstance(entry.get("new_item"), dict):
-                item = await _stock_item_from_po(po, line, {**entry["new_item"], "markup": typed_markup}, user, units[idx])
+                item_line = {**line, "unit": line.get("stock_unit") or line.get("unit")}
+                item = await _stock_item_from_po(po, item_line, {**entry["new_item"], "markup": typed_markup}, user,
+                                                 round(units[idx] / per_unit, 2))
                 line["sku"] = item["sku"]
+                made_now.add(item["sku"])
                 created.append({"id": item["id"], "sku": item["sku"], "name": item.get("name", "")})
 
     existing_moves = await db.stock_movements.find(
         tenancy.scope({}, "stock_movements", user), {"movement_no": 1, "_id": 0}).to_list(5000)
-    received_now = []
+    received_now, repriced = [], []
+    running: dict = {}                    # sku -> (qty, cost) as this receipt tops it up, line after line
     for idx, qty, entry, target in plan:
         line = lines[idx]
+        per_unit = _po_per_unit(line.get("per_unit"))
+        stock_qty = round(qty * per_unit, 3)
+        stock_unit = line.get("stock_unit") or line.get("unit") or "pc"
+        landing_su = round(units[idx] / per_unit, 2) if units[idx] else 0.0
         actual = round(lc.money(entry.get("actual_unit_cost")), 2) if see_cost else 0.0
         if actual > 0:
             line["actual_unit_cost"] = ffl.weighted_cost(received[idx], line.get("actual_unit_cost") or line.get("rate"),
@@ -8236,20 +8281,23 @@ async def purchase_order_receive(po_id: str, payload: dict, user: dict = Depends
             "id": new_id(), "created_at": now_iso(),
             "movement_no": lc.next_movement_id(existing_moves),
             "date": lc.today_iso(), "type": "Receipt",
-            "product_id": line.get("sku") or "", "qty": qty, "unit": line.get("unit") or "pc",
-            "warehouse": warehouse, "to_warehouse": "", "site_id": site["id"],
-            "source_doc": po.get("po_no", ""), "reason": f"GRN against {po.get('po_no', '')}",
+            "product_id": line.get("sku") or "", "qty": stock_qty, "unit": stock_unit,
+            "warehouse": warehouse, "to_warehouse": "", "site_id": site["id"], "unit_cost": landing_su,
+            "source_doc": po.get("po_no", ""), "reason": f"GRN against {po.get('po_no', '')}"
+                                                        + (f" ({qty:g} × {per_unit:g})" if per_unit != 1 else ""),
             "by_user": user.get("name", ""),
             "purchase_order_id": po_id, "sale_id": po.get("sale_id", ""),
             "project_id": po.get("project_id", ""), "customer_id": po.get("customer_id", ""),
         }
+        await _receipt_landing_cost(line["sku"], stock_qty, landing_su, typed_markup if reprice else None,
+                                    line["sku"] in made_now, running, repriced, user)
         await _post_stock_move(move, user)
         existing_moves.append({"movement_no": move["movement_no"]})
         received[idx] += qty
         if for_order:
             # Received into a stock item but bought for this order: held for it at once, so it isn't free to sell.
-            await _post_stock_move({"type": "Reservation", "product_id": line["sku"], "qty": qty,
-                                    "unit": line.get("unit") or "pc", "warehouse": warehouse,
+            await _post_stock_move({"type": "Reservation", "product_id": line["sku"], "qty": stock_qty,
+                                    "unit": stock_unit, "warehouse": warehouse,
                                     "source_doc": po.get("po_no", ""), "ref_sale_id": po["sale_id"],
                                     "reason": f"Bought for the order on {po.get('po_no', '')}"}, user)
 
@@ -8271,7 +8319,38 @@ async def purchase_order_receive(po_id: str, payload: dict, user: dict = Depends
     if not see_cost:
         fulfilled = [{k: v for k, v in f.items() if k in ("sales_order_item_id", "received_qty")} for f in fulfilled]
     return {**redact_purchase_order(out, user), "created_items": created, "order_lines": fulfilled,
+            "repriced_items": repriced if see_cost else [{"sku": r["sku"], "mrp": r["mrp"]} for r in repriced],
             "vendor_bill": {"id": bill["id"], "vendor_invoice_no": bill["vendor_invoice_no"]} if bill else None}
+
+
+async def _receipt_landing_cost(sku: str, qty_in: float, landing: float, markup: Optional[float], new: bool,
+                                running: dict, repriced: list, user: dict) -> None:
+    """An item topped up by a receipt: its landing cost moves to the average of what was on hand and what came in
+    (as MAP material receipts do), so margins and stock value follow what the stock really cost. With a multiplier
+    typed and "re-price" ticked, its MRP becomes landing × multiplier (rounded up to the next hundred). A new item
+    made by this receipt already carries this landing cost and price."""
+    if new or not sku or qty_in <= 0 or landing <= 0:
+        return
+    owned = tenancy.scope({"sku": sku}, "inventory", user)
+    item = await db.inventory.find_one(owned, {"_id": 0, "id": 1, "sku": 1, "qty": 1, "cost": 1, "mrp": 1})
+    if not item:
+        return
+    have_qty, have_cost = running.get(sku, (item.get("qty"), item.get("cost")))
+    cost = material_stock.average_cost(have_qty, have_cost, qty_in, landing)
+    running[sku] = (lc.money(have_qty) + qty_in, cost)
+    upd = {"cost": cost, "updated_at": now_iso()}
+    mrp = lc.money(item.get("mrp"))
+    if markup:
+        new_mrp = _mrp_from_landing(cost, markup)
+        if new_mrp and abs(new_mrp - mrp) >= 0.5:
+            upd["mrp"] = new_mrp
+            repriced.append({"sku": sku, "mrp_before": mrp, "mrp": new_mrp, "cost": cost})
+            mrp = new_mrp
+    upd["margin"] = material_stock.margin_pct(mrp, cost)
+    await db.inventory.update_one(owned, {"$set": upd})
+    if "mrp" in upd:
+        await record_activity("inventory", item["id"], "update", user, before={"mrp": item.get("mrp")},
+                              after={"mrp": upd["mrp"]}, note=f"Re-priced on receipt: landing × {markup:g}")
 
 
 def _sniff_document(raw: bytes) -> str:
@@ -8651,6 +8730,7 @@ class MaterialReceiptApply(BaseModel):
     invoice_date: str = Field("", max_length=10)
     po_id: str = Field("", max_length=64)
     po_reference: str = Field("", max_length=40)
+    po_complete: bool = False                           # this invoice brings in the rest of the PO: mark it Received
     invoice_total: Optional[float] = None               # the total printed on the invoice (with GST and rounding)
     markup: Optional[float] = None
     warehouse: str = Field("Main", max_length=60)
@@ -8794,7 +8874,15 @@ async def material_receipt_save(payload: MaterialReceiptApply, user: dict = Depe
     po = None
     if payload.po_id:
         po = await db.purchase_orders.find_one(tenancy.scope({"id": payload.po_id}, "purchase_orders", user),
-                                               {"_id": 0, "id": 1, "po_no": 1, "project_id": 1})
+                                               {"_id": 0, "id": 1, "po_no": 1, "project_id": 1, "status": 1,
+                                                "received_qty": 1, "line_items": 1})
+        if po and po.get("status") not in ("Issued", "Received"):
+            raise HTTPException(status_code=400, detail=f"Purchase order {po.get('po_no')} is {po.get('status')}: "
+                                                        f"only an issued PO can be received.")
+        if po and any(lc.money(q) > 0 for q in po.get("received_qty") or []) and not po.get("material_receipts"):
+            raise HTTPException(status_code=409, detail=f"Some of purchase order {po.get('po_no')} was already "
+                                                        f"received with Receive goods. Load the rest there, or "
+                                                        f"save this invoice without the PO.")
     doc = None
     if payload.draft_id:
         doc = await db.documents.find_one(tenancy.scope({"id": payload.draft_id, "entity_type": "material_receipt",
@@ -8831,12 +8919,64 @@ async def material_receipt_save(payload: MaterialReceiptApply, user: dict = Depe
                "note": payload.note.strip(), "created_at": now_iso(), "created_by": user.get("name", "")}
         stamp_fy(rec, "material_receipts")
         await db.material_receipts.insert_one(tenancy.stamp(dict(rec), "material_receipts", user))
+        if po:
+            await _po_after_material_receipt(po, rec, payload.po_complete, user)
     if doc:
         await db.documents.update_one(tenancy.scope({"id": doc["id"]}, "documents", user),
                                       {"$set": {"entity_id": rid, "caption": f"Vendor invoice {invoice_no} ({rec['receipt_no']})"}})
     await _audit("material_receipt", user, f"{rec['receipt_no']}: invoice {invoice_no} from {vendor_name or '-'}, "
                                            f"{len(got['lines'])} lines, {len(got['created'])} new items")
     return _material_receipt_view(rec, _can_see_cost_prices(user))
+
+
+async def _po_after_material_receipt(po: dict, rec: dict, complete: bool, user: dict) -> None:
+    """A vendor invoice loaded against a PO in Materials: the PO remembers it, so Receive goods on the PO is refused
+    (the goods are in stock already) and the PO list shows where its goods went. With `complete`, the invoice brings
+    in the rest of the PO: every line counts as received, the PO is Received and its goods receipt closes, so the PO
+    stops showing as stock on its way."""
+    owned = tenancy.scope({"id": po["id"]}, "purchase_orders", user)
+    upd: dict = {"$push": {"material_receipts": {"id": rec["id"], "receipt_no": rec["receipt_no"],
+                                                 "invoice_no": rec["invoice_no"], "completes": bool(complete)}}}
+    if complete and po.get("status") == "Issued":
+        grn = await db.goods_receipts.find_one(tenancy.scope({"purchase_order_id": po["id"]}, "goods_receipts", user),
+                                               {"_id": 0, "status": 1})
+        upd["$set"] = {"status": "Received",
+                       "received_qty": [lc.money(ln.get("qty")) for ln in po.get("line_items") or []],
+                       "received_before": {"receipt_id": rec["id"], "received_qty": po.get("received_qty") or [],
+                                           "grn_status": (grn or {}).get("status", "")}}
+    await db.purchase_orders.update_one(owned, upd)
+    out = await db.purchase_orders.find_one(owned, {"_id": 0})
+    await record_activity("purchase_order", po["id"], "receive", user,
+                          note=f"Goods loaded from invoice {rec['invoice_no']} ({rec['receipt_no']})"
+                               + (", PO complete" if "$set" in upd else ""))
+    await _sync_grn(out, user)
+
+
+async def _po_after_material_undo(rec: dict, user: dict) -> None:
+    """Undoing a material receipt takes it off its PO; if it was the invoice that completed the PO, the PO goes back
+    to Issued with what was received before, and its goods receipt to where it was."""
+    owned = tenancy.scope({"id": rec["purchase_order_id"]}, "purchase_orders", user)
+    po = await db.purchase_orders.find_one(owned, {"_id": 0})
+    if not po:
+        return
+    upd: dict = {"$pull": {"material_receipts": {"id": rec["id"]}}}
+    before = po.get("received_before") or {}
+    reopened = before.get("receipt_id") == rec["id"] and po.get("status") == "Received"
+    if reopened:
+        upd["$set"] = {"status": "Issued", "received_qty": before.get("received_qty") or []}
+        upd["$unset"] = {"received_before": ""}
+        # No goods receipt before this invoice: the one made when it completed the PO goes back to Expected.
+        back_to = before.get("grn_status") or "Expected"
+        if back_to != "Received":
+            await db.goods_receipts.update_one(
+                tenancy.scope({"purchase_order_id": po["id"], "status": "Received"}, "goods_receipts", user),
+                {"$set": {"status": back_to, "updated_at": now_iso()},
+                 "$unset": {"received_at": "", "received_by": ""}})
+    await db.purchase_orders.update_one(owned, upd)
+    if reopened:
+        await _sync_grn(await db.purchase_orders.find_one(owned, {"_id": 0}), user)
+    await record_activity("purchase_order", po["id"], "update", user,
+                          note=f"Invoice {rec.get('invoice_no', '')} ({rec.get('receipt_no', '')}) undone")
 
 
 @api.get("/material-receipts")
@@ -8900,6 +9040,8 @@ async def material_receipt_undo(receipt_id: str, user: dict = Depends(get_curren
                     "updated_at": now_iso()}})
         await db.material_receipts.update_one(owned, {"$set": {"status": "Undone", "undone_at": now_iso(),
                                                                "undone_by": user.get("name", "")}})
+        if rec.get("purchase_order_id"):
+            await _po_after_material_undo(rec, user)
     await _audit("material_receipt_undo", user, f"{rec.get('receipt_no')}: invoice {rec.get('invoice_no')}")
     return {"ok": True, "id": receipt_id, "status": "Undone"}
 
@@ -43447,7 +43589,10 @@ async def _fulfilment_on_receipt(po: dict, received_now: list, vendor_invoice_no
         it = await db.sales_order_items.find_one(owned, {"_id": 0})
         if not it:
             continue
-        unit = actual if actual > 0 else lc.money(lines[idx].get("rate"))
+        # A line ordered in boxes and stocked in pieces fills the order in pieces, at the cost of one piece.
+        per_unit = _po_per_unit(lines[idx].get("per_unit"))
+        unit = (actual if actual > 0 else lc.money(lines[idx].get("rate"))) / per_unit
+        qty = round(qty * per_unit, 3)
         cost = ffl.weighted_cost(it.get("received_qty"), it.get("actual_unit_cost"), qty, unit)
         patch = {"received_qty": round(lc.money(it.get("received_qty")) + qty, 3), "actual_unit_cost": cost,
                  "updated_at": now_iso()}
