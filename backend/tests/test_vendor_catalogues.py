@@ -200,10 +200,17 @@ def test_review_edits_split_pages_and_reject_duplicates():
             ("MV-0001", "Aria Chair - Rust", 49990), ("MV-0002", "Aria Chair - Teal", 45500)]
         assert items[0]["description"] == "Our bestseller."
         imp = await _extract()
-        dupes = [{"key": "p2", "name": "Same"}, {"key": "p3", "name": "Same"}]
-        with pytest.raises(HTTPException) as e:
-            await server.commit_vendor_import(imp["id"], {"items": dupes}, user=ADMIN)
+        coded = [{"key": "p2", "name": "One", "vendor_item_code": "X-1"},
+                 {"key": "p3", "name": "Two", "vendor_item_code": "X 1"}]
+        with pytest.raises(HTTPException) as e:                              # same vendor code: a real clash
+            await server.commit_vendor_import(imp["id"], {"items": coded}, user=ADMIN)
         assert e.value.status_code == 400 and "twice" in e.value.detail
+        dupes = [{"key": "p2", "name": "Same"}, {"key": "p3", "name": "Same"}]
+        res = await server.commit_vendor_import(imp["id"], {"items": dupes}, user=ADMIN)
+        assert res["created"] == 2 and res["renamed"] == ["Same (2)"]
+        names = {i["name"] async for i in server.db.virtual_items.find({}, {"_id": 0, "name": 1})}
+        assert {"Same", "Same (2)"} <= names
+        imp = await _extract()
         with pytest.raises(HTTPException):
             await server.commit_vendor_import(imp["id"], {"items": [{"key": "p2", "name": ""}]}, user=ADMIN)
     run(go())
