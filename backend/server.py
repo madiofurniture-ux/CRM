@@ -22733,15 +22733,23 @@ async def architect_context(architect_id: str, user: dict = Depends(get_current_
         payouts = await db.commission_payouts.find(
             tenancy.scope(a360.payout_match(architect, project_ids), "commission_payouts", user),
             {"_id": 0}).sort("created_at", -1).to_list(500)
+        # Each OC row with its order: customer, what the customer has paid, the share due so far on that money and
+        # what is payable now (docs/REFERRAL_SHARE.md), the same figures as Incentives > Referral shares.
+        oc_rows, oc_totals = await _referral_rows(payouts, user)
+        payouts = [{**p, **{k: v for k, v in row.items() if k not in ("payee", "payee_id")}}
+                   for p, row in zip(payouts, oc_rows)]
 
     (lead_stages, _), (quote_stages, _) = await asyncio.gather(workflow_for("lead", user), workflow_for("quote", user))
     summary = a360.summarize(records, lead_stages=lead_stages, quote_stages=quote_stages, payouts=payouts,
                              customers=referred)
+    if payouts is not None:
+        summary["totals"].update({"oc_due_so_far": oc_totals["due_so_far"], "oc_payable_now": oc_totals["payable_now"]})
     rec_ids = [r["id"] for rows in records.values() for r in rows if r.get("id")]
     timeline = await _timeline({"entity_id": {"$in": [aid] + rec_ids[:2000]}}, user)
     records["visitors"] = a360.shape_walkins(records.get("visitors") or [])
     return {"architect": architect, "records": records, "customers": referred, "payouts": payouts,
             "can_see_payouts": payouts is not None, "can_see_payments": may_payments,
+            "can_approve_payouts": payouts is not None and perm.can(user, roles, "commissions", "approve"),
             **summary, "timeline": _with_record_events(timeline, records)}
 
 
@@ -29066,18 +29074,9 @@ async def set_quote_referral(quote_id: str, payload: ReferralShareIn, user: dict
     return await get_quote_referral(quote_id, user)
 
 
-@api.get("/referral-payouts")
-async def list_referral_payouts(status: str = "", architect_id: str = "", user: dict = Depends(get_current_user)):
-    """Every architect / interior designer payout with its order: the share, what the customer has paid, what is due
-    so far (the share of the money in) and what is still to pay. The Incentives page's Referral shares tab."""
-    await _referral_roles(user)
-    q: dict = {"payee_type": "architect"}
-    if status:
-        q["status"] = status
-    if architect_id:
-        q["payee_id"] = architect_id
-    payouts = await db.commission_payouts.find(tenancy.scope(q, "commission_payouts", user), {"_id": 0}) \
-        .sort("created_at", -1).to_list(2000)
+async def _referral_rows(payouts: list, user: dict) -> tuple[list, dict]:
+    """Each architect payout with its order: the share, what the customer has paid, what is due so far (the share of the
+    money in), what is paid out and what is payable now. Used by Incentives > Referral shares and the architect's page."""
     project_ids = [p["project_id"] for p in payouts if p.get("project_id")]
     projects = {p["id"]: p for p in await db.projects.find(tenancy.scope({"id": {"$in": project_ids}}, "projects", user),
                                                             {"_id": 0, "id": 1, "sale_id": 1, "project_no": 1}).to_list(2000)}
@@ -29105,6 +29104,22 @@ async def list_referral_payouts(status: str = "", architect_id: str = "", user: 
             totals[k] = round(totals[k] + row[k], 2)
         if row["status"] != "Paid":
             totals["pending"] = round(totals["pending"] + share, 2)
+    return rows, totals
+
+
+@api.get("/referral-payouts")
+async def list_referral_payouts(status: str = "", architect_id: str = "", user: dict = Depends(get_current_user)):
+    """Every architect / interior designer payout with its order: the share, what the customer has paid, what is due
+    so far (the share of the money in) and what is still to pay. The Incentives page's Referral shares tab."""
+    await _referral_roles(user)
+    q: dict = {"payee_type": "architect"}
+    if status:
+        q["status"] = status
+    if architect_id:
+        q["payee_id"] = architect_id
+    payouts = await db.commission_payouts.find(tenancy.scope(q, "commission_payouts", user), {"_id": 0}) \
+        .sort("created_at", -1).to_list(2000)
+    rows, totals = await _referral_rows(payouts, user)
     return {"rows": rows, "totals": totals, "count": len(rows)}
 
 

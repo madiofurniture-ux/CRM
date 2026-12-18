@@ -12,6 +12,7 @@ import PersonProfilePanel from "@/components/PersonProfilePanel";
 import { waNumber } from "@/components/products/productText";
 import { useAuth } from "@/context/AuthContext";
 import api from "@/lib/api";
+import { toast } from "sonner";
 import { fmtDate, fmtDateTime, inrFull } from "@/lib/format";
 import { telHref, displayPhone } from "@/lib/phone";
 import { SamplesCard } from "@/components/samples/sampleKit";
@@ -75,6 +76,20 @@ export default function ArchitectPage() {
   const customers = data?.customers || [];
   const payouts = data?.payouts || [];
   const seePayouts = !!data?.can_see_payouts;
+  const canApprove = !!data?.can_approve_payouts;
+  const [acting, setActing] = useState("");
+  const advance = async (p) => {
+    setActing(p.id);
+    try {
+      await api.patch(`/commission-payouts/${p.id}/approve`, {});
+      toast.success(p.status === "Approved" ? "Marked paid" : "OC approved");
+      await load();
+    } catch (e) {
+      toast.error(e?.response?.data?.detail || "Couldn't update this OC payment");
+    } finally {
+      setActing("");
+    }
+  };
   const showTab = (tab) => nav({ search: `?tab=${tab}` }, { replace: true });
 
   const highlights = useMemo(() => {
@@ -127,15 +142,30 @@ export default function ArchitectPage() {
     { label: "Quoted", num: true, cell: (c) => (c.quoted_value ? inrFull(c.quoted_value) : "") },
     { label: "Sales", num: true, cell: (c) => (c.sales_value ? inrFull(c.sales_value) : "") },
   ];
+  // One row per OC payment, with the order it is for: what the customer has paid so far, the share due on that money
+  // and what can be paid out now (docs/REFERRAL_SHARE.md). Same figures as Incentives > Referral shares.
   const payoutCols = [
-    { label: "Period", cell: (p) => p.period || fmtDate(p.created_at) },
+    { label: "Order", cell: (p) => (p.sale_id
+      ? <Link to={`/sales/${p.sale_id}`} className="text-[var(--color-primary)] hover:underline">{p.sale_no || "Order"}</Link>
+      : (p.period || fmtDate(p.created_at))) },
+    { label: "Customer", cell: (p) => p.customer || "" },
     { label: "Division", cell: (p) => p.division },
-    { label: "On", num: true, cell: (p) => (p.base_amount ? inrFull(p.base_amount) : "") },
     { label: "Rate", num: true, cell: (p) => [p.rate_pct ? `${p.rate_pct}%` : "", p.flat_amount ? `+ ${inrFull(p.flat_amount)}` : ""].filter(Boolean).join(" ") },
+    { label: "On", num: true, cell: (p) => (p.base_amount
+      ? <span title={p.base_kind === "before_gst" ? "Order value before GST" : "Order value with GST"}>{inrFull(p.base_amount)}{p.base_kind === "before_gst" ? "" : " incl. GST"}</span>
+      : "") },
     { label: "OC amount", num: true, cell: (p) => inrFull(p.commission_amount) },
+    { label: "Customer paid", num: true, cell: (p) => (p.value ? `${inrFull(p.collected)} of ${inrFull(p.value)}` : "") },
+    { label: "Due so far", num: true, cell: (p) => inrFull(p.due_so_far) },
+    { label: "Payable now", num: true, cell: (p) => inrFull(p.payable_now) },
     { label: "Status", cell: (p) => <StageBadge stage={p.status} /> },
     { label: "Paid on", cell: (p) => fmtDate(p.paid_at) },
-  ];
+    canApprove && { label: "", cell: (p) => (p.status === "Earned" || p.status === "Approved" ? (
+      <button type="button" className="lx-btn !py-0.5 !px-2 text-xs" disabled={acting === p.id} onClick={() => advance(p)}
+              data-testid={`arch-oc-advance-${p.id}`}>
+        {p.status === "Earned" ? "Approve" : "Mark paid"}
+      </button>) : "") },
+  ].filter(Boolean);
   const divisionCols = [
     { label: "Division", cell: (d) => d.division },
     { label: "Walk-ins", num: true, cell: (d) => d.walkins },
@@ -181,10 +211,11 @@ export default function ArchitectPage() {
           {seePayouts && (
             <section>
               <h3 className="rec-section-title">OC payments</h3>
-              <div className="grid grid-cols-3 gap-3">
-                <Metric label="OC earned" value={inrFull(t.oc_earned)} sub={`${t.oc_count ?? 0} entries`} testid="arch-kpi-oc-earned" />
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <Metric label="OC agreed" value={inrFull(t.oc_earned)} sub={`${t.oc_count ?? 0} orders`} testid="arch-kpi-oc-earned" />
+                <Metric label="Due so far" value={inrFull(t.oc_due_so_far)} sub="on money customers have paid" testid="arch-kpi-oc-due" />
                 <Metric label="OC paid" value={inrFull(t.oc_paid)} testid="arch-kpi-oc-paid" />
-                <Metric label="OC pending" value={inrFull(t.oc_pending)} testid="arch-kpi-oc-pending" />
+                <Metric label="Payable now" value={inrFull(t.oc_payable_now)} sub={`${inrFull(t.oc_pending)} not paid yet`} testid="arch-kpi-oc-pending" />
               </div>
             </section>
           )}
