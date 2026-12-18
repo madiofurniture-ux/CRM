@@ -113,6 +113,22 @@ describe("the phone and tablet tab bar", () => {
     const items = quickItems(can(["dashboard", "outstanding", "invoice-gen", "finance-payments", "expenses", "tasks"]));
     expect(items.map((i) => i.short)).toEqual(["Home", "Outstanding", "Invoices", "Payments"]);
   });
+  test("a stock login gets Stock, Goods in and Transfers; a delivery login Orders, Challans and Service", () => {
+    expect(quickItems(can(["dashboard", "inventory"])).map((i) => i.short)).toEqual(["Home", "Stock", "Goods in", "Transfers"]);
+    expect(quickItems(can(["dashboard", "sales", "projects"])).map((i) => i.short)).toEqual(["Home", "Orders", "Challans", "Service"]);
+  });
+  test("an admin gets Home, Approvals, Quotes and Outstanding", () => {
+    expect(quickItems(all, 4, undefined, { isAdmin: true }).map((i) => i.short)).toEqual(["Home", "Approvals", "Quotes", "Outstanding"]);
+  });
+  test("tabs picked on the Role win, keep their order, and still skip pages the person can't open", () => {
+    const roleTabs = ["quotes", "inventory", "quotes", "payroll", "leads"];
+    expect(quickItems(can(["quotes", "inventory", "leads"]), 4, undefined, { roleTabs }).map((i) => i.id)).toEqual(["quotes", "inventory", "leads"]);
+    expect(quickItems(can(["dashboard", "leads", "quotes"]), 4, undefined, { roleTabs: ["payroll"] }).map((i) => i.short))
+      .toEqual(["Home", "Leads", "Store walk", "Quotes"]);                  // nothing they can open: the usual set
+  });
+  test("short of a full set, the rest are topped up from the common pages", () => {
+    expect(quickItems(can(["dashboard", "leads", "outstanding"])).map((i) => i.id)).toEqual(["dashboard", "leads", "outstanding"]);
+  });
   test("pages the person can't open never appear, and there are at most four", () => {
     expect(quickItems(() => false)).toEqual([]);
     expect(quickItems(all)).toHaveLength(4);

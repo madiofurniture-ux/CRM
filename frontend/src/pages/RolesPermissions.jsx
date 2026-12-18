@@ -9,7 +9,12 @@ import SalesAccessDialog from "@/components/SalesAccessDialog";
 import AccessPanel from "@/components/AccessPanel";
 import AccessTabs from "@/components/AccessTabs";
 import ScreenTicks from "@/components/ScreenTicks";
+import { NAV } from "@/lib/nav";
+import { MAX_PHONE_TABS } from "@/lib/navModel";
 import { MODULES, MODULE_GROUPS, MODULE_LABELS, ACTIONS, SCOPES, SCOPE_LABELS, SPECIAL_ACCESS, GUARDED_SPECIAL, isPermissionSet } from "@/lib/access";
+
+// Pages offered as phone tabs: every menu page, by name.
+const phonePages = [...NAV].sort((a, b) => a.label.localeCompare(b.label));
 
 function emptyPerm(module) {
   return { module, view: false, create: false, edit: false, delete: false, approve: false, export: false, scope: "own" };
@@ -25,6 +30,7 @@ export default function RolesPermissions() {
   const [special, setSpecial] = useState([]);
   const [description, setDescription] = useState("");
   const [screens, setScreens] = useState({});
+  const [mobileTabs, setMobileTabs] = useState([]);           // phone bottom tabs for this Role (blank = automatic)
   const [newKind, setNewKind] = useState("role");
   const { divisions } = useTenantConfig();
   const { refreshRoles } = useAuth();
@@ -61,6 +67,7 @@ export default function RolesPermissions() {
     setSpecial(role.special || []);
     setDescription(role.description || "");
     setScreens(role.screens || {});
+    setMobileTabs(role.mobile_tabs || []);
     setPerms(MODULES.map((m) => (role.permissions || []).find((p) => p.module === m) || emptyPerm(m)));
   };
   const selected = roles.find((r) => r.id === selectedId);
@@ -77,7 +84,7 @@ export default function RolesPermissions() {
     if (!selectedId || saving) return;
     setSaving(true);
     try {
-      await api.put(`/roles/${selectedId}`, { name, description, special, screens, ...(isSet ? {} : { divisions: roleDivisions }),
+      await api.put(`/roles/${selectedId}`, { name, description, special, screens, ...(isSet ? {} : { divisions: roleDivisions, mobile_tabs: mobileTabs.filter(Boolean) }),
                                               permissions: perms.filter((p) => ACTIONS.some((a) => p[a])) });
       toast.success(`${kindWord} saved`);
       load();
@@ -208,6 +215,22 @@ export default function RolesPermissions() {
                 {roleDivisions.length === 0
                   ? "None ticked: people with this role see every division."
                   : `People with this role see and make visitors, leads, quotations and sales orders for ${roleDivisions.join(", ")} only (and ones with no division yet). Tick several for a team that covers more than one. A person ticked "Works in every division" on Users isn't limited by this.`}
+              </p>
+            </div>}
+            {!isSet && <div className="mb-4" data-testid="role-phone-tabs">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] mb-1">Phone tabs</div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {Array.from({ length: MAX_PHONE_TABS }, (_, n) => (
+                  <select key={n} value={mobileTabs[n] || ""} aria-label={`Phone tab ${n + 1}`} data-testid={`role-phone-tab-${n}`}
+                          onChange={(e) => setMobileTabs((p) => { const next = [...p]; next[n] = e.target.value; return next; })}
+                          className="px-2 py-2 rounded-lg border border-[var(--border)] bg-white text-sm outline-none focus:border-[var(--brand)] min-w-0">
+                    <option value="">{n === 0 ? "Automatic" : "—"}</option>
+                    {phonePages.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+                  </select>
+                ))}
+              </div>
+              <p className="text-xs text-[var(--ink-3)] mt-1.5">
+                The bottom bar on phones for people with this role, with Menu for everything else. Leave blank to pick automatically from what the role opens (sales: Home, Leads, Store walk, Quotes; accounts: Home, Outstanding, Invoices, Payments; stock and delivery their own). A tab the person can't open is skipped.
               </p>
             </div>}
             <div className="mb-5" data-testid="role-special">
