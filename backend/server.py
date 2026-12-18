@@ -37815,6 +37815,84 @@ async def deal_stage_days_save(payload: dict, user: dict = Depends(require_admin
     return await deal_stage_days(user)
 
 
+# ── Sales forecast (docs/FORECAST.md; rules in forecast.py) ──
+# The deals the caller may see (the Quotations grant, own / team scope by owner), by the month they should close, in
+# Won / Commit / Best case / Pipeline, against the company's monthly targets. Targets are set by the admin and the
+# promoters, and shown to whoever sees the whole company's deals (a rep limited to their own deals sees their own
+# figures, not the company's target).
+import forecast as fcast  # noqa: E402
+
+
+async def _sales_targets(user: dict) -> dict:
+    row = await db.settings.find_one(tenancy.scope({"key": fcast.SETTINGS_KEY}, "settings", user), {"_id": 0})
+    return fcast.clean_targets((row or {}).get("targets"))
+
+
+def _stage_chance(stages: list):
+    by = {}
+    for s in stages or ():
+        if s.get("probability") is not None:
+            by[str(s.get("key") or "")] = s["probability"]
+            by[str(s.get("label") or "").strip().lower()] = s["probability"]
+
+    def chance(d: dict) -> float:
+        own = d.get("probability")
+        if isinstance(own, (int, float)) and not isinstance(own, bool):
+            return float(own)
+        st = str(d.get("stage") or "").strip()
+        return float(by.get(st.lower(), by.get(tenancy.stage_key(st), 0)) or 0)
+    return chance
+
+
+@api.get("/forecast")
+async def sales_forecast(months: int = 6, division: str = "", owner: str = "", user: dict = Depends(get_current_user)):
+    roles = await _require_permission("quotes", "view", user)
+    rows = await _visible_rows(user, roles, "opportunities", "quotes", "owner",
+                               {"_id": 0, "id": 1, "name": 1, "status": 1, "stage": 1, "value": 1, "probability": 1,
+                                "owner": 1, "expected_close": 1, "closed_at": 1, "division": 1, "division_key": 1,
+                                "lead_id": 1, "primary_quote_id": 1, "primary_quote_no": 1}, limit=50000)
+    want_div = lc.deal_division({"division": division})
+    rows = [o for o in rows if (not division or o.get("division_key") == want_div)
+            and (not owner or str(o.get("owner") or "").strip().lower() == owner.strip().lower())]
+    stages, _enforced = await workflow_for("quote", user)
+    whole = _is_promoter(user) or perm.scope_for(user, roles, "quotes") == "all"
+    out = fcast.build(rows, _stage_chance(stages), _ist_today(), months, await _sales_targets(user),
+                      division=want_div, show_targets=whole and not owner)
+    out["can_set_targets"] = _is_promoter(user)
+    out["owners"] = sorted({str(o.get("owner") or "").strip() for o in rows if o.get("owner")} - {""})
+    return out
+
+
+@api.get("/forecast/targets")
+async def sales_targets_get(user: dict = Depends(get_current_user)):
+    if not _is_promoter(user):
+        raise HTTPException(status_code=403, detail="Sales targets are set by the admin and the promoters")
+    return {"targets": await _sales_targets(user)}
+
+
+@api.put("/forecast/targets")
+async def sales_targets_save(payload: dict, user: dict = Depends(get_current_user)):
+    """Admin and promoters: {"targets": {"2027-01": {"_all": 1500000}}} or split by division key. A month left out is
+    kept; a month sent with no figures is cleared."""
+    if not _is_promoter(user):
+        raise HTTPException(status_code=403, detail="Sales targets are set by the admin and the promoters")
+    sent = (payload or {}).get("targets")
+    if not isinstance(sent, dict):
+        raise HTTPException(status_code=400, detail="Send the targets by month")
+    merged = await _sales_targets(user)
+    for month, row in sent.items():
+        if fcast.MONTH_RE.match(str(month or "")):
+            merged.pop(str(month), None)
+    merged.update(fcast.clean_targets(sent))
+    await db.settings.update_one(tenancy.scope({"key": fcast.SETTINGS_KEY}, "settings", user),
+                                 {"$set": tenancy.stamp({"key": fcast.SETTINGS_KEY, "targets": merged,
+                                                         "updated_at": now_iso(), "updated_by": user.get("name", "")},
+                                                        "settings", user)}, upsert=True)
+    await record_activity("settings", fcast.SETTINGS_KEY, "update", user, after={"months": sorted(sent)},
+                          note="Sales targets updated")
+    return {"targets": merged}
+
+
 @api.get("/opportunities/{opp_id}")
 async def get_opportunity(opp_id: str, user: dict = Depends(get_current_user)):
     roles = await _require_permission("quotes", "view", user)

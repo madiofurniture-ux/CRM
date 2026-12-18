@@ -27,7 +27,7 @@ export const ITEM_FLAG = {
 export const SECTIONS = [
   { id: "today", label: "My Day", ids: ["dashboard", "approvals", "daily-planner", "start-here"] },
   { id: "sell", label: "Sales", ids: ["quotes", "store-walk", "visitors", "leads", "quote-followups", "calls", "whatsapp", "whatsapp-campaigns", "email-campaigns",
-    "contacts", "customers", "architects", "deals", "pipeline", "quote-builder"] },
+    "contacts", "customers", "architects", "deals", "forecast", "pipeline", "quote-builder"] },
   { id: "stock", label: "Stock & Purchasing", ids: ["inventory", "purchase-orders", "goods-receipts", "stock-transfers", "product-sets", "map-materials", "stock-ledger", "stock-counts", "inv-analytics"] },
   { id: "orders", label: "Orders & Delivery", ids: ["sales", "delivery-challans", "projects", "dwsurvey", "service",
     "procurement", "manufacturer-orders"] },
