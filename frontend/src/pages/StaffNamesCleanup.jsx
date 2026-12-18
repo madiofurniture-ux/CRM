@@ -96,7 +96,7 @@ export default function StaffNamesCleanup() {
         actions={<button className="btn-ghost" onClick={runTrial} disabled={busy}>
           <RefreshCw size={14} className={busy ? "animate-spin" : ""} /> Trial run
         </button>} />
-      <div className="p-6 space-y-6" data-testid="staff-names-cleanup-page">
+      <div className="p-4 sm:p-6 space-y-6" data-testid="staff-names-cleanup-page">
         {error && <div className="rounded-xl bg-red-50 dark:bg-red-950/30 p-4 text-sm text-red-700">{error}</div>}
         {done ? (
           <div className="space-y-4">

@@ -163,7 +163,7 @@ export default function TallyLedger() {
     <>
       <Topbar title="Cashbook & Tally Sync" subtitle="UPI review queue, ledger mapping and Tally voucher dispatch" />
 
-      <div className="p-6 space-y-6" data-testid="tally-ledger-page">
+      <div className="p-4 sm:p-6 space-y-6" data-testid="tally-ledger-page">
         <TallyConnectorPanel />
         <TallyWalletsPanel isAdmin={user?.role === "admin"} />
         <TallyBalancesPanel canSeeSuppliers={hasSpecial ? hasSpecial("view_supplier_names") : ["admin", "accountant"].includes(user?.role)} />

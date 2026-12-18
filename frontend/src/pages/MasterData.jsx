@@ -37,7 +37,7 @@ export default function MasterData() {
   return (
     <>
       <Topbar title="Master Data" subtitle="Reference lists shared across screens" />
-      <div className="p-6 max-w-3xl space-y-6" data-testid="master-data-page">
+      <div className="p-4 sm:p-6 max-w-3xl space-y-6" data-testid="master-data-page">
         <CompanyGstManager />
         {floors === null
           ? <div className="text-sm text-[var(--ink-3)]">Loading…</div>

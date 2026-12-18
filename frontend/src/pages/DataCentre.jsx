@@ -54,7 +54,7 @@ export default function DataCentre() {
   return (
     <>
       <Topbar title="Data Centre" subtitle="Import & export any dataset as CSV" />
-      <div className="p-6 grid grid-cols-1 lg:grid-cols-3 gap-6" data-testid="data-centre-page">
+      <div className="p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-3 gap-6" data-testid="data-centre-page">
         {/* Export */}
         <div className="bg-[var(--surface)] border border-blue-100/80 rounded-2xl p-5">
           <div className="flex items-center gap-2 mb-4"><Database size={16} className="text-[var(--brand)]" /><div className="font-heading font-semibold">Datasets</div></div>

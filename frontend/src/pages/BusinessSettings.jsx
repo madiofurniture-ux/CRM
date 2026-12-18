@@ -81,7 +81,7 @@ export default function BusinessSettings() {
   return (
     <>
       <Topbar title="Business Settings" subtitle="Branding and which modules this business uses" />
-      <div className="p-6 max-w-3xl space-y-6" data-testid="business-settings-page">
+      <div className="p-4 sm:p-6 max-w-3xl space-y-6" data-testid="business-settings-page">
         <div className="bg-[var(--surface)] border border-blue-100/80 rounded-2xl p-5 space-y-4">
           <div className="font-heading font-semibold text-sm">Branding</div>
           <div className="grid grid-cols-2 gap-4">
