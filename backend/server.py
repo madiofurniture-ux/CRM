@@ -42115,7 +42115,7 @@ async def public_web_enquiry(key: str, request: Request):
             await run_stage_automation("leads", None, lead, writer, created=True)
         except Exception:                           # a flow's failure never loses the enquiry
             logging.getLogger(__name__).exception("lead automation after website enquiry")
-    await db.settings.update_one({"key": webq.SETTINGS_KEY, "token": key},
+    await db.settings.update_one(tenancy.scope({"key": webq.SETTINGS_KEY, "token": key}, "settings", writer),
                                  {"$inc": {"received": 1}, "$set": {"last_at": now_iso()}})
     return {"ok": True}                            # the same answer either way: says nothing about who already enquired
 
