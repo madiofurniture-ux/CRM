@@ -41,7 +41,7 @@ export default function Reports() {
     <>
       <Topbar title="Weekly / Monthly Reports" subtitle={data?.label || "—"}
         actions={<button onClick={copySummary} className="btn-ghost"><Copy size={14} /> Copy for WhatsApp</button>} />
-      <div className="p-6 space-y-6" data-testid="reports-page">
+      <div className="p-4 sm:p-6 space-y-6" data-testid="reports-page">
         <FilterChips views={PERIODS} active={period} onChange={setPeriod} />
 
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">

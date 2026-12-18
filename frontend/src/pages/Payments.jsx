@@ -111,7 +111,7 @@ export default function Payments() {
   return (
     <>
       <Topbar title="Payments & Tax Invoices" subtitle="Split Other / bank-transfer settlements" onAdd={() => setShow(true)} addLabel="Record Payment" />
-      <div className="p-6 space-y-6" data-testid="payments-page">
+      <div className="p-4 sm:p-6 space-y-6" data-testid="payments-page">
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <KpiCard
             icon={Receipt}

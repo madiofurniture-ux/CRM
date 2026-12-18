@@ -20,6 +20,8 @@ STOCK = [
     {"sku": "C1", "name": "Walnut dining chair", "mrp": 9000.0, "cost": 4011.0, "qty": 6, "date_added": "2025-03-01"},
     {"sku": "B1", "name": "King bed Aria", "mrp": 70000.0, "cost": 38123.0, "qty": 1},
     {"sku": "M1", "name": "King mattress ortho", "mrp": 30000.0, "cost": 15037.0, "qty": 1},
+    {"sku": "R1", "name": "Leather recliner 2 seater", "mrp": 70000.0, "qty": 1},           # no landing price
+    {"sku": "CT1", "name": "Marble centre table", "mrp": 20000.0, "cost": 9013.0, "qty": 1},
 ]
 
 
@@ -42,11 +44,20 @@ def test_combos_are_built_from_stock_with_margin_for_the_admin(shop):
     d = _list(client)
     titles = {c["title"]: c for c in d["rows"]}
     dining = titles["Walnut dining table 6 seater + 6 chairs"]
-    assert dining["code"].startswith("CLR-") and dining["price"] < 100000 and dining["band_label"] == "Under ₹1 lakh"
+    assert dining["code"].startswith("CLR-") and dining["price"] == 95999 and dining["band_label"] == "Under ₹1 lakh"
     assert dining["list_total"] == 114000 and dining["sets_free"] == 1 and dining["margin"]["status"] == "ok"
     assert d["rows"][0]["recipe"] == "dining"                         # oldest stock first
     assert "King bed Aria + mattress" in titles and d["can_manage"] is True
-    assert "margin_floor_pct" in d["settings"]
+    assert "margin_floor_pct" in d["settings"] and d["settings"]["discount_pct"] == 15
+    assert set(d["recipes"]) == {"dining", "bed", "sofa"}
+
+
+def test_recliner_with_centre_table_priced_from_mrp_without_a_landing_price(shop):
+    client, _ = shop
+    rows = {c["title"]: c for c in _list(client)["rows"]}
+    sofa = rows["Leather recliner 2 seater + centre table"]
+    assert sofa["recipe"] == "sofa" and sofa["list_total"] == 90000 and sofa["price"] == 75999   # 15% off MRP
+    assert sofa["margin"]["status"] == "unknown" and sofa["margin"]["net_pct"] is None
 
 
 @pytest.mark.parametrize("who", ["rep1", "viewer", "stockonly"])
@@ -69,9 +80,10 @@ def test_sales_and_stock_people_see_prices_never_cost(shop, who):
             numbers.add(float(v))
 
     walk(d)
-    for key in ("margin", "cost", "margin_floor_pct", "target_margin_pct", "target_margin", "net_margin_pct"):
+    for key in ("margin", "cost", "margin_floor_pct", "target_margin_pct", "target_margin", "net_margin_pct",
+                "discount_pct", "max_discount_pct"):
         assert key not in keys, key
-    costs = {30111.0, 4011.0, 38123.0, 15037.0, 30111.0 + 6 * 4011.0, 38123.0 + 15037.0}   # pieces and combos
+    costs = {30111.0, 4011.0, 38123.0, 15037.0, 9013.0, 30111.0 + 6 * 4011.0, 38123.0 + 15037.0}   # pieces and combos
     assert not (numbers & costs), numbers & costs
     assert _do(client, who, "POST", "/api/clearance/combos/rebuild").status_code == 403
     assert _do(client, who, "PUT", f"/api/clearance/combos/{d['rows'][0]['id']}", {"status": "Hidden"}).status_code == 403
@@ -124,7 +136,8 @@ def test_settings_are_for_the_admin_and_rebuild_the_list(shop):
     assert r.status_code == 200, r.text
     active = _list(client)["rows"]
     assert {c["recipe"] for c in active} == {"bed"}
-    assert _do(client, "boss", "PUT", "/api/clearance/settings", {"target_margin_pct": "x"}).status_code == 400
+    assert _do(client, "boss", "PUT", "/api/clearance/settings", {"discount_pct": "x"}).status_code == 400
+    assert _do(client, "boss", "PUT", "/api/clearance/settings", {"discount_pct": 30, "max_discount_pct": 20}).status_code == 400
 
 
 def test_offer_sheet_and_share_text_carry_no_cost(shop):

@@ -298,7 +298,7 @@ export default function Cashbook() {
             <button onClick={downloadReport} className="btn-ghost"><Download size={14} /> Export CSV</button>
           </span>
         )} />
-      <div className="p-6 space-y-6" data-testid="cashbook-page">
+      <div className="p-4 sm:p-6 space-y-6" data-testid="cashbook-page">
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <KpiCard label="Total Cash in Float" value={money(headerStats.totalFloat)} icon={Wallet}
             hint={isOtherHidden ? <button onClick={requestUnlock} className="text-blue-600 underline">Unlock amounts</button> : null} />

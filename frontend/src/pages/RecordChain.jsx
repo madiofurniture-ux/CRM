@@ -73,7 +73,7 @@ export default function RecordChain() {
   return (
     <>
       <Topbar title="Record Chain" subtitle="Where one customer's records stand across the full conversion chain" />
-      <div className="p-6 space-y-6 max-w-2xl" data-testid="record-chain-page">
+      <div className="p-4 sm:p-6 space-y-6 max-w-2xl" data-testid="record-chain-page">
         <div className="flex gap-2">
           <div className="relative flex-1">
             <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--ink-3)]" />

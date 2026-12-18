@@ -263,3 +263,35 @@ def test_a_portal_lead_carries_the_architects_agreed_share_onto_its_quotation_an
     p = _one(db, "commission_payouts", payee_type="architect")
     assert p["rate_pct"] == 10 and p["sale_id"] == sale["id"]
     assert p["commission_amount"] == round(rshare.base_of(quote["grand_total"], quote.get("tax_total")) * 0.10, 2)
+
+
+def test_the_referral_share_shows_on_the_architects_own_page_with_what_is_due(world):
+    """The architect's page (their account) lists each OC payment with its order, what the customer has paid, the
+    share due on that money and what is payable now; people without Incentives access don't see it."""
+    c, db = world
+    arch = ok(c.post("/api/architects", headers=H["boss"], json={"name": "Ar. Vikram Shah", "type": "Architect",
+                                                                    "phone": "9876500015"}))
+    _, _, quote = _flow(c, db, "D&W", 25, architect=arch)
+    ok(c.put(f"/api/quotes/{quote['id']}/referral", headers=H["boss"], json={"pct": 10}))
+    sale = ok(c.post(f"/api/convert/quote-to-sale/{quote['id']}", headers=H["boss"]))
+    ok(c.post("/api/payments", headers=H["boss"], json={
+        "date": "2026-12-18", "amount": round(sale["value"] / 2, 2), "mode": "Bank Transfer",
+        "against_sale_id": sale["id"], "direction": "In"}))
+
+    page = ok(c.get(f"/api/architects/{arch['id']}/context", headers=H["boss"]))
+    assert page["can_see_payouts"] and page["can_approve_payouts"]
+    [oc] = page["payouts"]
+    share = round(rshare.base_of(quote["grand_total"], quote.get("tax_total")) * 0.10, 2)
+    assert oc["sale_no"] == sale["sale_no"] and oc["customer"] == sale["customer"] and oc["commission_amount"] == share
+    assert abs(oc["due_so_far"] - share / 2) < 0.02 and oc["payable_now"] == oc["due_so_far"]
+    assert page["totals"]["oc_earned"] == share and page["totals"]["oc_payable_now"] == oc["payable_now"]
+
+    ok(c.patch(f"/api/commission-payouts/{oc['id']}/approve", headers=H["boss"]))
+    ok(c.patch(f"/api/commission-payouts/{oc['id']}/approve", headers=H["boss"]))
+    page = ok(c.get(f"/api/architects/{arch['id']}/context", headers=H["boss"]))
+    assert page["payouts"][0]["status"] == "Paid" and page["totals"]["oc_payable_now"] == 0
+
+    asyncio.run(db.roles.update_one({"id": "role-rep"}, {"$push": {"permissions": {
+        "module": "architects", "view": True, "scope": "all"}}}))
+    rep = ok(c.get(f"/api/architects/{arch['id']}/context", headers=H["ravi"]))
+    assert rep["payouts"] is None and not rep["can_approve_payouts"] and "oc_payable_now" not in rep["totals"]

@@ -59,7 +59,7 @@ export default function Teams() {
   return (
     <>
       <Topbar title="Teams" subtitle={`${rows.length} teams`} onAdd={openNew} addLabel="Invite Teammate" />
-      <div className="p-6 space-y-6" data-testid="teams-page">
+      <div className="p-4 sm:p-6 space-y-6" data-testid="teams-page">
         <AccessTabs active="teams" />
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div className="bg-[var(--surface)] border border-blue-100/80 rounded-2xl p-4">

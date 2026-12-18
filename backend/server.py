@@ -38,6 +38,7 @@ from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo import ReturnDocument
 
 import tenancy
+import ask_madio
 import list_cap
 import fast_json
 import api_canonical
@@ -124,6 +125,7 @@ import payment_split as psplit
 import referral_share as rshare
 import customer_statement as cstmt
 import payables
+import bill_matching
 import annual_report
 import permissions as perm
 import feature_flags as ff
@@ -18156,6 +18158,180 @@ async def vendor_statement(vendor_id: str, start: str = "", end: str = "", mask_
     return out
 
 
+# ---------- BILL MATCHING (docs/BILL_MATCHING.md) ----------
+# Vendor bills against purchase orders, goods received and payments; customer receipts against sales orders; and the
+# duplicates in both. Read-only checks, listed for a person to review (Dynamics 365's three-way match review list).
+# Gated like Creditors: Cashbook view, company-wide. Cash (cash parts, cash payments and receipts, Cashbook wallet
+# payments) is read only for whoever holds view_cash: the administrator and the promoters (owner, Dec 16 2026).
+MATCH_STATUSES = ("ok", "fixing", "open")
+
+
+async def _match_flags(user: dict, days: int) -> dict:
+    from datetime import date
+    today = date.today()
+    since = bill_matching.default_since(today, days)
+    show_cash = perm.has_special(user, "view_cash")
+    pos = await db.purchase_orders.find(
+        tenancy.scope({"status": {"$in": list(bill_matching.PO_COMMITTED)}}, "purchase_orders", user),
+        {"_id": 0, "id": 1, "po_no": 1, "date": 1, "status": 1, "vendor_id": 1, "vendor_name": 1, "line_items": 1,
+         "received_qty": 1, "grand_total": 1, "cash_part": 1}).to_list(50000)
+    po_ids = [p["id"] for p in pos if p.get("id")]
+    bills = await db.vendor_bills.find(tenancy.scope({"purchase_order_id": {"$in": po_ids}}, "vendor_bills", user),
+                                       {"_id": 0, "id": 1, "purchase_order_id": 1, "vendor_invoice_no": 1, "date": 1,
+                                        "total": 1}).to_list(50000)
+    invoices = await db.po_invoices.find(tenancy.scope({"po_id": {"$in": po_ids}, "status": "attached"},
+                                                       "po_invoices", user),
+                                         {"_id": 0, "id": 1, "po_id": 1, "invoice_no": 1, "date": 1, "grand_total": 1,
+                                          "status": 1}).to_list(50000)
+    tally = await db.tally_purchases.find(tenancy.scope({}, "tally_purchases", user),
+                                          {"_id": 0, "id": 1, "voucher_no": 1, "supplier_ref": 1, "date": 1,
+                                           "party": 1, "vendor_id": 1, "total": 1, "cancelled": 1,
+                                           "crm_vendor_bill_id": 1, "matched_po_id": 1}).to_list(50000)
+    vps = await db.vendor_payments.find(tenancy.scope({"purchase_order_id": {"$in": po_ids},
+                                                       "status": {"$ne": "Cancelled"}}, "vendor_payments", user),
+                                        {"_id": 0, "id": 1, "purchase_order_id": 1, "date": 1, "amount": 1, "mode": 1,
+                                         "reference_no": 1, "status": 1}).to_list(50000)
+    cash = []
+    if show_cash:
+        cash = await db.cashbook_entries.find(tenancy.scope({"purchase_order_id": {"$in": po_ids}, "type": "CASH_OUT",
+                                                            "status": "Approved"}, "cashbook_entries", user),
+                                              {"_id": 0, "id": 1, "purchase_order_id": 1, "type": 1, "status": 1,
+                                               "amount": 1, "date": 1, "vendor_payment_id": 1,
+                                               "manufacturer_order_id": 1}).to_list(50000)
+    received_on: dict = {}
+    async for g in db.goods_receipts.find(tenancy.scope({"purchase_order_id": {"$in": po_ids}}, "goods_receipts", user),
+                                          {"_id": 0, "purchase_order_id": 1, "receipts": 1, "received_at": 1}):
+        days_in = [str(r.get("at") or "")[:10] for r in g.get("receipts") or [] if r.get("at")]
+        if g.get("received_at"):
+            days_in.append(str(g["received_at"])[:10])
+        if days_in:
+            received_on[g["purchase_order_id"]] = min(days_in)
+    vend = bill_matching.vendor_checks(pos, bills, invoices, tally, vps, cash, received_on, today,
+                                       show_cash=show_cash, since=since)
+    flags = vend["flags"]
+    customers_shown = True
+    try:
+        await _require_any_permission(RECEIPT_MODULES, "view", user, company_wide=True)
+    except HTTPException:
+        customers_shown = False
+    if customers_shown:
+        pays = await db.payments.find(tenancy.scope({}, "payments", user),
+                                      {"_id": 0, "id": 1, "payment_id": 1, "customer_id": 1, "date": 1, "direction": 1,
+                                       "amount": 1, "mode": 1, "utr": 1, "against_sale_id": 1,
+                                       "against_invoice_id": 1}).to_list(100000)
+        sales = await db.sales.find(tenancy.scope({}, "sales", user),
+                                    {"_id": 0, "id": 1, "sale_no": 1, "customer": 1, "customer_id": 1, "value": 1,
+                                     "paid": 1, "balance": 1, "status": 1, "date": 1}).to_list(100000)
+        invs = await db.invoices.find(tenancy.scope({}, "invoices", user),
+                                      {"_id": 0, "id": 1, "sale_id": 1}).to_list(100000)
+        names = {c["id"]: c.get("name") or "" for c in await db.customers.find(
+            tenancy.scope({}, "customers", user), {"_id": 0, "id": 1, "name": 1}).to_list(100000) if c.get("id")}
+        for p in pays:
+            p["customer_name"] = names.get(p.get("customer_id") or "", "")
+        flags += bill_matching.customer_checks(pays, sales, invs, today, show_cash=show_cash, since=since)["flags"]
+    vendors = {v["id"]: v for v in await db.vendors.find(tenancy.scope({}, "vendors", user),
+                                                         {"_id": 0, "id": 1, "name": 1, "code": 1,
+                                                          "vendor_type": 1}).to_list(20000) if v.get("id")}
+    see_names = _can_see_vendor_names(user)
+    for f in flags:
+        if f["side"] != "vendor":
+            continue
+        v = vendors.get(f["party_id"]) or {}
+        if not (see_names or v.get("vendor_type") == "Applicator"):
+            f["party_name"] = v.get("code") or "Vendor"     # supplier-name rule: the code, never the Tally party
+        elif v.get("name"):
+            f["party_name"] = v["name"]
+    reviews = await db.match_reviews.find(tenancy.scope({"key": {"$in": [f["key"] for f in flags]}},
+                                                        "match_reviews", user), {"_id": 0}).to_list(50000)
+    bill_matching.merge_reviews(flags, reviews)
+    flags.sort(key=lambda f: f.get("date") or "", reverse=True)
+    flags.sort(key=lambda f: bool(f.get("review")))
+    # No count of hidden cash-part POs either: even the number would tell a reader that cash parts exist.
+    return {"flags": flags, "since": since.isoformat(), "show_cash": show_cash,
+            "customers_shown": customers_shown}
+
+
+@api.get("/finance/matching")
+async def bill_matching_list(days: int = 180, user: dict = Depends(get_current_user)):
+    """Everything that does not match, newest first, reviewed ones last (docs/BILL_MATCHING.md)."""
+    await _require_any_permission(("cashbook",), "view", user, company_wide=True)
+    days = max(7, min(int(days or 180), 3650))
+    data = await _match_flags(user, days)
+    return {**data, "as_of": lc.today_iso(), "checks": bill_matching.CHECKS,
+            "summary": bill_matching.summary(data["flags"]),
+            "definition": "Committed purchase orders against their vendor bills, goods received and payments; Tally "
+                          "purchase bills against purchase orders; customer receipts against sales orders; and "
+                          f"entries made twice. Tally bills, payments and receipts from the last {days} days."}
+
+
+class MatchReviewBody(BaseModel):
+    key: str
+    status: str                      # ok | fixing | open
+    note: str = ""
+
+
+@api.post("/finance/matching/review")
+async def bill_matching_review(body: MatchReviewBody, user: dict = Depends(get_current_user)):
+    """Mark a flag as checked and fine ("ok"), being fixed ("fixing"), or open again. Kept against the figures it was
+    made on: if they change, the flag opens again. Every mark goes to the audit log."""
+    await _require_any_permission(("cashbook",), "edit", user, company_wide=True)
+    status = (body.status or "").strip().lower()
+    if status not in MATCH_STATUSES:
+        raise HTTPException(status_code=400, detail="Status must be ok, fixing or open.")
+    data = await _match_flags(user, 3650)
+    flag = next((f for f in data["flags"] if f["key"] == body.key), None)
+    if not flag:
+        raise HTTPException(status_code=404, detail="That item is no longer in the list.")
+    note = (body.note or "").strip()[:500]
+    owned = tenancy.scope({"key": body.key}, "match_reviews", user)
+    if status == "open":
+        await db.match_reviews.delete_one(owned)
+    else:
+        doc = {"key": body.key, "check": flag["check"], "fingerprint": flag["fingerprint"], "status": status,
+               "note": note, "by": user.get("name", ""), "by_id": user.get("id", ""), "at": now_iso()}
+        tenancy.stamp(doc, "match_reviews", user)
+        await db.match_reviews.update_one(owned, {"$set": doc}, upsert=True)
+    await _audit("bill_match_review", user, f"{flag['check']} {flag['ref']}: {status}" + (f" ({note})" if note else ""))
+    return {"key": body.key, "status": status, "note": note}
+
+
+class TallyLinkBody(BaseModel):
+    tally_id: str
+    po_id: str = ""                  # empty: remove the link
+
+
+@api.post("/finance/matching/tally-link")
+async def bill_matching_tally_link(body: TallyLinkBody, user: dict = Depends(get_current_user)):
+    """Say which purchase order a Tally purchase bill belongs to. Only the link is written (on the CRM's read-only copy
+    of the Tally voucher); no money, stock or Tally record changes. Audited."""
+    await _require_any_permission(("cashbook",), "edit", user, company_wide=True)
+    t = await db.tally_purchases.find_one(tenancy.scope({"id": body.tally_id}, "tally_purchases", user),
+                                          {"_id": 0, "id": 1, "voucher_no": 1, "supplier_ref": 1, "vendor_id": 1,
+                                           "matched_po_id": 1})
+    if not t:
+        raise HTTPException(status_code=404, detail="Tally bill not found")
+    if body.po_id:
+        po = await db.purchase_orders.find_one(tenancy.scope({"id": body.po_id}, "purchase_orders", user),
+                                               {"_id": 0, "id": 1, "po_no": 1, "vendor_id": 1, "status": 1,
+                                                "cash_part": 1})
+        if not po:
+            raise HTTPException(status_code=404, detail="Purchase order not found")
+        if lc.money(po.get("cash_part")) > 0 and not perm.has_special(user, "view_cash"):
+            raise HTTPException(status_code=404, detail="Purchase order not found")
+        if t.get("vendor_id") and po.get("vendor_id") and t["vendor_id"] != po["vendor_id"]:
+            raise HTTPException(status_code=400, detail="That purchase order is with a different vendor.")
+        if po.get("status") not in bill_matching.PO_COMMITTED:
+            raise HTTPException(status_code=400, detail="Only an issued or received purchase order can carry a bill.")
+        upd = {"$set": {"matched_po_id": po["id"], "matched_by": user.get("name", ""), "matched_at": now_iso()}}
+        what = f"Tally bill {t.get('supplier_ref') or t.get('voucher_no')} linked to {po.get('po_no')}"
+    else:
+        upd = {"$unset": {"matched_po_id": "", "matched_by": "", "matched_at": ""}}
+        what = f"Tally bill {t.get('supplier_ref') or t.get('voucher_no')} unlinked"
+    await db.tally_purchases.update_one(tenancy.scope({"id": t["id"]}, "tally_purchases", user), upd)
+    await _audit("bill_match_tally_link", user, what)
+    return {"tally_id": t["id"], "po_id": body.po_id or ""}
+
+
 # ---------- Outstanding report ----------
 @api.get("/outstanding")
 async def outstanding_report(user: dict = Depends(get_current_user)):
@@ -18391,6 +18567,10 @@ async def _check_picklists(collection: str, doc: dict, existing: dict | None, us
             continue
         lists = lists or await _picklists(user)
         allowed = lists[key]["values"]
+        if key == "inventory_categories" and allowed:
+            # A category a division's list holds, or a standard one, was chosen by the company (docs/STOCK_CATEGORIES.md).
+            allowed = [*allowed, *stock_categories.all_names(await _stock_category_lists(user)),
+                       *stock_categories.STANDARD]
         if allowed and value.lower() not in {v.lower() for v in allowed}:
             raise HTTPException(status_code=400, detail=(
                 f"“{value}” isn't in the {lists[key]['label'].lower()} list — pick one, or an admin can add it "
@@ -18513,6 +18693,67 @@ async def stock_categories_apply(payload: StockCategoryApply, user: dict = Depen
                                                  f"{len(by_category)} categories; list now {len(values)} values")
     return {"changed": changed, "categories": sorted(by_category, key=str.lower), "list": values[:300]}
 
+
+
+
+# ---------- Stock categories per division, added where stock is added (docs/STOCK_CATEGORIES.md "Adding a category") ----------
+class StockCategoryAdd(BaseModel):
+    name: str = Field(..., max_length=80)
+    division: str = Field("", max_length=60)
+
+
+async def _stock_category_lists(user: dict) -> dict:
+    doc = await db.settings.find_one(tenancy.scope({"key": "stock_categories"}, "settings", user), {"_id": 0}) or {}
+    return dict(doc.get("by_division") or {})
+
+
+async def _stock_categories_in_use(user: dict, division: str = "") -> list:
+    """The categories the company's stock carries now; with `division`, only that division's items."""
+    rows = await db.inventory.find(tenancy.scope({"category": {"$nin": [None, ""]}}, "inventory", user),
+                                   {"_id": 0, "category": 1, "division": 1}).to_list(50000)
+    key = stock_categories.division_key(division)
+    return stock_categories.merged(r.get("category") for r in rows
+                                   if not key or stock_categories.division_key(r.get("division")) == key)
+
+
+@api.get("/stock-categories")
+async def stock_categories_for_division(division: str = "", user: dict = Depends(get_current_user)):
+    """The categories offered on the stock form and phone quick add for a division, and whether this person may add one
+    (anyone who may add or edit stock)."""
+    roles = await _require_any_action("inventory", ("view", "create", "edit"), user)
+    saved, in_use, lists = await asyncio.gather(_stock_category_lists(user), _stock_categories_in_use(user, division),
+                                                _picklists(user))
+    company = lists["inventory_categories"]["values"]
+    return {"division": stock_categories.division_key(division),
+            "values": stock_categories.for_division(saved, division, in_use, company),
+            "can_add": any(perm.can(user, roles, "inventory", a) for a in ("create", "edit"))}
+
+
+@api.post("/stock-categories")
+async def stock_category_add(payload: StockCategoryAdd, user: dict = Depends(get_current_user)):
+    """Add a category to a division's list, right where stock is being added. Salesforce keeps product families to an
+    admin's picklist; Dynamics 365 lets the person filling an item create a category from its lookup. We follow
+    Dynamics: whoever may add or edit stock may add one, it is kept per division, and the admin still tidies it in
+    Inventory → Fix categories."""
+    await _require_any_action("inventory", ("create", "edit"), user)
+    name = stock_categories.clean_name(payload.name)
+    if not name or not re.search(r"[A-Za-z\u0900-\u0DFF]", name):
+        raise HTTPException(status_code=400, detail="Type a category name, like Sofas or Dining Chairs.")
+    async with _tenant_turn(_STOCK_CATEGORY_LOCKS, user):
+        saved, in_use = await asyncio.gather(_stock_category_lists(user),
+                                             _stock_categories_in_use(user, payload.division))
+        before = saved.get(stock_categories.division_key(payload.division) or "furniture") or []
+        saved, spelling = stock_categories.add(saved, payload.division or "Furniture", name, in_use)
+        await db.settings.update_one(
+            tenancy.scope({"key": "stock_categories"}, "settings", user),
+            {"$set": tenancy.stamp({"key": "stock_categories", "by_division": saved, "updated_at": now_iso()},
+                                   "settings", user)}, upsert=True)
+    added = spelling.lower() not in {v.lower() for v in before}
+    if added:
+        await _audit("stock_category_added", user, f"{spelling} ({payload.division or 'Furniture'})")
+    key = stock_categories.division_key(payload.division) or "furniture"
+    return {"name": spelling, "added": added, "division": key,
+            "values": stock_categories.for_division(saved, payload.division or "Furniture", in_use)}
 
 
 # ---------- Stock statuses: one list, older words tidied (docs/INVENTORY_REVAMP_PLAN.md step 3) ----------
@@ -22756,15 +22997,23 @@ async def architect_context(architect_id: str, user: dict = Depends(get_current_
         payouts = await db.commission_payouts.find(
             tenancy.scope(a360.payout_match(architect, project_ids), "commission_payouts", user),
             {"_id": 0}).sort("created_at", -1).to_list(500)
+        # Each OC row with its order: customer, what the customer has paid, the share due so far on that money and
+        # what is payable now (docs/REFERRAL_SHARE.md), the same figures as Incentives > Referral shares.
+        oc_rows, oc_totals = await _referral_rows(payouts, user)
+        payouts = [{**p, **{k: v for k, v in row.items() if k not in ("payee", "payee_id")}}
+                   for p, row in zip(payouts, oc_rows)]
 
     (lead_stages, _), (quote_stages, _) = await asyncio.gather(workflow_for("lead", user), workflow_for("quote", user))
     summary = a360.summarize(records, lead_stages=lead_stages, quote_stages=quote_stages, payouts=payouts,
                              customers=referred)
+    if payouts is not None:
+        summary["totals"].update({"oc_due_so_far": oc_totals["due_so_far"], "oc_payable_now": oc_totals["payable_now"]})
     rec_ids = [r["id"] for rows in records.values() for r in rows if r.get("id")]
     timeline = await _timeline({"entity_id": {"$in": [aid] + rec_ids[:2000]}}, user)
     records["visitors"] = a360.shape_walkins(records.get("visitors") or [])
     return {"architect": architect, "records": records, "customers": referred, "payouts": payouts,
             "can_see_payouts": payouts is not None, "can_see_payments": may_payments,
+            "can_approve_payouts": payouts is not None and perm.can(user, roles, "commissions", "approve"),
             **summary, "timeline": _with_record_events(timeline, records)}
 
 
@@ -25618,6 +25867,116 @@ async def assistant_chat(payload: AssistantTurn, user: dict = Depends(get_curren
     result = await lead_chat.turn(message, draft, asking, stage, payload.extra_done, sources, today, language=payload.language,
                                   phone_exists=phone_exists, extract=extract, intent=intent)
     return {"cards": [], **result}
+
+
+# ── Ask MADIO: the text and voice assistant on every screen (ask_madio.py, docs/ASK_MADIO.md) ──
+class AskTurn(BaseModel):
+    message: str = Field(..., min_length=1, max_length=2000)
+    history: list = Field(default_factory=list, max_length=20)
+    page: str = Field("", max_length=200)
+    language: str = Field("", max_length=12)
+
+
+class AskApply(BaseModel):
+    action: dict
+    confirm_new_lead: bool = False
+
+
+def _ask_caller(request: Request):
+    """Calls this app's own API in-process with the caller's own sign-in, so the assistant sees and saves exactly what
+    the person could on the screens: Role, owner and division limits, the year filter and every screen's masking."""
+    import httpx
+    auth = request.headers.get("Authorization", "")
+
+    async def call(method: str, path: str, params=None, body=None):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://assistant.internal",
+                                     timeout=60.0) as c:
+            r = await c.request(method, "/api" + path, params=params, json=body,
+                                headers={"Authorization": auth, "X-Ask-Madio": "1"})
+        try:
+            data = r.json()
+        except ValueError:
+            data = {}
+        return r.status_code, data
+    return call
+
+
+async def _ask_used_today(user: dict) -> int:
+    start = _ist_today().isoformat()
+    return await db.assistant_log.count_documents(
+        tenancy.scope({"user_id": user.get("id"), "kind": "ask", "at": {"$gte": start}}, "assistant_log", user))
+
+
+async def _ask_log(user: dict, row: dict) -> None:
+    import uuid
+    from datetime import datetime as _dt
+    from zoneinfo import ZoneInfo
+    doc = {"id": str(uuid.uuid4()), "user_id": user.get("id"), "user": user.get("name", ""),
+           "role": user.get("role", ""), "at": _dt.now(ZoneInfo("Asia/Kolkata")).replace(tzinfo=None).isoformat(timespec="seconds"),
+           **row}
+    try:
+        await db.assistant_log.insert_one(tenancy.stamp(doc, "assistant_log", user))
+    except Exception as e:  # the log must never be what stops an answer
+        logger.warning(f"assistant_log write failed: {e}")
+
+
+@api.get("/assistant/ask/status")
+async def ask_madio_status(user: dict = Depends(get_current_user)):
+    """Whether Ask MADIO can answer (the AI key is set), how many questions are left today, and the starter prompts."""
+    used = await _ask_used_today(user)
+    return {"ai": po_reader.ai_available(), "model": ask_madio.model(), "daily_limit": ask_madio.DAILY_LIMIT,
+            "used_today": used, "suggestions": ask_madio.SUGGESTIONS}
+
+
+@api.post("/assistant/ask")
+async def ask_madio_ask(payload: AskTurn, request: Request, user: dict = Depends(get_current_user)):
+    """One question to Ask MADIO. Reads only through the app's own API as the caller; never saves: a record to add
+    or change comes back in `actions` for the person to confirm (POST /assistant/apply)."""
+    question = payload.message.strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="Type or say a question")
+    if await _ask_used_today(user) >= ask_madio.DAILY_LIMIT:
+        return {"reply": f"You've asked {ask_madio.DAILY_LIMIT} questions today, which is the daily limit. It resets at midnight.",
+                "cards": [], "actions": [], "ai": True}
+    full = _is_promoter(user)
+    try:
+        out = await ask_madio.ask(question, payload.history, user, _ask_caller(request), full, _ist_today(),
+                                  page=payload.page, language=payload.language.strip())
+    except po_reader.ReadError as e:
+        await _ask_log(user, {"kind": "ask", "question": question[:500], "ok": False, "error": str(e)[:200]})
+        return {"reply": str(e), "cards": [], "actions": [], "ai": po_reader.ai_available()}
+    await _ask_log(user, {"kind": "ask", "question": question[:500], "ok": True, "tools": out["tools"][:20],
+                          "proposed": [f"{a['op']} {a['entity']}" for a in out["actions"]],
+                          "tokens_in": out["tokens_in"], "tokens_out": out["tokens_out"], "model": out["model"],
+                          "cost_inr": ask_madio.cost_inr(out["model"], out["tokens_in"], out["tokens_out"]),
+                          "page": payload.page[:200]})
+    return {"reply": out["reply"], "cards": out["cards"], "actions": out["actions"], "ai": True}
+
+
+@api.post("/assistant/apply")
+async def ask_madio_apply(payload: AskApply, request: Request, user: dict = Depends(get_current_user)):
+    """Saves one record the person confirmed on an Ask MADIO card, through that screen's own POST or PUT (so every
+    rule, permission and duplicate check there applies). Create and update only: nothing is ever deleted."""
+    try:
+        out = await ask_madio.apply(payload.action, user, _ask_caller(request), _is_promoter(user), _ist_today(),
+                                    confirm_new_lead=payload.confirm_new_lead)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    a = payload.action or {}
+    await _ask_log(user, {"kind": "apply", "entity": str(a.get("entity", ""))[:20], "op": str(a.get("op", ""))[:10],
+                          "record_id": ((out.get("card") or {}).get("id") or str(a.get("id") or ""))[:80],
+                          "ok": bool(out.get("ok")), "error": str(out.get("error") or "")[:200]})
+    return out
+
+
+@api.get("/assistant/log")
+async def ask_madio_log(limit: int = 200, user: dict = Depends(get_current_user)):
+    """The Ask MADIO log (who asked what, what was saved, rough AI cost). Administrators only."""
+    if user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Not permitted: administrators only")
+    rows = await db.assistant_log.find(tenancy.scope({}, "assistant_log", user), {"_id": 0, "tenant_id": 0}) \
+        .sort("at", -1).limit(max(1, min(int(limit or 200), 1000))).to_list(1000)
+    return {"rows": rows, "cost_inr": round(sum(float(r.get("cost_inr") or 0) for r in rows), 2)}
 
 
 @api.get("/voice/status")
@@ -29144,18 +29503,9 @@ async def set_quote_referral(quote_id: str, payload: ReferralShareIn, user: dict
     return await get_quote_referral(quote_id, user)
 
 
-@api.get("/referral-payouts")
-async def list_referral_payouts(status: str = "", architect_id: str = "", user: dict = Depends(get_current_user)):
-    """Every architect / interior designer payout with its order: the share, what the customer has paid, what is due
-    so far (the share of the money in) and what is still to pay. The Incentives page's Referral shares tab."""
-    await _referral_roles(user)
-    q: dict = {"payee_type": "architect"}
-    if status:
-        q["status"] = status
-    if architect_id:
-        q["payee_id"] = architect_id
-    payouts = await db.commission_payouts.find(tenancy.scope(q, "commission_payouts", user), {"_id": 0}) \
-        .sort("created_at", -1).to_list(2000)
+async def _referral_rows(payouts: list, user: dict) -> tuple[list, dict]:
+    """Each architect payout with its order: the share, what the customer has paid, what is due so far (the share of the
+    money in), what is paid out and what is payable now. Used by Incentives > Referral shares and the architect's page."""
     project_ids = [p["project_id"] for p in payouts if p.get("project_id")]
     projects = {p["id"]: p for p in await db.projects.find(tenancy.scope({"id": {"$in": project_ids}}, "projects", user),
                                                             {"_id": 0, "id": 1, "sale_id": 1, "project_no": 1}).to_list(2000)}
@@ -29183,6 +29533,22 @@ async def list_referral_payouts(status: str = "", architect_id: str = "", user: 
             totals[k] = round(totals[k] + row[k], 2)
         if row["status"] != "Paid":
             totals["pending"] = round(totals["pending"] + share, 2)
+    return rows, totals
+
+
+@api.get("/referral-payouts")
+async def list_referral_payouts(status: str = "", architect_id: str = "", user: dict = Depends(get_current_user)):
+    """Every architect / interior designer payout with its order: the share, what the customer has paid, what is due
+    so far (the share of the money in) and what is still to pay. The Incentives page's Referral shares tab."""
+    await _referral_roles(user)
+    q: dict = {"payee_type": "architect"}
+    if status:
+        q["status"] = status
+    if architect_id:
+        q["payee_id"] = architect_id
+    payouts = await db.commission_payouts.find(tenancy.scope(q, "commission_payouts", user), {"_id": 0}) \
+        .sort("created_at", -1).to_list(2000)
+    rows, totals = await _referral_rows(payouts, user)
     return {"rows": rows, "totals": totals, "count": len(rows)}
 
 
@@ -38988,6 +39354,109 @@ async def studio_kit_products(q: str = "", user: dict = Depends(get_current_user
     return {"items": out[:16]}
 
 
+# The combo board's picture catalogue (docs/STUDIO_KITS.md, "Combo board"): builders browse furniture as pictures,
+# by kind of piece (sofa, recliner, bed, dining set, accent chair), collection (a supplier's catalogue by its code, or
+# stock) and price, to fill or fix a combo piece by piece. Selling price only; landing cost and vendor names are
+# never read here, and a collection is shown by vendor code unless the caller may see supplier names.
+BROWSE_KINDS = ("sofa", "recliner", "bed", "dining", "accent_chair", "other")
+BROWSE_PAGE_MAX = 48
+
+
+def _browse_kind(p: dict) -> tuple:
+    c = scombos.classify(p) or {}
+    kind = c.get("kind") or "other"
+    if kind == "sofa" and c.get("recliner"):
+        kind = "recliner"
+    return kind, c
+
+
+@api.get("/studio/kits/browse")
+async def studio_kit_browse(q: str = "", kind: str = "", collection: str = "", sort: str = "", near: float = 0,
+                            like: str = "", page: int = 1, page_size: int = 24, user: dict = Depends(get_current_user)):
+    """One page of picture cards for the combo board. `like` = a product's code: its kind and price become the
+    defaults (the piece being changed), so its nearest look-alikes come first."""
+    await _kit_access(user, manage=True)
+    kind = kind if kind in BROWSE_KINDS else ""
+    page, page_size = max(1, int(page or 1)), max(1, min(int(page_size or 24), BROWSE_PAGE_MAX))
+    keep = {"_id": 0, "sku": 1, "name": 1, "category": 1, "subtitle": 1, "mrp": 1, "division": 1, "vendor_id": 1,
+            "dimensions": 1}
+    vq: dict = {"status": {"$ne": "Archived"}}
+    if collection and collection != "stock":
+        vq["vendor_id"] = str(collection)[:64]
+    pool = []
+    if collection != "stock":
+        for v in await db.virtual_items.find(tenancy.scope(vq, "virtual_items", user), keep).to_list(_COMBO_POOL_MAX):
+            if v.get("sku") and quotation_templates.division_key(v.get("division")) == "Furniture":
+                v["_stock"] = False
+                pool.append(v)
+    if not collection or collection == "stock":
+        seen = {p["sku"] for p in pool}
+        for i in await db.inventory.find(tenancy.scope({}, "inventory", user),
+                                         {"_id": 0, "sku": 1, "name": 1, "category": 1, "subtitle": 1, "mrp": 1,
+                                          "division": 1, "dimensions": 1}).to_list(_COMBO_POOL_MAX):
+            if i.get("sku") and i["sku"] not in seen and quotation_templates.division_key(i.get("division")) == "Furniture":
+                i["_stock"] = True
+                pool.append(i)
+    preset: dict = {}
+    if like:
+        ref = next((p for p in pool if p["sku"] == like), None) or \
+            (await _studio_products([like], user)).get(like)
+        if ref:
+            preset = {"kind": _browse_kind(ref)[0], "near": lc.money(ref.get("mrp"))}
+    term = str(q or "").strip().lower()[:60]
+    counts = {k: 0 for k in BROWSE_KINDS}
+    rows = []
+    for p in pool:
+        k, c = _browse_kind(p)
+        if term and not any(term in str(p.get(f) or "").lower() for f in ("name", "sku", "category", "subtitle", "dimensions")):
+            continue
+        counts[k] += 1
+        if kind and k != kind:
+            continue
+        rows.append((p, k, c))
+    target = lc.money(near) if near else 0
+    if sort == "price":
+        rows.sort(key=lambda r: (lc.money(r[0].get("mrp")) or float("inf"), r[0]["sku"]))
+    elif sort == "-price":
+        rows.sort(key=lambda r: (-lc.money(r[0].get("mrp")), r[0]["sku"]))
+    elif target > 0:
+        rows.sort(key=lambda r: (abs(lc.money(r[0].get("mrp")) - target) if lc.money(r[0].get("mrp")) > 0 else float("inf"),
+                                 r[0]["sku"]))
+    else:
+        rows.sort(key=lambda r: (str(r[0].get("name") or "").lower(), r[0]["sku"]))
+    total = len(rows)
+    chunk = rows[(page - 1) * page_size: page * page_size]
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    thumbs: dict = {}
+    vskus = [p["sku"] for p, _, _ in chunk if not p["_stock"]]
+    sskus = [p["sku"] for p, _, _ in chunk if p["_stock"]]
+    if vskus:
+        async for v in db.virtual_items.find(tenancy.scope({"sku": {"$in": vskus}}, "virtual_items", user),
+                                             {"_id": 0, "sku": 1, "thumb": 1, "image_url": 1}):
+            thumbs[v["sku"]] = _studio_thumb(v, tid)
+        bare = [s for s in vskus if not thumbs.get(s)]
+        if bare:                               # an imported product with pictures but no stored thumbnail yet
+            async for v in db.virtual_items.find(tenancy.scope({"sku": {"$in": bare}}, "virtual_items", user),
+                                                 {"_id": 0, "sku": 1, "images": {"$slice": 1}}):
+                first = (v.get("images") or [""])[0]
+                if str(first).startswith("data:image/"):
+                    thumbs[v["sku"]] = _studio_thumb({"sku": v["sku"], "image_url": first}, tid)
+    if sskus:
+        async for i in db.inventory.find(tenancy.scope({"sku": {"$in": sskus}}, "inventory", user),
+                                         {"_id": 0, "sku": 1, "image_url": 1}):
+            thumbs[i["sku"]] = _studio_thumb(i, tid)
+    collections = await _combo_collections(user)
+    labels = {c["id"]: c["code"] or c["label"] for c in collections}
+    items = [{"sku": p["sku"], "name": p.get("name", ""), "category": p.get("category", ""),
+              "dimensions": p.get("dimensions", "") or "", "price": lc.money(p.get("mrp")), "stock": p["_stock"],
+              "collection": "stock" if p["_stock"] else (p.get("vendor_id") or ""),
+              "collection_label": "Stock" if p["_stock"] else labels.get(p.get("vendor_id") or "", ""),
+              "kind": k, "seats": c.get("seats"), "size": c.get("size") or "", "thumb": thumbs.get(p["sku"], "")}
+             for p, k, c in chunk]
+    return {"items": items, "total": total, "page": page, "page_size": page_size, "kinds": counts, "preset": preset,
+            "collections": [{"id": c["id"], "label": c["code"] or c["label"], "products": c["products"]} for c in collections]}
+
+
 # Ready-made flat combos (studio_combos.py): a 2BHK or 3BHK template filled from one collection (a supplier's
 # catalogue in the Virtual Catalogue, or all furniture) so its price lands in the combo band. Builders only.
 _COMBO_POOL_MAX = 3000
@@ -39209,12 +39678,16 @@ async def studio_kits_list(status: str = "", q: str = "", user: dict = Depends(g
     money_ok = _kit_money_ok(user, roles)
     prods: dict = {}
     settings: dict = {}
-    if money_ok and rows:            # one look-up for every kit's products, to show each combo's price and band
+    if rows:            # one look-up for every kit's products: each kit's cover pictures, and its price and band
         prods = await _studio_products([sku for k in rows for sku in skits.skus_of(k.get("slots") or [])], user)
+    if money_ok and rows:
         settings = await _kit_settings(user)
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
     out = []
     for k in rows:
         slots = k.get("slots") or []
+        k["cover"] = [t for t in (_studio_thumb(prods[s["default_sku"]], tid) for s in slots
+                                  if s.get("default_sku") in prods) if t][:4]
         if money_ok:
             try:
                 card = skits.price_card(k, skits.choose(slots), prods, settings)
@@ -42191,7 +42664,9 @@ async def _clearance_margin(combos: list, user: dict) -> None:
     costs = {i["sku"]: lc.money(i.get("cost")) async for i in
              db.inventory.find(tenancy.scope({"sku": {"$in": skus}}, "inventory", user), {"_id": 0, "sku": 1, "cost": 1})}
     for c in combos:
-        cost = sum(costs.get(p["sku"], 0) * lc.money(p.get("qty")) for p in c.get("parts") or [])
+        parts = c.get("parts") or []
+        known = bool(parts) and all(costs.get(p["sku"], 0) > 0 for p in parts)
+        cost = sum(costs.get(p["sku"], 0) * lc.money(p.get("qty")) for p in parts) if known else 0.0
         c["margin"] = clr.margin_card(lc.money(c.get("price")), cost, settings)
 
 
@@ -42804,6 +43279,11 @@ async def _startup_upkeep_steps():
             db.inventory.create_index([("tenant_id", 1), ("vendor_code", 1)]))
     except Exception as e:
         logger.warning(f"Search indexes not created: {e}")
+    try:
+        # Ask MADIO (docs/ASK_MADIO.md): the per-person daily count and the admin's log, newest first.
+        await db.assistant_log.create_index([("tenant_id", 1), ("user_id", 1), ("at", -1)])
+    except Exception as e:
+        logger.warning(f"assistant_log index not created: {e}")
     try:
         # Hybrid fulfilment (docs/HYBRID_FULFILMENT.md): one row per order line; one bill per PO and vendor invoice.
         await asyncio.gather(

@@ -135,8 +135,8 @@ export default function ClearanceCombos() {
 
         {data === null ? <div className="text-sm text-[var(--color-text-muted)]">Loading…</div> : !rows.length ? (
           <div className="rounded-xl border border-dashed border-[var(--color-border)] p-10 text-center text-sm text-[var(--color-text-muted)]" data-testid="clr-empty">
-            No combos here. Combos come from free Furniture pieces in stock with a landing price: dining tables with chairs,
-            beds with mattresses, sofas with coffee tables, and beds with a mattress and two side tables.
+            No combos here. Combos come from free Furniture pieces in stock with an MRP: dining tables with chairs,
+            beds with mattresses, and sofas or recliners with a centre table.
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
@@ -185,10 +185,16 @@ function ComboCard({ c, busy, manage, onSheet, onWhatsApp, onQuote, onHide, onPr
       </div>
       <div className="text-xs text-[var(--color-text-muted)]">{c.sets_free} set{c.sets_free === 1 ? "" : "s"} free · {ageText(c.age_days)} · + GST</div>
       {manage && m && (
-        <div className={`text-xs rounded-md px-2 py-1 ${m.status === "below" ? "bg-red-50 text-red-700" : "bg-emerald-50 text-emerald-800"}`} data-testid={`clr-margin-${c.code}`}>
-          <Percent size={11} className="inline" /> Margin {m.net_pct}% after costs (landing {inrFull(m.cost)})
-          {m.status === "below" ? ` · below your lowest allowed ${m.floor_pct}%` : ` · lowest allowed ${m.floor_pct}%`}
-        </div>
+        m.status === "unknown" ? (
+          <div className="text-xs rounded-md px-2 py-1 bg-amber-50 text-amber-800" data-testid={`clr-margin-${c.code}`}>
+            <Percent size={11} className="inline" /> Margin not known: a piece has no landing price
+          </div>
+        ) : (
+          <div className={`text-xs rounded-md px-2 py-1 ${m.status === "below" ? "bg-red-50 text-red-700" : "bg-emerald-50 text-emerald-800"}`} data-testid={`clr-margin-${c.code}`}>
+            <Percent size={11} className="inline" /> Margin {m.net_pct}% after costs (landing {inrFull(m.cost)})
+            {m.status === "below" ? ` · below your lowest allowed ${m.floor_pct}%` : ` · lowest allowed ${m.floor_pct}%`}
+          </div>
+        )
       )}
       <div className="flex flex-wrap gap-1.5 mt-auto pt-1">
         <button type="button" className="lx-btn inline-flex items-center gap-1" onClick={onSheet} disabled={busy === `pdf-${c.id}`} data-testid={`clr-pdf-${c.code}`}>
@@ -294,8 +300,9 @@ function SettingsDialog({ isAdmin, onClose, onSaved }) {
     <Modal title="Margins and price bands" onClose={onClose} testid="clr-settings-dialog">
       <form className="p-5 space-y-3 text-sm" onSubmit={save}>
         {!isAdmin && <p className="text-amber-700">Only the admin can change these.</p>}
-        {row("target_margin_pct", "Margin to aim for (%)", "Combos are priced at this margin on landing cost, then rounded down under a band.")}
-        {row("margin_floor_pct", "Lowest allowed margin (%)", "No combo is priced below this. A price typed by hand below it is flagged in red.")}
+        {row("discount_pct", "Clearance discount off MRP (%)", "Combos are priced at the MRP total less this, then rounded down to a price that reads well.")}
+        {row("max_discount_pct", "Most off MRP (%)", "A combo just over a band is pulled under it only if that stays within this much off MRP.")}
+        {row("margin_floor_pct", "Lowest allowed margin (%)", "When every piece has a landing price, no combo is priced below this. A price typed by hand below it is flagged in red.")}
         {row("oc_pct", "Commission and other costs (% of price)")}
         {row("delivery_pct", "Delivery and fitting (% of price)")}
         {row("min_saving_pct", "Smallest saving worth offering (%)")}

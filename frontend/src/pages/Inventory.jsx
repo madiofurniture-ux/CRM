@@ -19,11 +19,11 @@ import StockDocumentDialog from "@/components/stock/StockDocumentDialog";
 import StockCategoriesDialog from "@/components/stock/StockCategoriesDialog";
 import StockStatusesDialog from "@/components/stock/StockStatusesDialog";
 import PlacesEditor, { placesTotal, stockPlaces } from "@/components/stock/PlacesEditor";
-import PicklistSelect from "@/components/PicklistSelect";
 import CurrencyInput from "@/components/CurrencyInput";
 import SoldOutDialog from "@/components/stock/SoldOutDialog";
 import CodeScanner, { canScanCodes } from "@/components/stock/CodeScanner";
 import QuickAddItem from "@/components/stock/QuickAddItem";
+import CategoryPicker from "@/components/stock/CategoryPicker";
 import { codeFromScan } from "@/lib/scanTarget";
 import { qtyAt, siteSplitLabel } from "@/lib/stockSites";
 
@@ -829,7 +829,7 @@ export default function Inventory() {
               <F l="Name" v={form.name} oc={(v) => setForm({ ...form, name: v })} t2="if-name" />
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Category</label>
-                <PicklistSelect list="inventory_categories" value={form.category} onChange={(v) => setForm((f) => ({ ...f, category: v }))}
+                <CategoryPicker division={form.division} value={form.category} onChange={(v) => setForm((f) => ({ ...f, category: v }))}
                   className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm" testId="if-category" />
               </div>
               <div className="col-span-2">
@@ -894,7 +894,7 @@ export default function Inventory() {
               </div>
               <PlacesEditor location={form.location} qty={form.qty} places={form.places} options={floors.map((f) => f.name)}
                             onChange={(places) => setForm((f) => ({ ...f, places }))} />
-              <div className="col-span-2 grid grid-cols-4 gap-3 items-end">
+              <div className="col-span-2 grid grid-cols-2 sm:grid-cols-4 gap-3 items-end">
                 <F l={`Width (${form.dimension_unit})`} t="number" v={toDisplay(form.width_mm, form.dimension_unit)}
                    oc={(v) => setForm({ ...form, width_mm: v })} t2="if-width" />
                 <F l={`Height (${form.dimension_unit})`} t="number" v={toDisplay(form.height_mm, form.dimension_unit)}

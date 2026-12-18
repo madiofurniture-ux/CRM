@@ -2,18 +2,19 @@
 2 lakh" bands on a thinner margin, oldest stock first, rebuilt by themselves as stock sells and prices change
 (docs/CLEARANCE_COMBOS.md).
 
-A RECIPE says what goes together ("Dining set" = a dining table + as many dining chairs as it seats; "Bed + mattress";
-"Sofa + coffee table"; "Bedroom set" = bed + mattress + two side tables). `build` reads the stock that is free to sell
+A RECIPE says what goes together: "Dining set" = a dining table + as many dining chairs as it seats; "Bed + mattress";
+"Sofa or recliner + centre table". `build` reads the stock that is free to sell
 (on hand − held by orders, the same figure as the quotation stock check), finds each recipe's pieces by what they are
 (stock_categories.suggest on the item's name, else its category), pairs them (shared model words, same bed size), and
-prices each combo:
+prices each combo from MRP (Jags, Dec 18: "Combos should be based on the MRP"):
 
-* landing cost C (the stock items' `cost` × qty) and list price L (their MADIO price `mrp` × qty, before GST);
-* net margin at a price P = 1 − extras − C / P, where extras = architect commission % + delivery % of the price;
-* target price = C / (1 − extras − target margin), floor price = C / (1 − extras − lowest margin);
-* the offer is the target price (never above L), rounded down to a price that reads well (₹86,999), or pulled to just
-  under a band (₹99,999) when that still keeps the lowest margin; combos above the top band, or saving the customer
-  less than `min_saving_pct` off L, are left out.
+* MRP total L = the pieces' MADIO price `mrp` × qty, before GST;
+* the offer is L less the clearance discount (`discount_pct`), rounded down to a price that reads well (₹86,999), or
+  pulled to just under a band (₹99,999) when that cut is no more than `max_discount_pct` off L;
+* when every piece has a landing cost C, the offer never goes below the lowest margin: floor price
+  = C / (1 − extras − lowest margin), extras = architect commission % + delivery % of the price. Pieces with no landing
+  cost still make combos (the MRP decides); their margin shows as not known to landing-price holders;
+* combos above the top band, or saving the customer less than `min_saving_pct` off L, are left out.
 
 Cost and margin are worked out here only when the caller hands costs in; server.py does that only for landing-price
 holders and never stores cost or margin on a combo. Pure functions: no database, no FastAPI.
@@ -45,11 +46,10 @@ SELLABLE = ("In Stock", "Display", "")
 RECIPES = {
     "dining": {"name": "Dining set", "anchor": "Dining Tables", "parts": [("Dining Chairs", "seats")]},
     "bed": {"name": "Bed + mattress", "anchor": "Beds", "parts": [("Mattresses", 1)]},
-    "sofa": {"name": "Sofa + coffee table", "anchor": "Sofas", "parts": [("Coffee Tables", 1)]},
-    "bedroom": {"name": "Bedroom set", "anchor": "Beds", "parts": [("Mattresses", 1), ("Side Tables", 2)]},
+    "sofa": {"name": "Sofa or recliner + centre table", "anchor": ("Sofas", "Recliners"), "parts": [("Coffee Tables", 1)]},
 }
-DEFAULTS = {"recipes": ["dining", "bed", "sofa", "bedroom"], "bands": list(DEFAULT_BANDS), "target_margin_pct": 18.0,
-            "margin_floor_pct": 10.0, "oc_pct": 0.0, "delivery_pct": 0.0, "min_saving_pct": 5.0, "min_age_days": 0,
+DEFAULTS = {"recipes": ["dining", "bed", "sofa"], "bands": list(DEFAULT_BANDS), "discount_pct": 15.0,
+            "max_discount_pct": 25.0, "margin_floor_pct": 10.0, "oc_pct": 0.0, "delivery_pct": 0.0, "min_saving_pct": 5.0, "min_age_days": 0,
             "default_seats": 6, "auto": True}
 
 _GENERIC = {"dining", "table", "tables", "chair", "chairs", "bed", "beds", "mattress", "mattresses", "sofa", "sofas",
@@ -99,13 +99,15 @@ def clean_settings(raw: Optional[dict]) -> dict:
         if not vals or len(vals) > 6:
             raise ComboError("Give between one and six price bands")
         out["bands"] = vals
-    out["target_margin_pct"] = _num(raw.get("target_margin_pct"), "Target margin %", 0, 80, DEFAULTS["target_margin_pct"])
+    out["discount_pct"] = _num(raw.get("discount_pct"), "Clearance discount off MRP %", 0, 70, DEFAULTS["discount_pct"])
+    out["max_discount_pct"] = _num(raw.get("max_discount_pct"), "Most off MRP %", 0, 70,
+                                   max(DEFAULTS["max_discount_pct"], out["discount_pct"]))
+    if out["discount_pct"] > out["max_discount_pct"]:
+        raise ComboError("The clearance discount is more than the most off MRP")
     out["margin_floor_pct"] = _num(raw.get("margin_floor_pct"), "Lowest margin %", 0, 80, DEFAULTS["margin_floor_pct"])
-    if out["margin_floor_pct"] > out["target_margin_pct"]:
-        raise ComboError("The lowest margin is above the target margin")
     out["oc_pct"] = _num(raw.get("oc_pct"), "Architect commission %", 0, 40, DEFAULTS["oc_pct"])
     out["delivery_pct"] = _num(raw.get("delivery_pct"), "Delivery %", 0, 40, DEFAULTS["delivery_pct"])
-    if out["oc_pct"] + out["delivery_pct"] + out["target_margin_pct"] >= 95:
+    if out["oc_pct"] + out["delivery_pct"] + out["margin_floor_pct"] >= 95:
         raise ComboError("Margin, commission and delivery together leave nothing for the stock")
     out["min_saving_pct"] = _num(raw.get("min_saving_pct"), "Least saving %", 0, 60, DEFAULTS["min_saving_pct"])
     out["min_age_days"] = int(_num(raw.get("min_age_days"), "Oldest piece at least (days)", 0, 3650, DEFAULTS["min_age_days"]))
@@ -117,6 +119,11 @@ def clean_settings(raw: Optional[dict]) -> dict:
 
 # ── reading the stock ─────────────────────────────────────────────────────────────
 
+def _anchors(rec: dict) -> tuple:
+    a = rec["anchor"]
+    return tuple(a) if isinstance(a, (tuple, list)) else (a,)
+
+
 def role_of(item: dict) -> str:
     """What a stock piece is, in the standard names ("Dining Chairs", "Beds" ...): from its name first (the go-live
     load left most categories blank or wrong), else its category."""
@@ -125,7 +132,7 @@ def role_of(item: dict) -> str:
     if got:
         return got
     cat = str(item.get("category") or "").strip().lower()
-    for role in {r for rec in RECIPES.values() for r in [rec["anchor"], *[p for p, _ in rec["parts"]]]}:
+    for role in {r for rec in RECIPES.values() for r in [*_anchors(rec), *[p for p, _ in rec["parts"]]]}:
         if cat in (role.lower(), role.lower().rstrip("s")):
             return role
     return ""
@@ -230,27 +237,27 @@ def band_label(limit: float) -> str:
 
 
 def offer_price(list_total: float, cost: float, settings: dict) -> Optional[dict]:
-    """{price, band, band_label, saving_pct, stretched} or None when the combo doesn't make a clearance offer
-    (above the top band, or too small a saving). `cost` 0 (not known) leaves the margin rules out: such a piece
-    never reaches here (build skips it)."""
+    """{price, band, band_label, saving_pct, stretched} or None when the combo doesn't make a clearance offer (above
+    the top band, a cut bigger than the most off MRP, or too small a saving). `cost` 0 means not known: the MRP alone
+    decides and the margin floor is left out."""
+    if list_total <= 0:
+        return None
     bands = sorted(settings.get("bands") or DEFAULT_BANDS)
-    target = price_at_margin(cost, settings["target_margin_pct"], settings)
-    floor = price_at_margin(cost, settings["margin_floor_pct"], settings)
-    base = min(list_total, target) if target > 0 else list_total
+    floor = price_at_margin(cost, settings["margin_floor_pct"], settings) if cost > 0 else 0.0
+    lowest = max(floor, list_total * (1 - money(settings.get("max_discount_pct")) / 100))
+    price = _charm_down(list_total * (1 - money(settings.get("discount_pct")) / 100))
+    if price < lowest:
+        price = _charm_up(lowest)
     stretched = False
-    price = None
     for b in bands:
-        if base < b:
-            price = _charm_down(base)
-            if price < floor:
-                price = min(_charm_up(floor), b - 1)
+        if price < b:
             break
-        if base <= b * 1.08 and (b - 1) >= floor:     # just over a band: bring it under, while the floor still holds
+        if price <= b * 1.08 and (b - 1) >= lowest:      # just over a band: bring it under, within the most off MRP
             price, stretched = b - 1, True
             break
-    if price is None or price > list_total:
+    if price > list_total or not any(price < b for b in bands):
         return None
-    saving = round((1 - price / list_total) * 100, 1) if list_total > 0 else 0.0
+    saving = round((1 - price / list_total) * 100, 1)
     if saving < money(settings.get("min_saving_pct")):
         return None
     band = next(b for b in bands if price < b)
@@ -259,12 +266,15 @@ def offer_price(list_total: float, cost: float, settings: dict) -> Optional[dict
 
 
 def margin_card(price: float, cost: float, settings: dict) -> dict:
-    """Landing-price holders only."""
-    net = net_margin_pct(price, cost, settings)
+    """Landing-price holders only. `cost` 0 (a piece has no landing cost): margin not known."""
     floor = settings.get("margin_floor_pct")
+    if cost <= 0:
+        return {"cost": None, "gross": None, "gross_pct": None, "net_pct": None, "floor_pct": floor,
+                "discount_pct": settings.get("discount_pct"), "status": "unknown"}
+    net = net_margin_pct(price, cost, settings)
     return {"cost": round(cost, 2), "gross": round(price - cost, 2),
             "gross_pct": round((price - cost) / price * 100, 2) if price > 0 else 0.0, "net_pct": net,
-            "floor_pct": floor, "target_pct": settings.get("target_margin_pct"),
+            "floor_pct": floor, "discount_pct": settings.get("discount_pct"),
             "status": "below" if floor is not None and net < float(floor) else "ok"}
 
 
@@ -284,15 +294,13 @@ def _sets_free(parts: list, free: dict) -> int:
 
 def build(stock: list, costs: dict, settings: dict) -> list:
     """Every clearance combo today's stock makes, oldest stock first. `stock` is `pieces(...)`, `costs` {sku: landing
-    cost} (pieces without one are left out: their margin can't be checked). Each combo:
+    cost}: used only to hold the lowest margin when every piece of a combo has one (the price comes from MRP). Each combo:
     {key, recipe, name, title, parts:[{sku, name, role, qty, unit_price, amount, age_days}], list_total, price, band,
     band_label, saving_pct, sets_free, age_days, stretched, cost, net_margin_pct, margin_status}. Cost fields are for
     the caller to strip."""
     free = {p["sku"]: p["free"] for p in stock}
     by_role: dict = {}
     for p in stock:
-        if money(costs.get(p["sku"])) <= 0:
-            continue
         by_role.setdefault(p["role"], []).append(p)
     for lst in by_role.values():
         lst.sort(key=lambda p: (-p["age_days"], p["name"].lower()))
@@ -302,7 +310,9 @@ def build(stock: list, costs: dict, settings: dict) -> list:
         rec = RECIPES.get(rid)
         if not rec:
             continue
-        for anchor in by_role.get(rec["anchor"], []):
+        anchors = sorted((p for r in _anchors(rec) for p in by_role.get(r, [])),
+                         key=lambda p: (-p["age_days"], p["name"].lower()))
+        for anchor in anchors:
             if anchor["whole_set"]:
                 continue
             options = [[]]
@@ -342,17 +352,19 @@ def build(stock: list, costs: dict, settings: dict) -> list:
                 if sets < 1:
                     continue
                 listed = round(sum(r["amount"] for r in rows), 2)
-                cost = round(sum(money(costs.get(r["sku"])) * r["qty"] for r in rows), 2)
+                known = all(money(costs.get(r["sku"])) > 0 for r in rows)
+                cost = round(sum(money(costs.get(r["sku"])) * r["qty"] for r in rows), 2) if known else 0.0
                 offer = offer_price(listed, cost, settings)
                 if not offer:
                     continue
                 pieces_n = int(sum(r["qty"] for r in rows))
                 title = _title(rid, rows)
-                net = net_margin_pct(offer["price"], cost, settings)
+                net = net_margin_pct(offer["price"], cost, settings) if cost > 0 else None
+                status = "unknown" if net is None else ("below" if net < float(settings["margin_floor_pct"]) else "ok")
                 out.append({"key": key, "recipe": rid, "name": rec["name"], "title": title, "parts": rows,
                             "pieces": pieces_n, "list_total": listed, **offer, "sets_free": sets, "age_days": age,
                             "cost": cost, "net_margin_pct": net,
-                            "margin_status": "below" if net < float(settings["margin_floor_pct"]) else "ok"})
+                            "margin_status": status})
     out.sort(key=lambda c: (-c["age_days"], c["band"], -c["saving_pct"], c["title"].lower()))
     return out[:MAX_COMBOS]
 
@@ -364,9 +376,7 @@ def _title(recipe: str, rows: list) -> str:
     if recipe == "bed":
         return f"{anchor} + mattress"
     if recipe == "sofa":
-        return f"{anchor} + coffee table"
-    if recipe == "bedroom":
-        return f"{anchor} + mattress + 2 side tables"
+        return f"{anchor} + centre table"
     return anchor
 
 

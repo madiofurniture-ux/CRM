@@ -53,7 +53,7 @@ export default function Incentives() {
   return (
     <>
       <Topbar title="Incentives" subtitle="Sales rep and architect commission payouts" />
-      <div className="p-6 space-y-4" data-testid="incentives-page">
+      <div className="p-4 sm:p-6 space-y-4" data-testid="incentives-page">
         <div className="flex gap-1" role="tablist">
           {[["payouts", "Payouts"], ["referrals", "Referral shares"]].map(([k, label]) => (
             <button key={k} type="button" role="tab" aria-selected={view === k} onClick={() => setView(k)} data-testid={`incentives-tab-${k}`}

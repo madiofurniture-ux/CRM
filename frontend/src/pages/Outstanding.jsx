@@ -41,7 +41,7 @@ export default function Outstanding() {
 
         <div className="bg-[var(--surface)] border border-blue-100/80 rounded-2xl p-5">
           <div className="font-heading font-semibold text-[var(--ink)] mb-4">Aging on sales balances</div>
-          <div className="grid grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             {(data?.aging || []).map((a) => (
               <div key={a.bucket} className="p-4 rounded-lg border border-[var(--border-light)] bg-[var(--surface-2)]" data-testid={`aging-${a.bucket}`}>
                 <div className="flex items-center gap-2 mb-2">

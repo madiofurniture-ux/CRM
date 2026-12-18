@@ -4,6 +4,7 @@ import { KeyRound, LogOut, Menu, MonitorSmartphone, PanelLeftClose, PanelLeftOpe
 import { useAuth } from "@/context/AuthContext";
 import GlobalSearch from "@/components/lightning/GlobalSearch";
 import ReminderCenter from "@/components/lightning/ReminderCenter";
+import AskMadio from "@/components/AskMadio";
 import TeamPanel from "@/components/team/TeamPanel";
 import OrgSwitcher from "@/components/OrgSwitcher";
 import { CompanyLogo } from "@/components/BrandLogo";
@@ -14,7 +15,7 @@ import SkinSwitch from "@/components/SkinSwitch";
 
 /** Global top bar: sidebar toggle, brand, search (Ctrl/⌘ K), reminders and the account menu. Page titles and actions belong to
  * each page's own header (components/Topbar.jsx). */
-export default function ModernTopbar({ collapsed, onToggle, onOpenMobile }) {
+export default function ModernTopbar({ collapsed, onToggle, onOpenMobile, pages = [] }) {
   const { user, tenant, logout } = useAuth();
   const [menu, setMenu] = useState(false);
   const [search, setSearch] = useState(false);
@@ -45,10 +46,11 @@ export default function ModernTopbar({ collapsed, onToggle, onOpenMobile }) {
         <CompanyLogo className="h-[18px] sm:h-[22px]" showName nameClass="hidden lg:block font-heading font-bold text-[15px] tracking-tight text-[var(--color-navy)]" />
       </Link>
       <OrgSwitcher />
-      <div className="flex-1 hidden sm:flex justify-center min-w-0 px-2"><GlobalSearch /></div>
+      <div className="flex-1 hidden sm:flex justify-center min-w-0 px-2"><GlobalSearch pages={pages} /></div>
       <div className="flex-1 sm:hidden" />
       <button type="button" className={`sm:hidden ${iconBtn}`} aria-label="Search" onClick={() => setSearch(true)} data-testid="mobile-search-btn"><Search size={19} /></button>
       <TeamPanel />
+      <AskMadio className={iconBtn} />
       <ReminderCenter />
       <div className="relative" ref={ref}>
         <button type="button" onClick={() => setMenu((v) => !v)} aria-expanded={menu} aria-haspopup="menu" aria-label={`Account menu for ${user?.name || "you"}`}
@@ -78,7 +80,7 @@ export default function ModernTopbar({ collapsed, onToggle, onOpenMobile }) {
       {devices && <DevicesDialog onClose={() => setDevices(false)} />}
       {search && (
         <div className="sm:hidden absolute inset-x-0 top-0 z-50 bg-[var(--color-surface)] p-3 flex gap-2 shadow-lg border-b border-[var(--color-border)]">
-          <div className="flex-1"><GlobalSearch /></div>
+          <div className="flex-1"><GlobalSearch pages={pages} autoFocus onPicked={() => setSearch(false)} /></div>
           <button type="button" className={iconBtn} aria-label="Close search" onClick={() => setSearch(false)}><X size={19} /></button>
         </div>
       )}

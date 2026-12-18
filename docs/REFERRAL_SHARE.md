@@ -32,6 +32,11 @@ collection so ordinary quotation and order reads never carry it, and only people
   Earned payout; once the payout is Approved or Paid the share can't change from the card (409).
 - **Incentives → Referral shares**: every architect payout with its order, rate, share, collected, due so far and
   payable now, with totals and an Approve button for Earned shares.
+- **Architect page → OC payments** (the architect's own account): the same referral shares for that one architect,
+  each with its order (link), customer, division, rate, base, share, what the customer has paid, due so far, payable
+  now and paid date, beside the payments for work done for their firm. The Overview adds Due so far and Payable now
+  tiles. People with Incentives approve can Approve an Earned share and Mark paid an Approved one there. Like
+  Salesforce's Partner Account related list of referral fees, and Dynamics' payouts against the partner account.
 - An order amendment re-prices an Earned referral payout on the new value before GST.
 
 API: `GET/PUT /api/quotes/{id}/referral`, `GET/PUT /api/sales/{id}/referral` (`{pct, architect_id?}`, pct 0–30, empty

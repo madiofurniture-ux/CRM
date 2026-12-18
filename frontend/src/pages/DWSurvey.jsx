@@ -137,7 +137,7 @@ export default function DWSurvey() {
       <>
         <Topbar title={`Site Survey · ${current.survey_id}`} subtitle={`${openings.length} openings · ${totalArea.toFixed(2)} sqft`}
           actions={canCreate ? <button onClick={convert} className="btn-ghost"><FileText size={14} /> Convert to Quote</button> : null} />
-        <div className="p-6 space-y-5" data-testid="dwsurvey-detail">
+        <div className="p-4 sm:p-6 space-y-5" data-testid="dwsurvey-detail">
           <div className="flex items-center justify-between">
             <button onClick={() => { setOpenId(null); loadList(); }} className="text-sm text-[var(--ink-2)] inline-flex items-center gap-1"><ChevronLeft size={14} /> All surveys</button>
             {canDelete && <button

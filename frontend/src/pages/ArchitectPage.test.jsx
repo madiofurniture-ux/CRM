@@ -7,7 +7,7 @@ const mockNavigate = jest.fn();
 let mockSearch = new URLSearchParams();
 const mockSetSearch = jest.fn((p) => { mockSearch = new URLSearchParams(p); });
 let mockCan = () => true;
-jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn(), put: jest.fn(), post: jest.fn() } }));
+jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn(), put: jest.fn(), post: jest.fn(), patch: jest.fn() } }));
 jest.mock("react-router-dom", () => ({
   Link: ({ to, children, ...p }) => <a href={to} {...p}>{children}</a>,
   useParams: () => ({ id: "A1" }),
@@ -29,6 +29,7 @@ jest.mock("@/components/lightning/LightningShell", () => ({ ObjectTile: () => <s
 jest.mock("@/components/guide/GuideProvider", () => ({ HelpButton: () => null }));
 jest.mock("@/components/AttachmentPanel", () => ({ __esModule: true, default: () => <div data-testid="files" /> }));
 jest.mock("@/components/PersonProfilePanel", () => ({ __esModule: true, default: () => <div data-testid="profile" /> }));
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("@/components/ErrorState", () => ({ __esModule: true, default: ({ title }) => <div data-testid="err">{title}</div> }));
 global.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -90,6 +91,24 @@ test("no OC tab or numbers without the commissions grant", async () => {
   expect($('[data-testid="architect-page-tab-oc"]')).toBeNull();
   expect($('[data-testid="arch-hl-oc"]')).toBeNull();
   expect($('[data-testid="arch-page-edit"]')).toBeNull();
+});
+
+test("the OC tab shows each referral share with its order, what is due and approves it", async () => {
+  const oc = { id: "OC2", sale_id: "S9", sale_no: "MF-209", customer: "ZZ Ravi", division: "Furniture", rate_pct: 10,
+               base_amount: 100000, base_kind: "before_gst", commission_amount: 10000, value: 118000, collected: 59000,
+               due_so_far: 5000, payable_now: 5000, status: "Earned" };
+  api.get.mockResolvedValue({ data: { ...CONTEXT, payouts: [oc], can_approve_payouts: true,
+                                      totals: { ...CONTEXT.totals, oc_due_so_far: 5000, oc_payable_now: 5000 } } });
+  api.patch.mockResolvedValue({ data: {} });
+  mockSearch = new URLSearchParams("tab=oc");
+  await mount();
+  const row = $('[data-testid="arch-oc-row"]');
+  expect(row.querySelector("a").getAttribute("href")).toBe("/sales/S9");
+  expect(row.textContent).toContain("ZZ Ravi");
+  expect(row.textContent).toContain("59,000 of");
+  expect(row.textContent).toContain("5,000");
+  await act(async () => { $('[data-testid="arch-oc-advance-OC2"]').click(); });
+  expect(api.patch).toHaveBeenCalledWith("/commission-payouts/OC2/approve", {});
 });
 
 test("a missing architect says so", async () => {

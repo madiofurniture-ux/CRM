@@ -37,6 +37,7 @@ const Quotes = lazyRetry(() => import("@/pages/Quotes"));
 const Sales = lazyRetry(() => import("@/pages/Sales"));
 const DeliveryChallans = lazyRetry(() => import("@/pages/DeliveryChallans"));
 const EWayBills = lazyRetry(() => import("@/pages/EWayBills"));
+const BillMatching = lazyRetry(() => import("@/pages/BillMatching"));
 const Visitors = lazyRetry(() => import("@/pages/Visitors"));
 const Calls = lazyRetry(() => import("@/pages/Calls"));
 const WhatsAppInbox = lazyRetry(() => import("@/pages/WhatsAppInbox"));
@@ -143,6 +144,7 @@ const VirtualCatalogue = lazyRetry(() => import("@/pages/VirtualCatalogue"));
 const ArchitectStudio = lazyRetry(() => import("@/pages/ArchitectStudio"));
 const Moodboards = lazyRetry(() => import("@/pages/Moodboards"));
 const StudioKits = lazyRetry(() => import("@/pages/StudioKits"));
+const ComboBoard = lazyRetry(() => import("@/pages/ComboBoard"));
 const PublicCatalogue = lazyRetry(() => import("@/pages/PublicCatalogue"));
 const PublicFeedback = lazyRetry(() => import("@/pages/PublicFeedback"));
 const PublicQuote = lazyRetry(() => import("@/pages/PublicQuote"));
@@ -311,6 +313,7 @@ function App() {
           <Route path="/architect-studio/boards/:id" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><Moodboards /></Layout></ProtectedRoute>} />
           <Route path="/architect-studio/kits" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><StudioKits /></Layout></ProtectedRoute>} />
           <Route path="/architect-studio/kits/:id" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><StudioKits /></Layout></ProtectedRoute>} />
+          <Route path="/architect-studio/kits/:id/board" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><ComboBoard /></Layout></ProtectedRoute>} />
           <Route path="/virtual-catalogue" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><VirtualCatalogue /></Layout></ProtectedRoute>} />
           <Route path="/vendor-brochures" element={<ProtectedRoute page="quotes"><Layout><VendorBrochures /></Layout></ProtectedRoute>} />
           <Route path="/service" element={<ProtectedRoute page="projects"><Layout><Service /></Layout></ProtectedRoute>} />
@@ -330,6 +333,7 @@ function App() {
           <Route path="/finance/pnl" element={<ProtectedRoute page="pnl"><Layout><ProfitLoss /></Layout></ProtectedRoute>} />
           <Route path="/cashbook" element={<ProtectedRoute page="cashbook"><Layout><Cashbook /></Layout></ProtectedRoute>} />
           <Route path="/finance/tally" element={<ProtectedRoute page="cashbook"><Layout><TallyLedger /></Layout></ProtectedRoute>} />
+          <Route path="/finance/matching" element={<ProtectedRoute page="cashbook"><Layout><BillMatching /></Layout></ProtectedRoute>} />
           <Route path="/meets" element={<ProtectedRoute page="meetplan"><Layout><Meets /></Layout></ProtectedRoute>} />
 
           {/* Recovered parity modules */}

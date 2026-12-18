@@ -34,7 +34,10 @@ Architect**, otherwise **Referred by Architect**.
 - Customer payments need Sales view. A referred customer links to the customer page only with Customers view (else it
   shows by name).
 - OC payments (numbers, tab, side card) need the Incentives (`commissions`) view grant; without it the response carries
-  `payouts: null` and no `oc_*` totals.
+  `payouts: null` and no `oc_*` totals. With it, each OC payment also carries its order (`sale_no`), customer,
+  division, `collected`, `due_so_far`, `paid_out` and `payable_now` (same figures as Incentives → Referral shares),
+  totals add `oc_due_so_far` and `oc_payable_now`, and `can_approve_payouts` (Incentives approve) shows the
+  Approve / Mark paid button on the OC tab.
 - Linking uses the company's own ids only (`tenancy.scope`); nothing crosses companies.
 
 ## The page

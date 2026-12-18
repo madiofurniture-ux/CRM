@@ -136,6 +136,34 @@ registration name for LC is Kraft international VE36".
   touched again; a new version of a combo is not marked auto. A deleted auto draft comes back on the next build.
 - Sales people never trigger a build and see only published kits, at selling prices.
 
+### Combo board (pictures first)
+
+`/architect-studio/kits/:id/board` (ComboBoard.jsx), for kit builders (landing-price holders) and Draft kits only.
+A new kit, a combo made from a template and the kit page's "Edit on the picture board" all open it.
+
+* Each piece is a card with its HD picture (the product's own stored pictures, up to 1000 px, from
+  `GET /studio/products/{sku}`; tap for every picture large), its price × quantity, a quantity stepper, Optional,
+  its room, and its swap choices as small pictures (star = make it the main pick, × = remove, + = add more).
+* "Change", "Add to <room>" and "+" open the picture catalogue, `GET /studio/kits/browse`: furniture from the
+  Virtual Catalogue and stock, filtered by kind of piece (sofa, recliner, bed, dining set, accent chair, other, read
+  by `studio_combos.classify` from MADIO's own name and category), collection (a supplier's catalogue shown by its
+  vendor code, or Stock) and a search, ordered by nearest price to the piece being changed (`like` / `near`) or by
+  price. Each card shows its price difference from the current piece. Selling price only; no landing cost or
+  supplier name is read for the reply.
+* Every change is saved as it is made (about 0.7 s later, guarded by the kit's revision; a change made during a save
+  follows it). The board makes its own slot ids, so pieces keep them across saves. The top bar shows the price
+  against the band and the net margin as the server works them out.
+* Changing a combo that builds itself makes it the builder's: it is no longer rebuilt (said on the board).
+* "Upload a vendor catalogue" (board and the Combos panel) opens Virtual Catalogue's import
+  (`/virtual-catalogue?import=1`); combos rebuild after a vendor catalogue is added.
+* Kit cards on the list carry up to four cover pictures (`cover`, the default pieces' thumbnails), and the kit page
+  shows swap choices as pictures.
+
+How the big CRMs do it: Salesforce CPQ's configurator lists a bundle's options by feature with a running total, and
+pictures come only through custom Lightning work; Dynamics 365 product bundles are lists with no picture view. The
+board takes CPQ's feature-by-feature build with a live total, and puts the product pictures first because builders,
+architects and designers choose furniture by look.
+
 ## Still to come (from the brainstorm)
 
 HD pictures (Atlas free tier can't hold them; needs picture storage), a public kit page, kits from product sets,

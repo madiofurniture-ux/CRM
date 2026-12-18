@@ -92,6 +92,8 @@ export const NAV = [
   { app: "money", id: "petty", to: "/petty-cash", label: "Petty Cash (history)", icon: IndianRupee },
   // Tally link: connector status and setup, bank & cash ledgers -> wallets, CRM -> Tally queue (docs/TALLY_CONNECTOR.md).
   { app: "money", id: "tally", perm: "cashbook", to: "/finance/tally", label: "Tally Sync", icon: RefreshCw },
+  // Bills against POs, goods received and payments; receipts against orders; duplicates (docs/BILL_MATCHING.md).
+  { app: "money", id: "bill-matching", perm: "cashbook", to: "/finance/matching", label: "Bill Matching", icon: CheckCircle2 },
   { app: "money", id: "pnl", to: "/finance/pnl", label: "Profit & Loss", icon: TrendingUp },
   { app: "money", id: "project-pnl", to: "/reports/project-pnl", label: "Project P&L", icon: LineChart },
   { app: "money", id: "invoice-gen", to: "/invoices", label: "Tax Invoices", icon: FileSpreadsheet },

@@ -3,21 +3,22 @@
 // list of pages, routes and permissions); this only groups and colours them.
 import { NAV } from "@/lib/nav";
 
+// Apps and tabs are in order of use (live server traffic, Dec 11-18 2026: Jags asked for menus "in the order of usage").
 // Seven apps, each a short row of tabs for one person's daily job (revamp, Dec 2026). A tab also stands for the
 // screens on its strip (TAB_GROUPS below), so about 35 tabs reach all ~75 pages and nothing hides under "More" on a
 // laptop. Ids stay as they were (people's saved app choice keeps working); the labels say what each app is for.
 export const APPS = [
   { id: "sales", label: "Sales", blurb: "Visitors, leads, quotes and orders", color: "#0B827C",
-    // Along the way a sale goes, most-used first, so on a narrow screen it's the occasional ones that go under "More".
-    tabs: ["dashboard", "visitors", "leads", "quotes", "store-walk", "sales", "contacts", "catalogues", "daily-planner"] },
+    // Most-used first (live server traffic, Dec 11-18 2026), so on a narrow screen it's the occasional ones that go under "More".
+    tabs: ["dashboard", "quotes", "store-walk", "visitors", "leads", "contacts", "sales", "daily-planner", "catalogues"] },
+  { id: "stock", label: "Stock & Buying", blurb: "Stock, receiving, purchase orders and transfers", color: "#8A5A3B",
+    tabs: ["inventory", "purchase-orders", "goods-receipts", "stock-transfers"] },
   { id: "service", label: "Delivery", blurb: "Orders, challans, projects and service", color: "#3BA755",
     tabs: ["sales", "delivery-challans", "projects", "dwsurvey", "service"] },
-  { id: "stock", label: "Stock & Buying", blurb: "Stock, receiving, purchase orders and transfers", color: "#8A5A3B",
-    tabs: ["inventory", "goods-receipts", "purchase-orders", "stock-transfers"] },
   { id: "finance", label: "Money", blurb: "Receivables, invoices, cash and P&L", color: "#2E6E73",
     tabs: ["accounts-home", "outstanding", "invoice-gen", "cashbook", "pnl"] },
   { id: "people", label: "Team", blurb: "Your day, approvals and attendance", color: "#C98A1B",
-    tabs: ["daily-planner", "approvals", "attendance", "discussions", "promoter-meetings"] },
+    tabs: ["approvals", "daily-planner", "attendance", "discussions", "promoter-meetings"] },
   { id: "insights", label: "Insights", blurb: "Dashboards, collections and reports", color: "#5867E8",
     tabs: ["sales-charts", "pulse", "sales-tracker", "analytics"] },
   { id: "admin", label: "Setup", blurb: "Users, workflows, forms and data", color: "#706E6B",
@@ -35,7 +36,7 @@ export const OBJECT_COLOR = {
   inventory: "#8A5A3B", "stock-ledger": "#8A5A3B", "purchase-orders": "#A86B32", "goods-receipts": "#A86B32", "stock-counts": "#8A5A3B", "stock-transfers": "#8A5A3B", "manufacturer-orders": "#A86B32", procurement: "#A86B32",
   "inv-analytics": "#8A5A3B", "map-materials": "#8A5A3B", "product-sets": "#8A5A3B", samples: "#9050E9",
   "invoice-gen": "#2E6E73", "finance-payments": "#2E6E73", "eway-bills": "#2E6E73", expenses: "#2E6E73", cashbook: "#2E6E73",
-  tally: "#2E6E73", pnl: "#2E6E73", "project-pnl": "#2E6E73", incentives: "#2E6E73", petty: "#2E6E73",
+  tally: "#2E6E73", "bill-matching": "#2E6E73", pnl: "#2E6E73", "project-pnl": "#2E6E73", incentives: "#2E6E73", petty: "#2E6E73",
   attendance: "#C98A1B", payroll: "#C98A1B", discussions: "#C98A1B", "promoter-meetings": "#C98A1B",
   roles: "#706E6B", workflows: "#706E6B", flows: "#706E6B", forms: "#706E6B", "data-centre": "#706E6B", "audit-trail": "#706E6B",
   "go-live": "#706E6B",
@@ -67,7 +68,8 @@ export const TAB_GROUPS = {
   "stock-transfers": ["stock-counts", "stock-ledger"],
   "invoice-gen": ["finance-payments", "eway-bills"],
   // Petty Cash right after Wallets & Cashbooks (owner's choice, Dec 17 2026).
-  cashbook: ["petty", "expenses", "tally"],
+  // Bill Matching beside Tally Sync: it reads the same Tally bills against POs (docs/BILL_MATCHING.md).
+  cashbook: ["petty", "expenses", "tally", "bill-matching"],
   pnl: ["project-pnl", "incentives"],
   attendance: ["payroll"],
   "sales-charts": ["sales-dashboard"],
@@ -109,7 +111,8 @@ export const PAGE_KEYWORDS = {
   "stock-transfers": "transfer move godown bollaram kondapur site", inventory: "stock items product godown",
   cashbook: "wallet cash bank", expenses: "money request reimbursement advance", petty: "cash petty",
   outstanding: "receivable dues owed collection", "accounts-home": "accounts finance", pnl: "profit loss margin",
-  "finance-payments": "payment receipt split", tally: "tally sync voucher", roles: "users staff access permission",
+  "finance-payments": "payment receipt split", tally: "tally sync voucher",
+  "bill-matching": "match reconcile three way duplicate bill payment receipt unbilled", roles: "users staff access permission",
   workflows: "stages process approval", flows: "automation trigger", "data-centre": "master data import settings",
   approvals: "approve pending", attendance: "leave check in", payroll: "salary pay", dashboard: "home today",
   sales: "orders sales order register", visitors: "walk-in walkin footfall", dwsurvey: "survey measurement site",

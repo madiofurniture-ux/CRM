@@ -80,6 +80,7 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   Consent and follow-ups (`docs/WHATSAPP.md` "Consent", "Follow-ups"): `whatsapp_consents` (START adds, STOP removes;
   optional `whatsapp_consent.marketing_needs_optin`), every Marketing send goes through `_wa_marketing_block`; the Flows
   step `whatsapp_template` (`_wa_flow_template`) sends an approved template after a wait.
+- Ask MADIO (`docs/ASK_MADIO.md`, `backend/ask_madio.py`, `components/AskMadio.jsx`): header assistant on every screen; reads only through the app's own API as the caller (in-process), strips cost/landing/margin/cash for non-promoters before the AI, proposes records and saves only on the person's Confirm via the screen's own POST/PUT; never deletes; logs to `assistant_log`.
 - Activity timeline (`docs/ACTIVITY_TIMELINE.md`): one `ActivityTimeline` on leads, quotations (Activity tab) and projects:
   notes (`log`), remarks, stage changes, calls, tasks (open ones under "Upcoming & overdue") and WhatsApp, from
   `GET /activity/{entity}/{id}` (`backend/activity.py`; record opened by `_timeline_record`, calls / tasks via
@@ -503,6 +504,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   another category, each with a suggestion in the company's own names (`backend/stock_categories.py`: `suggest`, `own_name`,
   `acceptable`), and applies the ticked ones, bringing the `inventory_categories` list in step
   (`GET /inventory/categories/review`, `POST /inventory/categories/apply`). `StockCategoriesDialog`.
+  Adding one where stock is added ("Adding a category"): stock form and quick add use `components/stock/CategoryPicker.jsx`
+  (`GET|POST /stock-categories`, per-division lists in settings `stock_categories.by_division`, `stock_categories.division_key`);
+  stock add / edit grant adds; a save accepts the Master Data list + every division's list + the standard ones.
 - Price tags (`docs/PRICE_TAGS.md`): Inventory → Print price tags prints the listed items on A4, six to a page (picture, Product Code =
   `sku` (our stock code), Model No = `model_no` when different, Product Type = `name`, Material = `material_finish`, Dimensions = free-text `dimensions` else the `*_mm` sizes,
   Price = `mrp`; `backend/price_tags.py`, `POST /inventory/price-tags.pdf`; never the cost). Receive goods and Add from vendor document
@@ -550,6 +554,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   Architect portal (`backend/studio_portal.py`, docs/STUDIO_PORTAL.md): `studio_partner_links` (stp_ token per architect, expiry,
   switch off) and `studio_client_links` (stc_, one kit for a client); public `/public/studio/...` and `/public/studio-client/...`
   replies are WHITELISTS of selling-price fields; a client's enquiry makes one lead with the architect as Reference.
+  Combo board: `/architect-studio/kits/:id/board` (ComboBoard.jsx), picture-first Draft kit editor that saves as it goes; picture
+  catalogue `GET /studio/kits/browse` (kind via scombos.classify, collection = vendor id or "stock", like/near/sort, no cost or
+  supplier names); kit list `cover` thumbs. Tests: tests/test_studio_combo_board.py.
 - Product sets + Sample Library (`docs/PRODUCT_SETS_AND_SAMPLES.md`): a set (`product_sets`, `backend/product_sets.py`, `/product-sets[/:id]`)
   is a kit of stock pieces (sofa 3+1+1 = 3-seater ×1 + 1-seater ×2), never stock itself; sets free = fewest whole sets the free pieces make;
   orders hold / invoices issue / credit notes return the pieces (`_expand_sets`, `_reserve_for_sale`); picker + stock-check + `_products_by_sku`

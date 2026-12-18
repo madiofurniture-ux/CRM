@@ -97,6 +97,8 @@ TENANT_COLLECTIONS = {
     "record_counters",
     # Approval processes (approvals.py, docs/APPROVALS.md): definitions and the requests sent through them.
     "approval_processes", "approval_requests",
+    # Ask MADIO (ask_madio.py, docs/ASK_MADIO.md): one row per question asked and per record saved through it.
+    "assistant_log",
     # Goods receipts (docs/STOCK_FLOW.md): one per issued purchase order, Expected -> Received.
     "goods_receipts",
     # Warranties (docs/DATA_MODEL_FIXES.md fix 9): one stored record per completed project, terms per division.
@@ -171,6 +173,8 @@ TENANT_COLLECTIONS = {
     # settings and the sync idempotency ledger.
     "tally_connections", "tally_sync_runs", "tally_sync_items",
     "tally_connector_keys", "tally_imports", "tally_outbox", "tally_ledgers", "tally_purchases", "po_invoices",
+    # Bill matching (bill_matching.py): who reviewed which mismatch, against which figures.
+    "match_reviews",
     # Wallets (prompt_1_wallets.md, models_wallet.py / api_wallets.py) —
     # petty-cash -> project cash-position ledger.
     "wallets", "wallet_transactions",

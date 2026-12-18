@@ -53,3 +53,25 @@ New items proposed by Receive goods and Add from vendor document use the same re
   still be changed before applying.
 - An item whose suggestion is the category it already has is no longer listed, so a second run does not show the
   same rows again and report "0 items moved".
+
+## Adding a category
+
+A category missing from the list can be added right where stock is added: on the stock item form and the phone quick add,
+the Category list ends with **+ New category…** for anyone whose Role may add or edit stock. Type the name, press Add, and
+the item takes it at once.
+
+- **Per division.** Each division has its own list (settings `stock_categories.by_division`, keyed by
+  `stock_categories.division_key`: `furniture`, `map`, `d&w`, …). A division with no saved list offers the categories its
+  stock already uses plus the standard ones for it (the furniture set; MAP and D&W one each). The first category added
+  there saves that list, so nothing offered before goes away.
+- **One spelling.** A name already on the list, or a standard one, in any case, keeps that spelling ("recliners" →
+  Recliners). A name needs at least one letter.
+- **Saving an item.** The company list in Master Data still decides what a save accepts, plus every division's list and
+  the standard categories (`_check_picklists`). Anything else is refused as before.
+- **Routes.** `GET /stock-categories?division=` (the list and `can_add`; stock view, add or edit grant),
+  `POST /stock-categories` `{name, division}` (stock add or edit grant; audited `stock_category_added`). Screen:
+  `components/stock/CategoryPicker.jsx`.
+- **Compared.** Salesforce keeps Product Family to an admin-edited picklist. Dynamics 365 (Business Central item
+  categories, Sales product families) lets the person filling the item create a category from its lookup. We follow
+  Dynamics, kept per division; the admin still tidies names in Inventory → Fix categories. Categories carry no prices, so
+  landing price and cash parts are not touched.

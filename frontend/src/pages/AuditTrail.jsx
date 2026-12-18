@@ -122,7 +122,7 @@ export default function AuditTrail() {
   return (
     <>
       <Topbar title="Audit Trail" subtitle="Business-record changes and permission/security events, on one feed" />
-      <div className="p-6 space-y-6" data-testid="audit-trail-page">
+      <div className="p-4 sm:p-6 space-y-6" data-testid="audit-trail-page">
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <KpiCard label="Events Today" value={kpis.eventsToday} icon={History} />
           <KpiCard label="Permission Changes (7d)" value={kpis.permChanges} icon={ShieldAlert} accent="warn" />

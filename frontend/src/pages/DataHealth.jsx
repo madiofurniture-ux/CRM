@@ -26,7 +26,7 @@ export default function DataHealth() {
             <RefreshCw size={14} className={loading ? "animate-spin" : ""} /> Re-run
           </button>
         </>} />
-      <div className="p-6 space-y-6" data-testid="data-health-page">
+      <div className="p-4 sm:p-6 space-y-6" data-testid="data-health-page">
         <div className="grid grid-cols-2 gap-4 max-w-md">
           <div className="rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 p-5">
             <div className="text-[11px] uppercase tracking-widest font-semibold text-emerald-700 dark:text-emerald-400">Passed</div>

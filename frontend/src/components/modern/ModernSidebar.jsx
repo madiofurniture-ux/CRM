@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { ChevronDown, LayoutDashboard, Plus } from "lucide-react";
+import { ChevronDown, LayoutDashboard, Plus, Search } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { navItemForPath } from "@/lib/apps";
 import { FOLDED_BY_DEFAULT, buildSections, makeVisible, sectionOf } from "@/lib/navModel";
+import MenuSearch from "@/components/nav/MenuSearch";
+import { openPageJumper } from "@/lib/menuSearch";
 
 // v2: the sections were reordered by daily use; weekly ones (reports, people, setup) start folded.
 const OPEN_KEY = "madio.nav.closed.v2";
@@ -21,6 +23,7 @@ export default function ModernSidebar({ collapsed = false, onNavigate, brand }) 
   const { pathname } = useLocation();
   const { user, canAccess, canOpen, canDo, canSeeCost } = useAuth();
   const [closed, setClosed] = useState(readClosed);
+  const [query, setQuery] = useState("");
   const sections = useMemo(() => buildSections(makeVisible({ user, canAccess, canOpen, canSeeCost })), [user, canAccess, canOpen, canSeeCost]);
   const current = navItemForPath(pathname);
   const currentSection = current ? sectionOf(current) : "";
@@ -41,7 +44,16 @@ export default function ModernSidebar({ collapsed = false, onNavigate, brand }) 
           </Link>
         </div>
       )}
-      <div className="flex-1 overflow-y-auto overflow-x-hidden py-3 px-2 space-y-1">
+      {/* Menu search: find a page by name or by a word people use for it; while typing, the hits take the sections' place. */}
+      {collapsed ? (
+        <div className="px-2 pt-3 flex justify-center">
+          <button type="button" onClick={openPageJumper} title="Search menu (/)" aria-label="Search menu" data-testid="modern-menu-search-open"
+                  className="inline-flex items-center justify-center w-10 h-10 rounded-[var(--radius-md)] text-[var(--color-text-muted)] hover:bg-[var(--color-surface-muted)] hover:text-[var(--color-text)] focus-visible:outline-2 focus-visible:outline-[var(--color-primary)]"><Search size={18} aria-hidden="true" /></button>
+        </div>
+      ) : (
+        <MenuSearch groups={sections} onNavigate={onNavigate} onQuery={setQuery} testid="modern-menu-search" className="px-2 pt-3" />
+      )}
+      <div className={`flex-1 overflow-y-auto overflow-x-hidden py-3 px-2 space-y-1 ${!collapsed && query.trim().length >= 2 ? "hidden" : ""}`}>
         {sections.map((section) => {
           const folded = !collapsed && closed.includes(section.id) && section.id !== currentSection;
           const panel = `nav-${section.id}`;
