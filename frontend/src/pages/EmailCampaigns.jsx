@@ -8,7 +8,7 @@ import api, { formatApiError } from "@/lib/api";
 import { fmtRelativeDateTime } from "@/lib/format";
 import { useAuth } from "@/context/AuthContext";
 import { toast } from "sonner";
-import { Mail, Plus, Trash2, Ban, RefreshCw, Send, Eye, ShieldCheck, Settings, ArrowUp, ArrowDown, Image, Type, Heading, Link2, Minus, RotateCcw } from "lucide-react";
+import { Mail, Plus, Trash2, Ban, RefreshCw, Send, Eye, ShieldCheck, Settings, ArrowUp, ArrowDown, Image, Type, Heading, Link2, Minus, RotateCcw, Sofa } from "lucide-react";
 
 // Email campaigns to architects, designers and builders, sent through Brevo (docs/EMAIL_CAMPAIGNS.md).
 // Admin and promoters only. The email is only what is typed here plus each person's first name: no prices, landing
@@ -147,7 +147,16 @@ function Campaigns({ status, onSent }) {
 
 // ───────────────────────────── editor ─────────────────────────────
 
+const BLOCK_NAMES = { image: "Picture", kit: "Kit card" };
+
 function BlockEditor({ blocks, setBlocks }) {
+  const [kits, setKits] = useState(null);
+  const wantsKits = blocks.some((b) => b.type === "kit");
+  useEffect(() => {
+    if (wantsKits && kits === null) {
+      api.get("/email/kits").then(({ data }) => setKits(data || [])).catch(() => setKits([]));
+    }
+  }, [wantsKits, kits]);
   const set = (i, patch) => setBlocks(blocks.map((b, j) => (j === i ? { ...b, ...patch } : b)));
   const move = (i, d) => {
     const j = i + d;
@@ -156,13 +165,15 @@ function BlockEditor({ blocks, setBlocks }) {
     [next[i], next[j]] = [next[j], next[i]];
     setBlocks(next);
   };
-  const add = (type) => setBlocks([...blocks, { type, text: "", url: "", label: "" }]);
+  const add = (type) => setBlocks([...blocks, type === "kit"
+    ? { type, kit_id: "", label: "Open this kit", note: "", show_price: false }
+    : { type, text: "", url: "", label: "" }]);
   return (
     <div className="space-y-2">
       {blocks.map((b, i) => (
         <div key={i} className="rounded border border-[var(--color-border)] p-2 space-y-1.5">
           <div className="flex items-center justify-between text-xs font-semibold text-[var(--color-text-muted)]">
-            <span className="capitalize">{b.type === "image" ? "Picture" : b.type}</span>
+            <span className="capitalize">{BLOCK_NAMES[b.type] || b.type}</span>
             <span className="flex gap-1">
               <button aria-label="Move up" onClick={() => move(i, -1)}><ArrowUp size={14} /></button>
               <button aria-label="Move down" onClick={() => move(i, 1)}><ArrowDown size={14} /></button>
@@ -176,6 +187,24 @@ function BlockEditor({ blocks, setBlocks }) {
             <input className={input} value={b.url || ""} placeholder="Picture link (https://…)" onChange={(e) => set(i, { url: e.target.value })} />
             <input className={input} value={b.alt || ""} placeholder="What the picture shows" onChange={(e) => set(i, { alt: e.target.value })} />
           </>}
+          {b.type === "kit" && <>
+            <select className={input} value={b.kit_id || ""} onChange={(e) => set(i, { kit_id: e.target.value })} data-testid="email-kit-pick">
+              <option value="">{kits === null ? "Loading kits…" : kits.length ? "Pick a published kit" : "No published kits yet"}</option>
+              {(kits || []).map((k) => (
+                <option key={k.id} value={k.id}>{[k.name, k.flat_type, k.range, k.pieces ? `${k.pieces} pieces` : ""].filter(Boolean).join(" · ")}</option>
+              ))}
+            </select>
+            <textarea className={`${input} py-2 min-h-[60px]`} value={b.note || ""} placeholder="A line about this kit (optional)"
+                      onChange={(e) => set(i, { note: e.target.value })} />
+            <div className="grid grid-cols-2 gap-2 items-center">
+              <input className={input} value={b.label || ""} placeholder="Button words" onChange={(e) => set(i, { label: e.target.value })} />
+              <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={!!b.show_price} onChange={(e) => set(i, { show_price: e.target.checked })} />
+                Show the kit price (before GST)
+              </label>
+            </div>
+            <p className="text-xs text-[var(--color-text-muted)]">The card shows the kit's picture, name, flat type and pieces. The button opens each architect's own portal link at this kit, so the report shows who opened it.</p>
+          </>}
           {b.type === "button" && <div className="grid grid-cols-2 gap-2">
             <input className={input} value={b.label || ""} placeholder="Button words" onChange={(e) => set(i, { label: e.target.value })} />
             <input className={input} value={b.url || ""} placeholder="Link (https://…)" onChange={(e) => set(i, { url: e.target.value })} />
@@ -188,6 +217,7 @@ function BlockEditor({ blocks, setBlocks }) {
         <Button size="sm" variant="secondary" icon={Image} onClick={() => add("image")}>Picture</Button>
         <Button size="sm" variant="secondary" icon={Link2} onClick={() => add("button")}>Button</Button>
         <Button size="sm" variant="secondary" icon={Minus} onClick={() => add("divider")}>Line</Button>
+        <Button size="sm" variant="secondary" icon={Sofa} onClick={() => add("kit")} data-testid="email-add-kit">Kit card</Button>
       </div>
     </div>
   );
@@ -222,11 +252,12 @@ function Editor({ id, status, onClose, onSent }) {
     try { const { data } = await api.post(`/email/campaigns/${id}/preview`, {}); setPreview(data); }
     catch (e) { toast.error(err(e, "Could not build the preview")); }
   };
+  const hasKits = !!c?.blocks?.some((b) => b.type === "kit");
   const checkAudience = async (aud = c.audience) => {
-    try { const { data } = await api.post("/email/audience", { audience: aud }); setAudience(data); }
+    try { const { data } = await api.post("/email/audience", { audience: aud, kit_cards: hasKits }); setAudience(data); }
     catch (e) { toast.error(err(e, "Could not count the audience")); }
   };
-  useEffect(() => { if (c) checkAudience(c.audience); }, [c?.audience]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (c) checkAudience(c.audience); }, [c?.audience, hasKits]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const sendTest = async () => {
     if (!(await save(true))) return;
@@ -238,7 +269,7 @@ function Editor({ id, status, onClose, onSent }) {
   const send = async () => {
     setBusy(true);
     try {
-      await api.post(`/email/campaigns/${id}/send`, { confirm: true, expected_count: audience?.count });
+      await api.post(`/email/campaigns/${id}/send`, { confirm: true, expected_count: audience?.count, make_links: newLinks > 0 });
       toast.success("Sending started");
       onSent();
     } catch (e) { toast.error(err(e, "Could not start sending")); checkAudience(); }
@@ -250,6 +281,7 @@ function Editor({ id, status, onClose, onSent }) {
   };
 
   if (!c) return null;
+  const newLinks = (hasKits && audience?.portal_links?.missing) || 0;
   const aud = c.audience || {};
   const setAud = (patch) => setC({ ...c, audience: { ...aud, ...patch } });
   const toggle = (list, v) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
@@ -345,6 +377,11 @@ function Editor({ id, status, onClose, onSent }) {
             {audience?.count > (status?.daily_cap || 300) - (status?.sent_today || 0) &&
               " Today's limit is less than that, so the rest go out over the next days on their own."}
           </p>
+          {newLinks > 0 && (
+            <p className="text-sm mt-2" data-testid="email-new-links">
+              {newLinks} of them don't have a portal link yet. Sending makes a {90}-day portal link for each, with the usual 10% referral share, the same as making one on the architect's page. You can switch any of them off there.
+            </p>
+          )}
         </Dialog>
       )}
     </Dialog>

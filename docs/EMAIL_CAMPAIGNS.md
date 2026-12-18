@@ -39,6 +39,34 @@ few names before sending.
    on its own. A failed part puts its people back in the queue and the campaign shows "Needs a retry". "Stop the rest"
    cancels the parts not yet handed to Brevo.
 
+## Kit cards
+
+A "Kit card" block shows one Published furniture kit (Architect Studio → Kits): the kit's first product picture, its
+name, flat type, range and number of pieces, a short description, an optional line typed for the campaign and, only
+when "Show the kit price" is ticked, the kit's selling price before GST. Never landing cost, margin, discount or
+supplier: the card is built from a whitelist (`email_campaigns.email_kit`) and the typed line goes through the same
+private-words check as the rest of the email.
+
+The button opens the reader's own architect portal link (docs/STUDIO_PORTAL.md) at that kit (`/sp/<token>?kit=<id>`),
+so Brevo's click report shows which architect opened which kit, and the portal link's views count goes up too.
+How it works:
+- Kit cards go to architects and partners only (customers and leads have no portal link).
+- On the send screen, architects without an active portal link are counted. Sending makes a 90-day link for each,
+  with the usual 10% referral share, only after the promoter's yes there; each shows on the architect's page and can
+  be switched off.
+- Each link reaches Brevo as the contact attribute `MADIO_PORTAL` (made in Brevo on the first kit-card send); the
+  email's button is `{{ contact.MADIO_PORTAL }}?kit=<id>`, so no link sits in the shared email body.
+- The picture is `GET /api/public/email/kit-picture/<tenant>/<kit>/<signature>.jpg`: no sign-in (mail apps can't sign
+  in), signed with the server's JWT_SECRET so only addresses the CRM wrote work, 600 px JPEG, Published kits only.
+  Changing JWT_SECRET (for example on a server move) breaks pictures in emails already sent.
+- Needs `PUBLIC_APP_URL` (the CRM's address, e.g. https://crm.madio.in) on the server; without it the editor says
+  so and the send waits. The picture address uses `PUBLIC_API_URL` if set, else Render's own `RENDER_EXTERNAL_URL`.
+
+How the big CRMs do it: Salesforce Marketing Cloud uses content blocks and Einstein product recommendation blocks
+that are filled per subscriber when the email is sent, with click tracking per link; Dynamics 365 Customer Insights
+Journeys uses reusable content blocks and personalised dynamic text and links from the contact record. Here the card is
+a block, and the per-person part is the portal link held on each Brevo contact.
+
 ## Opens, clicks, unsubscribes
 
 Brevo's marketing webhook posts to `POST /api/public/email/brevo-events/{BREVO_WEBHOOK_SECRET}`. Events move a
@@ -60,4 +88,5 @@ to `email_optouts`. "Read Brevo totals" pulls Brevo's own per-campaign totals wh
 ## Not built yet
 
 Scheduled sends, A/B subjects, an email timeline on the architect page, a Role grant for marketing staff, saved
-templates, picture upload (paste an https link for now), Brevo's paid automation.
+templates, picture upload (paste an https link for now), Brevo's paid automation, a picked cover picture per kit
+(cards use the kit's first product picture).

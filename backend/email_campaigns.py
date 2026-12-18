@@ -8,6 +8,11 @@ What may leave the CRM in a campaign: the subject and blocks a promoter typed, p
 first name (and firm, as a Brevo contact attribute). Prices, landing prices, costs, margins, discounts and
 cash never come from a record: there is no merge field for them, and `blocked_phrases` stops a campaign
 whose typed words mention them.
+
+Kit cards: a "kit" block shows one Published furniture kit (picture, name, flat type, range, pieces, a short
+description and, only when ticked, its selling price before GST) with a button to the reader's own architect
+portal link, so Brevo's click report shows which architect opened which kit. What a card may show is chosen
+here from a whitelist (`email_kit`), never landing cost, margin, discount or supplier.
 """
 from __future__ import annotations
 
@@ -18,7 +23,12 @@ from typing import Iterable, Optional
 # Architect types that are business partners. Vendors are suppliers we buy from, not people we sell through.
 PARTNER_TYPES = ("Architect", "Designer", "Builder")
 SOURCES = ("architects", "customers", "leads")
-BLOCK_TYPES = ("heading", "text", "image", "button", "divider")
+BLOCK_TYPES = ("heading", "text", "image", "button", "divider", "kit")
+KIT_BUTTON = "Open this kit"
+KIT_NOTE_MAX = 300
+KIT_DESC_MAX = 240
+# The Brevo contact attribute that holds each architect's own portal link; the kit button is built from it.
+PORTAL_ATTR = "MADIO_PORTAL"
 MAX_BLOCKS = 30
 MAX_TEXT = 4000
 DEFAULT_DAILY_CAP = 300          # Brevo's free plan: 300 emails a day across the whole account
@@ -151,6 +161,12 @@ def clean_blocks(blocks) -> list:
         if t == "button":
             item["label"] = str(b.get("label") or "")[:60]
             item["url"] = safe_url(b.get("url"))
+        if t == "kit":
+            kid = str(b.get("kit_id") or "").strip()
+            item["kit_id"] = kid[:64] if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", kid) else ""
+            item["label"] = str(b.get("label") or "").strip()[:60] or KIT_BUTTON
+            item["note"] = str(b.get("note") or "")[:KIT_NOTE_MAX]
+            item["show_price"] = bool(b.get("show_price"))
         out.append(item)
     return out
 
@@ -163,18 +179,41 @@ def safe_url(value) -> str:
 def blocked_phrases(subject: str, preview_text: str, blocks: list) -> list:
     """Which of the private topics the typed words mention (empty when none)."""
     text = " ".join([subject or "", preview_text or ""] + [
-        " ".join(str(b.get(k) or "") for k in ("text", "label", "alt")) for b in blocks or []]).lower()
+        " ".join(str(b.get(k) or "") for k in ("text", "label", "alt", "note")) for b in blocks or []]).lower()
     return [label for label, pattern in _BLOCKED if re.search(pattern, text)]
 
 
-def problems(campaign: dict) -> list:
-    """What stops a campaign from being sent, in plain words (empty when it can go)."""
+def kit_ids(campaign: dict) -> list:
+    """The kits a campaign's kit cards show, in order, once each."""
+    return list(dict.fromkeys(b["kit_id"] for b in campaign.get("blocks") or []
+                              if b.get("type") == "kit" and b.get("kit_id")))
+
+
+def has_kits(campaign: dict) -> bool:
+    return any(b.get("type") == "kit" for b in campaign.get("blocks") or [])
+
+
+def problems(campaign: dict, kits: Optional[dict] = None, portal_base: Optional[str] = None) -> list:
+    """What stops a campaign from being sent, in plain words (empty when it can go). `kits` is what
+    `email_kit` made for each Published kit (None when not looked up); `portal_base` is the CRM's web
+    address that portal links start with (None when not checked)."""
     issues = []
     if not (campaign.get("subject") or "").strip():
         issues.append("Add a subject.")
     blocks = campaign.get("blocks") or []
     if not any((b.get("text") or "").strip() for b in blocks if b.get("type") in ("heading", "text")):
         issues.append("Add some text to the email.")
+    if has_kits(campaign):
+        if any(b.get("type") == "kit" and not b.get("kit_id") for b in blocks):
+            issues.append("Pick the kit for each kit card.")
+        elif kits is not None and any(k not in kits for k in kit_ids(campaign)):
+            issues.append("A kit card's kit isn't published any more; pick another.")
+        if clean_audience(campaign.get("audience")).get("sources") != ["architects"]:
+            issues.append("Kit cards open each architect's own portal link, so send them to architects and "
+                          "partners only (untick customers and leads).")
+        if portal_base is not None and not portal_base:
+            issues.append("The CRM's web address (PUBLIC_APP_URL) isn't set on the server, so kit buttons "
+                          "have nowhere to go.")
     for b in blocks:
         if b.get("type") == "image" and not b.get("url"):
             issues.append("A picture needs an https link.")
@@ -195,9 +234,12 @@ def _para(text: str) -> str:
 
 
 def render_html(campaign: dict, *, company: str = "MADIO", footer_address: str = "",
-                preview_name: Optional[str] = None, for_test: bool = False) -> str:
+                preview_name: Optional[str] = None, for_test: bool = False, kits: Optional[dict] = None,
+                portal_link: str = "") -> str:
     """The email's HTML. With `preview_name` set, the greeting uses that name (the CRM's preview);
-    otherwise it is Brevo's own contact field so each architect sees their own first name."""
+    otherwise it is Brevo's own contact field so each architect sees their own first name.
+    Kit cards come from `kits` (kit id -> `email_kit`); a card whose kit is missing is left out. Their
+    button goes to `portal_link` in a preview or test, else to each contact's own MADIO_PORTAL attribute."""
     if preview_name is not None:
         who = html.escape(preview_name or "there")
     else:
@@ -226,6 +268,13 @@ def render_html(campaign: dict, *, company: str = "MADIO", footer_address: str =
                         + html.escape(b.get("label", "")) + "</a></p>")
         elif t == "divider":
             rows.append('<hr style="border:0;border-top:1px solid #e5e0d8;margin:18px 0">')
+        elif t == "kit" and (kits or {}).get(b.get("kit_id")):
+            if preview_name is not None or for_test:
+                href = (portal_link + "?kit=" + b["kit_id"]) if portal_link else "#"
+            else:
+                href = "{{ contact.%s }}?kit=%s" % (PORTAL_ATTR, b["kit_id"])
+            rows.append(kit_card_html(kits[b["kit_id"]], href=href, label=b.get("label") or KIT_BUTTON,
+                                      note=b.get("note") or "", show_price=bool(b.get("show_price"))))
     unsub = "#" if (for_test or preview_name is not None) else "{{ unsubscribe }}"
     footer = (f'<p style="margin:0;font-size:12px;color:#888;line-height:1.5">{html.escape(company)}'
               + (f"<br>{html.escape(footer_address)}" if footer_address else "")
@@ -245,6 +294,60 @@ def render_html(campaign: dict, *, company: str = "MADIO", footer_address: str =
         + "".join(rows) +
         '</td></tr><tr><td style="padding:16px 20px 24px;font-family:Arial,Helvetica,sans-serif;'
         'border-top:1px solid #eee">' + footer + "</td></tr></table></td></tr></table></body></html>")
+
+
+def email_kit(kit: dict, card: Optional[dict], picture_url: str) -> dict:
+    """What a kit card may show, from a WHITELIST: a field added to kits later never reaches an email by
+    accident. `card` must already have been through studio_kits.strip_cost; only its selling price is kept."""
+    desc = re.sub(r"\s+", " ", str(kit.get("description") or "")).strip()
+    if len(desc) > KIT_DESC_MAX:
+        desc = desc[:KIT_DESC_MAX].rsplit(" ", 1)[0] + "…"
+    price = (card or {}).get("price")
+    return {"id": str(kit.get("id") or ""), "code": str(kit.get("code") or "")[:40],
+            "name": str(kit.get("name") or "")[:120], "flat_type": str(kit.get("flat_type") or "")[:20],
+            "range": str(kit.get("range") or "")[:20], "description": desc,
+            "pieces": int((card or {}).get("pieces") or 0),
+            "price": round(float(price), 0) if isinstance(price, (int, float)) and price > 0 else None,
+            "picture_url": picture_url if (picture_url or "").startswith(("https://", "data:image/")) else ""}
+
+
+def inr(amount) -> str:
+    """Indian grouping: 525000 -> ₹5,25,000."""
+    n = int(round(float(amount or 0)))
+    s = str(abs(n))
+    if len(s) > 3:
+        head, tail = s[:-3], s[-3:]
+        head = ",".join(re.findall(r"\d{1,2}(?=(?:\d{2})*$)", head))
+        s = head + "," + tail
+    return ("-" if n < 0 else "") + "₹" + s
+
+
+def kit_card_html(kit: dict, *, href: str, label: str, note: str = "", show_price: bool = False) -> str:
+    """One kit card: picture, name, facts line, description, a note typed for this campaign, the button."""
+    e = lambda v: html.escape(str(v or ""), quote=True)  # noqa: E731
+    facts = " · ".join(x for x in (kit.get("flat_type"), kit.get("range") and f"{kit['range']} range",
+                                   kit.get("pieces") and f"{kit['pieces']} pieces") if x)
+    parts = ['<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+             'style="border:1px solid #e5e0d8;border-radius:8px;margin:6px 0 18px;border-collapse:separate">']
+    if kit.get("picture_url"):
+        parts.append(f'<tr><td style="padding:0"><a href="{e(href)}"><img src="{e(kit["picture_url"])}" '
+                     f'alt="{e(kit.get("name"))}" width="558" style="display:block;width:100%;max-width:558px;'
+                     'height:auto;border:0;border-radius:8px 8px 0 0"></a></td></tr>')
+    body = [f'<h3 style="margin:0 0 4px;font-size:18px;line-height:1.3;color:#1f1f1f">{e(kit.get("name"))}</h3>']
+    if facts:
+        body.append(f'<p style="margin:0 0 10px;font-size:13px;color:#8a6d3b">{e(facts)}</p>')
+    if kit.get("description"):
+        body.append(f'<p style="margin:0 0 10px;font-size:14px;line-height:1.5;color:#444">{e(kit["description"])}</p>')
+    if note.strip():
+        body.append(_para(note))
+    if show_price and kit.get("price"):
+        body.append(f'<p style="margin:0 0 12px;font-size:15px;color:#1f1f1f"><b>{e(inr(kit["price"]))}</b> + GST</p>')
+    body.append(f'<p style="margin:4px 0 0"><a href="{e(href)}" style="display:inline-block;background:#8a6d3b;'
+                'color:#ffffff;text-decoration:none;padding:10px 20px;border-radius:6px;font-size:15px">'
+                f'{e(label)}</a></p>')
+    parts.append('<tr><td style="padding:16px 18px;font-family:Arial,Helvetica,sans-serif">' + "".join(body)
+                 + "</td></tr></table>")
+    return "".join(parts)
 
 
 def apply_event(current: str, event: str) -> Optional[str]:
