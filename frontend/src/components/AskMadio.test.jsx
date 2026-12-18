@@ -98,3 +98,11 @@ test("the panel opens on the page body so phone tab bars and headers can't cover
   expect(host.contains(panel)).toBe(false);
   expect(panel.parentElement).toBe(document.body);
 });
+
+test("the phone bar's Ask tab opens this same panel", async () => {
+  const { openAskMadio } = require("./AskMadio");
+  expect(q("ask-madio")).toBeNull();
+  await act(async () => { openAskMadio(); });
+  expect(q("ask-madio")).not.toBeNull();
+  expect(document.body.querySelectorAll('[data-testid="ask-madio"]').length).toBe(1);
+});
