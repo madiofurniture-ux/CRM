@@ -17,7 +17,7 @@ const DIFF = { qty: "qty", rate: "rate", gst: "GST" };
  * Purchase Orders → Attach invoice: read the vendor's invoice, see it beside the PO line by line, tick the
  * differences the PO should take, attach. The invoice and its file stay on the PO. docs/PO_INVOICES.md
  */
-export default function PoInvoiceDialog({ po, onClose, onDone }) {
+export default function PoInvoiceDialog({ po, draft = null, onClose, onDone }) {
   const fileRef = useRef(null);
   const [inv, setInv] = useState(null);           // the reading, before it is attached
   const [use, setUse] = useState({});             // row index -> take the invoice's figures
@@ -35,6 +35,26 @@ export default function PoInvoiceDialog({ po, onClose, onDone }) {
     .then(({ data }) => setAttached(data || [])).catch(() => setAttached([]));
   useEffect(() => { loadAttached(); }, [po.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // A reading, from an upload here or already made (Document Inbox → approved supplier bill, docs/DOCUMENT_INBOX.md).
+  const take = (data) => {
+    setInv(data);
+    setCharge({});
+    setExtra(po.extra_costs || []);
+    setSplit(po.cost_split || "value");
+    setPreview(null);
+    if (data.po_billing_pct !== undefined) {
+      // An invoice at a steady fraction of the PO's prices was billed at that share: take its rates and bill the PO
+      // at that % (ticked for the person to see, and to untick).
+      const share = data.suggested_billing_pct || data.po_billing_pct;
+      setBilling(share);
+      if (data.suggested_billing_pct) {
+        setUse(Object.fromEntries(data.rows.map((r, i) => [i, r.status === "different" || (r.status === "invoice_only" && r.invoice?.is_charge)])
+          .filter(([, v]) => v)));
+      }
+    }
+  };
+  useEffect(() => { if (draft) take(draft); }, [draft?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const read = async (file) => {
     if (!file) return;
     setBusy(true);
@@ -44,21 +64,7 @@ export default function PoInvoiceDialog({ po, onClose, onDone }) {
       const fd = new FormData();
       fd.append("file", file);
       const { data } = await api.post(`/purchase-orders/${po.id}/invoice`, fd, { timeout: 180000 });
-      setInv(data);
-      setCharge({});
-      setExtra(po.extra_costs || []);
-      setSplit(po.cost_split || "value");
-      setPreview(null);
-      if (data.po_billing_pct !== undefined) {
-        // An invoice at a steady fraction of the PO's prices was billed at that share: take its rates and bill the PO
-        // at that % (ticked for the person to see, and to untick).
-        const share = data.suggested_billing_pct || data.po_billing_pct;
-        setBilling(share);
-        if (data.suggested_billing_pct) {
-          setUse(Object.fromEntries(data.rows.map((r, i) => [i, r.status === "different" || (r.status === "invoice_only" && r.invoice?.is_charge)])
-            .filter(([, v]) => v)));
-        }
-      }
+      take(data);
     } catch (e) {
       toast.error(formatApiError(e.response?.data?.detail) || "Couldn't read that invoice");
     } finally { setBusy(false); }

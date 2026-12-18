@@ -36,7 +36,7 @@ export const OBJECT_COLOR = {
   inventory: "#8A5A3B", "stock-ledger": "#8A5A3B", "purchase-orders": "#A86B32", "goods-receipts": "#A86B32", "stock-counts": "#8A5A3B", "stock-transfers": "#8A5A3B", "manufacturer-orders": "#A86B32", procurement: "#A86B32",
   "inv-analytics": "#8A5A3B", "map-materials": "#8A5A3B", "product-sets": "#8A5A3B", samples: "#9050E9",
   "invoice-gen": "#2E6E73", "finance-payments": "#2E6E73", "eway-bills": "#2E6E73", expenses: "#2E6E73", cashbook: "#2E6E73",
-  tally: "#2E6E73", "bill-matching": "#2E6E73", pnl: "#2E6E73", "project-pnl": "#2E6E73", incentives: "#2E6E73", petty: "#2E6E73",
+  tally: "#2E6E73", "bill-matching": "#2E6E73", "doc-inbox": "#2E6E73", pnl: "#2E6E73", "project-pnl": "#2E6E73", incentives: "#2E6E73", petty: "#2E6E73",
   attendance: "#C98A1B", payroll: "#C98A1B", discussions: "#C98A1B", "promoter-meetings": "#C98A1B",
   roles: "#706E6B", workflows: "#706E6B", flows: "#706E6B", forms: "#706E6B", "data-centre": "#706E6B", "audit-trail": "#706E6B",
   "go-live": "#706E6B",
@@ -69,7 +69,7 @@ export const TAB_GROUPS = {
   "invoice-gen": ["finance-payments", "eway-bills"],
   // Petty Cash right after Wallets & Cashbooks (owner's choice, Dec 17 2026).
   // Bill Matching beside Tally Sync: it reads the same Tally bills against POs (docs/BILL_MATCHING.md).
-  cashbook: ["petty", "expenses", "tally", "bill-matching"],
+  cashbook: ["petty", "expenses", "tally", "bill-matching", "doc-inbox"],
   pnl: ["project-pnl", "incentives"],
   attendance: ["payroll"],
   "sales-charts": ["sales-dashboard"],
@@ -112,7 +112,8 @@ export const PAGE_KEYWORDS = {
   cashbook: "wallet cash bank", expenses: "money request reimbursement advance", petty: "cash petty",
   outstanding: "receivable dues owed collection", "accounts-home": "accounts finance", pnl: "profit loss margin",
   "finance-payments": "payment receipt split", tally: "tally sync voucher",
-  "bill-matching": "match reconcile three way duplicate bill payment receipt unbilled", roles: "users staff access permission",
+  "bill-matching": "match reconcile three way duplicate bill payment receipt unbilled",
+  "doc-inbox": "document inbox whatsapp bill invoice challan payment proof screenshot upload read scan ocr", roles: "users staff access permission",
   workflows: "stages process approval", flows: "automation trigger", "data-centre": "master data import settings",
   approvals: "approve pending", attendance: "leave check in", payroll: "salary pay", dashboard: "home today",
   sales: "orders sales order register", visitors: "walk-in walkin footfall", dwsurvey: "survey measurement site",

@@ -8,7 +8,7 @@ import {
   Layers, Database, Contact, PhoneCall, TrendingUp, Wallet, LineChart, CalendarCheck2, HandCoins,
   LayoutTemplate, CalendarClock, PackageCheck, Footprints, Landmark, ShoppingCart, Factory, ClipboardSignature, MessageSquare, PhoneOutgoing,
   AlarmClock, ClipboardList, LifeBuoy, Workflow, Zap, LayoutList, BookOpen, Images, BookLock, Palette, Truck, Link2, Compass,
-  PartyPopper, MessageCircle, Megaphone, CheckCircle2, Star, RefreshCw, Trash2, PaintBucket, Sofa, SwatchBook,
+  PartyPopper, MessageCircle, Megaphone, CheckCircle2, Inbox, Star, RefreshCw, Trash2, PaintBucket, Sofa, SwatchBook,
 } from "lucide-react";
 
 // app: the switcher group · id: unique key · to: route · label/icon: display
@@ -94,6 +94,8 @@ export const NAV = [
   { app: "money", id: "tally", perm: "cashbook", to: "/finance/tally", label: "Tally Sync", icon: RefreshCw },
   // Bills against POs, goods received and payments; receipts against orders; duplicates (docs/BILL_MATCHING.md).
   { app: "money", id: "bill-matching", perm: "cashbook", to: "/finance/matching", label: "Bill Matching", icon: CheckCircle2 },
+  // Bills, challans and payment proofs from WhatsApp or uploaded, read by AI into a review queue (docs/DOCUMENT_INBOX.md).
+  { app: "money", id: "doc-inbox", perm: "cashbook", to: "/finance/documents", label: "Document Inbox", icon: Inbox },
   { app: "money", id: "pnl", to: "/finance/pnl", label: "Profit & Loss", icon: TrendingUp },
   { app: "money", id: "project-pnl", to: "/reports/project-pnl", label: "Project P&L", icon: LineChart },
   { app: "money", id: "invoice-gen", to: "/invoices", label: "Tax Invoices", icon: FileSpreadsheet },

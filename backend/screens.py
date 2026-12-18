@@ -18,7 +18,7 @@ RIDING = (
     "sales-dashboard", "sales-charts", "pulse", "sales-tracker", "followups", "whatsapp-campaigns", "deals", "store-walk",
     "catalogues", "architect-studio", "virtual-catalogue", "vendor-brochures", "delivery-challans", "service",
     "feedback", "goods-receipts", "stock-counts", "stock-transfers", "map-materials", "product-sets", "samples", "procurement",
-    "accounts-home", "tally", "bill-matching", "eway-bills", "contacts", "work-schedule",
+    "accounts-home", "tally", "bill-matching", "doc-inbox", "eway-bills", "contacts", "work-schedule",
 )
 PERSON = (
     "dashboard", "alerts", "approvals", "pipeline", "quote-builder", "quote-followups", "dwsurvey", "outstanding",
