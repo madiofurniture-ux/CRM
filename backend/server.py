@@ -853,7 +853,14 @@ async def create_user(payload: UserCreate, user: dict = Depends(require_admin)):
     # account is real but tenant-less, and fail-closed scoping shows them an
     # entirely empty application — a login that appears to work but has no data.
     doc["tenant_id"] = tenancy.tenant_of(user) or DEFAULT_TENANT
+    doc["permission_set_until"] = _clean_set_until(payload.permission_set_until, doc["permission_set_ids"])
+    if any(d < perm.today_ist() for d in doc["permission_set_until"].values()):
+        raise HTTPException(status_code=400, detail="That end date has already passed. Pick today or a later day.")
     await db.users.insert_one(doc)
+    await _audit("user_created", user, f"{doc['name']} ({doc['username']}): account type {doc['role']}, role "
+                 + await _role_label(doc["role_id"], doc["tenant_id"])
+                 + (f", permission sets: {await _set_names(doc['permission_set_ids'], doc['tenant_id'])}"
+                    if doc["permission_set_ids"] else ""))
     return auth_mod.public_user(doc)
 
 
@@ -925,7 +932,18 @@ async def update_user(user_id: str, payload: UserUpdate, user: dict = Depends(re
         await _check_role_assignment(update["role_id"], tid)
     if "permission_set_ids" in update:
         update["permission_set_ids"] = await _clean_permission_set_ids(update["permission_set_ids"], tid)
-    elif not will_be_admin and not will_have_role and not perm.ROLELESS_ACCESS and (
+    held_sets = update["permission_set_ids"] if "permission_set_ids" in update else (existing.get("permission_set_ids") or [])
+    before_until = existing.get("permission_set_until") or {}
+    if "permission_set_until" in update:
+        update["permission_set_until"] = _clean_set_until(update["permission_set_until"], held_sets)
+        today = perm.today_ist()
+        if any(d < today and before_until.get(k) != d for k, d in update["permission_set_until"].items()):
+            raise HTTPException(status_code=400, detail="That end date has already passed. Pick today or a later day.")
+    elif "permission_set_ids" in update:
+        update["permission_set_until"] = _clean_set_until(before_until, held_sets)    # a set taken away loses its date
+    if update.get("permission_set_until") == before_until:
+        update.pop("permission_set_until", None)
+    if "permission_set_ids" not in update and not will_be_admin and not will_have_role and not perm.ROLELESS_ACCESS and (
             "role_id" in update or "role" in update):
         raise HTTPException(status_code=400, detail="Choose a Role for this person: without one they can sign in but open nothing.")
     demoting = "role" in update and update["role"] != "admin" and existing.get("role") == "admin"
@@ -942,13 +960,34 @@ async def update_user(user_id: str, payload: UserUpdate, user: dict = Depends(re
         await db.users.update_one({"id": user_id, "tenant_id": tid}, ops)
         if payload.password:
             await _audit("password.reset_by_admin", user, f"{existing.get('name')}: temporary password set")
-        if "role_id" in update:
-            await _audit("user_role_assigned", user, f"{existing.get('name')} -> role {update['role_id'] or '(none)'}")
-        if "team_id" in update:
-            await _audit("user_team_assigned", user, f"{existing.get('name')} -> team {update['team_id'] or '(none)'}")
+        if "role" in update and update["role"] != (existing.get("role") or "user"):
+            # The account type: "admin" sees everything, landing prices and cash included, so this is worth reading.
+            await _audit("user_account_type", user, f"{existing.get('name')}: account type "
+                         f"{existing.get('role') or 'user'} -> {update['role']}")
+        if "role_id" in update and update["role_id"] != (existing.get("role_id") or ""):
+            await _audit("user_role_assigned", user,
+                         f"{existing.get('name')} -> role {await _role_label(update['role_id'], tid)}")
+        if "team_id" in update and update["team_id"] != (existing.get("team_id") or ""):
+            team = await db.teams.find_one({"id": update["team_id"], "tenant_id": tid}, {"_id": 0, "name": 1}) \
+                if update["team_id"] else None
+            await _audit("user_team_assigned", user,
+                         f"{existing.get('name')} -> team {(team or {}).get('name') or update['team_id'] or '(none)'}")
         if "permission_set_ids" in update and update["permission_set_ids"] != (existing.get("permission_set_ids") or []):
-            await _audit("user_permission_sets", user,
-                         f"{existing.get('name')} -> {len(update['permission_set_ids'])} permission set(s)")
+            was = existing.get("permission_set_ids") or []
+            added = [i for i in update["permission_set_ids"] if i not in was]
+            removed = [i for i in was if i not in update["permission_set_ids"]]
+            parts = ([f"given {await _set_names(added, tid)}"] if added else []) + \
+                    ([f"taken away {await _set_names(removed, tid)}"] if removed else [])
+            await _audit("user_permission_sets", user, f"{existing.get('name')}: " + "; ".join(parts or ["reordered"]))
+        if "permission_set_until" in update:
+            now_until = update["permission_set_until"]
+            changed = [k for k in set(before_until) | set(now_until)
+                       if before_until.get(k) != now_until.get(k) and k in held_sets]
+            if changed:
+                names = {k: await _set_names([k], tid) for k in changed}
+                await _audit("user_permission_set_until", user, f"{existing.get('name')}: " + "; ".join(
+                    f"{names[k]} until {now_until[k]}" if now_until.get(k) else f"{names[k]} has no end date"
+                    for k in sorted(changed, key=lambda k: names[k])))
         if update.get("name"):
             # Their records go with them (record_owners.rename): owned by id, and by the old name on records saved
             # before owner ids existed when nobody else had that name.
@@ -1039,7 +1078,7 @@ async def delete_user(user_id: str, current: dict = Depends(require_admin)):
     if current["id"] == user_id:
         raise HTTPException(status_code=400, detail="Cannot delete yourself")
     tid = tenancy.tenant_of(current) or "__no_tenant__"
-    target = await db.users.find_one({"id": user_id, "tenant_id": tid}, {"role": 1})
+    target = await db.users.find_one({"id": user_id, "tenant_id": tid}, {"role": 1, "name": 1, "username": 1})
     if target and target.get("role") == "admin":
         all_users = await db.users.find({"tenant_id": tid}, {"_id": 0, "id": 1, "role": 1, "active": 1}).to_list(500)
         if perm.is_last_active_admin(user_id, all_users):
@@ -1048,6 +1087,8 @@ async def delete_user(user_id: str, current: dict = Depends(require_admin)):
     res = await db.users.delete_one({"id": user_id, "tenant_id": tid})
     if res.deleted_count == 0:
         raise HTTPException(status_code=404, detail="User not found")
+    await _audit("user_deleted", current, f"{(target or {}).get('name') or ''} ({(target or {}).get('username') or ''}), "
+                 f"account type {(target or {}).get('role') or 'user'}")
     return {"ok": True}
 
 
@@ -1346,6 +1387,53 @@ async def _clean_permission_set_ids(ids: list, tid: str) -> list:
     unknown = [i for i in out if i not in found]
     if unknown:
         raise HTTPException(status_code=400, detail="One of those permission sets isn't in your company.")
+    return out
+
+
+async def _role_label(role_id: str, tid: str) -> str:
+    """A Role's or permission set's name for the change log, so it reads without looking ids up."""
+    if not role_id:
+        return "(none)"
+    r = await db.roles.find_one({"id": role_id, "tenant_id": tid}, {"_id": 0, "name": 1})
+    return (r or {}).get("name") or role_id
+
+
+async def _set_names(ids, tid: str) -> str:
+    ids = [i for i in ids or [] if i]
+    if not ids:
+        return ""
+    found = {r["id"]: r.get("name") or r["id"]
+             async for r in db.roles.find({"id": {"$in": ids}, "tenant_id": tid}, {"_id": 0, "id": 1, "name": 1})}
+    return ", ".join(found.get(i, i) for i in ids)
+
+
+_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _valid_day(value) -> str:
+    """A calendar day as YYYY-MM-DD, or "" for none. Raises on anything else."""
+    from datetime import datetime as _dt
+    value = str(value or "").strip()
+    if not value:
+        return ""
+    try:
+        if not _DAY.fullmatch(value):
+            raise ValueError
+        _dt.strptime(value, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Give the end date as a day, like 2027-01-31.")
+    return value
+
+
+def _clean_set_until(until, set_ids: list) -> dict:
+    """End dates for the permission sets this person holds: one valid day per held set, nothing for a set they
+    don't hold (taking a set away takes its date with it)."""
+    out = {}
+    for k, v in (until or {}).items() if isinstance(until, dict) else []:
+        if k in (set_ids or []):
+            day = _valid_day(v)
+            if day:
+                out[k] = day
     return out
 
 
@@ -25436,7 +25524,9 @@ async def _role_after_delete(existing: dict, user: dict) -> None:
         # Nobody keeps holding a permission set that is gone.
         await db.users.update_many({"tenant_id": tenancy.tenant_of(user) or "__no_tenant__",
                                     "permission_set_ids": existing.get("id")},
-                                   {"$pull": {"permission_set_ids": existing.get("id")}})
+                                   {"$pull": {"permission_set_ids": existing.get("id")},
+                                    "$unset": {f"permission_set_until.{existing.get('id')}": ""}})
+    await _audit("role_changed", user, f"{existing.get('name') or existing.get('id')} deleted")
 
 
 make_crud(api, "roles", "roles", RoleCreate, Role, admin_writes=True, normalize=normalize_role,
@@ -25575,19 +25665,35 @@ class PermissionSetAssign(BaseModel):
     user_ids: List[str] = Field(min_length=1, max_length=200)
     set_id: str = Field(min_length=1, max_length=80)
     remove: bool = False
+    # Last day the set counts for these people (YYYY-MM-DD, India time); "" or none = until it is taken away.
+    until: Optional[str] = Field(default=None, max_length=20)
 
 
 @api.post("/admin/access/permission-sets/assign")
 async def access_assign_permission_set(payload: PermissionSetAssign, user: dict = Depends(require_admin)):
-    """Give a permission set to several people at once, or take it away (remove: true)."""
+    """Give a permission set to several people at once, or take it away (remove: true). Giving it with `until`
+    makes it stop by itself after that day (Salesforce: permission set assignment expiration)."""
     tid = tenancy.tenant_of(user) or "__no_tenant__"
     ps = await db.roles.find_one({"id": payload.set_id, "tenant_id": tid, "kind": perm.SET_KIND}, {"_id": 0, "id": 1, "name": 1})
     if not ps:
         raise HTTPException(status_code=404, detail="Permission set not found")
-    op = {"$pull": {"permission_set_ids": ps["id"]}} if payload.remove else {"$addToSet": {"permission_set_ids": ps["id"]}}
+    until = "" if payload.remove else _valid_day(payload.until)
+    if until and until < perm.today_ist():
+        raise HTTPException(status_code=400, detail="That end date has already passed. Pick today or a later day.")
+    field = f"permission_set_until.{ps['id']}"
+    if payload.remove:
+        op = {"$pull": {"permission_set_ids": ps["id"]}, "$unset": {field: ""}}
+    elif until:
+        op = {"$addToSet": {"permission_set_ids": ps["id"]}, "$set": {field: until}}
+    else:
+        op = {"$addToSet": {"permission_set_ids": ps["id"]}, "$unset": {field: ""}}
+    people = await db.users.find({"tenant_id": tid, "id": {"$in": payload.user_ids}},
+                                 {"_id": 0, "id": 1, "name": 1}).to_list(200)
     res = await db.users.update_many({"tenant_id": tid, "id": {"$in": payload.user_ids}}, op)
+    names = ", ".join(sorted(p.get("name") or "" for p in people))
     await _audit("user_permission_sets", user,
-                 f"{ps.get('name', '')} {'taken from' if payload.remove else 'given to'} {res.matched_count} people")
+                 f"{ps.get('name', '')} {'taken from' if payload.remove else 'given to'} {res.matched_count} people"
+                 + (f": {names}" if names else "") + (f" (until {until})" if until else ""))
     return {"people": res.matched_count, "changed": res.modified_count}
 
 
@@ -25609,8 +25715,9 @@ async def access_assign_role(payload: AccessAssign, user: dict = Depends(require
     if changed:
         await db.users.update_many({"tenant_id": tid, "id": {"$in": [p["id"] for p in changed]}},
                                    {"$set": {"role_id": payload.role_id}})
+        role_name = await _role_label(payload.role_id, tid)
         for p in changed:
-            await _audit("user_role_assigned", user, f"{p.get('name')} -> role {payload.role_id}")
+            await _audit("user_role_assigned", user, f"{p.get('name')} -> role {role_name}")
     return {"changed": len(changed)}
 
 
@@ -25701,6 +25808,11 @@ async def access_backups_restore(backup_id: str, user: dict = Depends(require_ad
                 fields.pop("role_id")
             if "permission_set_ids" in fields:
                 fields["permission_set_ids"] = [i for i in (fields["permission_set_ids"] or []) if i in role_ids]
+                # End dates go back with the sets they belong to (a backup from before end dates existed had none).
+                fields["permission_set_until"] = _clean_set_until(u.get("permission_set_until"),
+                                                                  fields["permission_set_ids"])
+            elif "permission_set_until" in fields:
+                fields.pop("permission_set_until")
             if not u.get("id") or not fields:
                 continue
             # Only for someone the backup has access to put back (an administrator has none, and screens don't apply).
@@ -25710,6 +25822,37 @@ async def access_backups_restore(backup_id: str, user: dict = Depends(require_ad
         _roles_changed(user)
         await _audit("access_backup_restored", user, f"backup of {str(doc.get('created_at', ''))[:16]}: {roles_done} roles, {people_done} people")
     return {"roles": roles_done, "people": people_done, "kept_before": _access_backup_row(before)}
+
+
+# ---------- Access history: the access part of the change log, on its own (Salesforce Setup Audit Trail) ----------
+ACCESS_HISTORY_ACTIONS = {
+    "user_created": "people", "user_deleted": "people", "user_renamed": "people", "user_activated": "people",
+    "user_deactivated": "people", "user_account_type": "people", "user_role_assigned": "people",
+    "user_team_assigned": "people", "user_permission_sets": "people", "user_permission_set_until": "people",
+    "role_changed": "roles", "screens_moved_to_sets": "roles", "access_backup_made": "roles",
+    "access_backup_restored": "roles",
+    "password.reset_by_admin": "sign-in", "password.set": "sign-in", "login.google_linked": "sign-in",
+    "login.pin_switchover": "sign-in", "session.signed_out_by_admin": "sign-in",
+    "session.signed_out_everywhere": "sign-in",
+}
+
+
+@api.get("/admin/access/history")
+async def access_history(q: str = "", kind: str = "", user: dict = Depends(require_admin)):
+    """Who changed whose access, and when: people (added, removed, Role, team, permission sets, end dates, account
+    type), Roles and permission sets, and sign-in resets. Newest first, the latest 500. Writes nothing."""
+    actions = [a for a, k in ACCESS_HISTORY_ACTIONS.items() if not kind or k == kind]
+    query: dict = {"action": {"$in": actions}}
+    words = str(q or "").strip()[:60]
+    if words:
+        pattern = re.escape(words)
+        query["$or"] = [{"detail": {"$regex": pattern, "$options": "i"}},
+                        {"by_user": {"$regex": pattern, "$options": "i"}}]
+    rows = await db.audit_log.find(tenancy.scope(query, "audit_log", user), {"_id": 0}) \
+        .sort("created_at", -1).to_list(500)
+    for r in rows:
+        r["kind"] = ACCESS_HISTORY_ACTIONS.get(r.get("action"), "")
+    return rows
 
 
 # ---------- Screen ticks: move each person's own "Other pages" ticks into a permission set (screens.py) ----------

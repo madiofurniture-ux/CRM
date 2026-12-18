@@ -1,4 +1,5 @@
-import { effectiveGrant, grantsFor, specialAccess, rolesOnly, permissionSetsOnly } from "@/lib/access";
+import { effectiveGrant, grantsFor, specialAccess, rolesOnly, permissionSetsOnly, setEnded, todayIndia, copyAccessFrom }
+  from "@/lib/access";
 
 const NONE = { view: false, create: false, edit: false, delete: false, approve: false, export: false };
 const ROLE = { id: "r1", name: "Sales", permissions: [{ module: "leads", ...NONE, view: true, create: true, scope: "own" }] };
@@ -38,4 +39,30 @@ test("landing prices and cash count only from a permission set, never a Role", (
   expect(specialAccess({ role: "user", role_id: "r9" }, rs).sort()).toEqual(["manage_catalogue", "run_payroll"]);
   expect(specialAccess({ role: "user", role_id: "r9", permission_set_ids: ["p9"] }, rs).sort())
     .toEqual(["manage_catalogue", "run_payroll", "split_payments", "view_cash", "view_cost"]);
+});
+
+
+test("a set given until a day counts through that day and not after (permissions.permission_sets_for)", () => {
+  const u = { role: "user", role_id: "r1", permission_set_ids: ["p1"], permission_set_until: { p1: "2026-12-20" } };
+  expect(grantsFor(u, roles, "2026-12-20").map((g) => g.id)).toEqual(["r1", "p1"]);
+  expect(grantsFor(u, roles, "2026-12-21").map((g) => g.id)).toEqual(["r1"]);
+  expect(setEnded(u, "p1", "2026-12-21")).toBe(true);
+  expect(setEnded({ ...u, permission_set_until: {} }, "p1", "2999-01-01")).toBe(false);
+  expect(specialAccess({ ...u, permission_set_until: { p1: "2000-01-01" } }, roles)).not.toContain("view_cost");
+});
+
+test("today is India's day", () => {
+  expect(todayIndia(new Date("2026-12-17T19:00:00Z"))).toBe("2026-12-18");
+  expect(todayIndia(new Date("2026-12-17T18:00:00Z"))).toBe("2026-12-17");
+});
+
+test("copy access never copies landing prices and cash, end dates or the account type", () => {
+  const plain = { id: "p3", name: "Catalogue", kind: "permission_set", special: ["manage_catalogue"], permissions: [] };
+  const from = { role: "admin", role_id: "r1", team_id: "t1", all_divisions: true, permission_set_ids: ["p1", "p3"],
+    permission_set_until: { p3: "2999-01-01" } };
+  const { fields, skipped } = copyAccessFrom(from, [...roles, plain]);
+  expect(fields).toEqual({ role_id: "r1", team_id: "t1", all_divisions: true, permission_set_ids: ["p3"],
+    permission_set_until: {} });
+  expect(skipped).toEqual(["Stock"]);
+  expect(fields.role).toBeUndefined();
 });

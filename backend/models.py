@@ -65,6 +65,9 @@ class UserBase(BaseModel):
     all_divisions: Optional[bool] = None
     # Permission sets (roles with kind "permission_set") given to this person on top of their Role: they only add.
     permission_set_ids: List[str] = Field(default_factory=list)
+    # Last day each permission set counts for this person ({set_id: "YYYY-MM-DD"}, India time; permissions.py
+    # "Access until a date"). A set with no entry counts until it is taken away.
+    permission_set_until: Dict[str, str] = Field(default_factory=dict)
     # True once this person's own "Other pages" ticks have moved into a permission set (backend/screens.py): their
     # Role and permission sets then decide those screens, not `pages`. Set only by the move, or a restore.
     screens_in_sets: bool = False
@@ -116,6 +119,7 @@ class UserUpdate(BaseModel):
     can_view_cost: Optional[bool] = None
     all_divisions: Optional[bool] = None
     permission_set_ids: Optional[List[str]] = None
+    permission_set_until: Optional[Dict[str, str]] = None
     division: Optional[str] = None
     pay_model: Optional[str] = None
     base_pay_rate: Optional[float] = None

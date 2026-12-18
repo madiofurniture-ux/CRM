@@ -15,7 +15,8 @@ OWNED = {"leads": "leads", "quotes": "quotations", "sales": "sales orders", "tas
 # What a snapshot keeps of a Role and of a person: access only, never a password, PIN or token.
 ROLE_FIELDS = ("id", "name", "permissions", "divisions", "active", "kind", "description", "special", "screens")
 USER_FIELDS = ("id", "username", "name", "email", "role", "role_id", "team_id", "pages", "active", "shared_login",
-               "can_view_cost", "all_divisions", "reports_to", "landing_page", "permission_set_ids", "screens_in_sets")
+               "can_view_cost", "all_divisions", "reports_to", "landing_page", "permission_set_ids", "screens_in_sets",
+               "permission_set_until")
 TEAM_FIELDS = ("id", "name", "manager_id", "division")
 
 
@@ -82,6 +83,16 @@ def person(user: dict, roles: list, teams: dict, same_name: int = 1) -> dict:
     off = [g.get("name", "") for g in held if g.get("active") is False]
     if off:
         problems.append("Permission set switched off, so it adds nothing: " + ", ".join(off) + ".")
+    today = perm.today_ist()
+    ended = [f"{g.get('name', '')} (last day {perm.set_until(user, g.get('id'))})"
+             for g in held if perm.set_ended(user, g.get("id"), today)]
+    if ended:
+        notes.append("Access ended on its end date, so it adds nothing now: " + ", ".join(ended)
+                     + ". Take it away to tidy up, or give a new date.")
+    ending = [f"{g.get('name', '')} (last day {perm.set_until(user, g.get('id'))})" for g in held
+              if perm.set_until(user, g.get("id")) and not perm.set_ended(user, g.get("id"), today)]
+    if ending:
+        notes.append("Ends by itself: " + ", ".join(ending) + ".")
     if held and not is_admin and not sets and not off and (role is None):
         problems.append("Permission sets only add to a Role: without a working Role they add nothing.")
     special = sorted(perm.special_access(user, roles))
@@ -94,7 +105,9 @@ def person(user: dict, roles: list, teams: dict, same_name: int = 1) -> dict:
             "admin": is_admin, "active": user.get("active") is not False, "shared_login": bool(user.get("shared_login")),
             "account_type": user.get("role") or "user",
             "role_id": user.get("role_id") or "", "role_name": (stored or {}).get("name", ""),
-            "permission_sets": [{"id": g.get("id"), "name": g.get("name", ""), "active": g.get("active") is not False} for g in held],
+            "permission_sets": [{"id": g.get("id"), "name": g.get("name", ""), "active": g.get("active") is not False,
+                                 "until": perm.set_until(user, g.get("id")),
+                                 "ended": perm.set_ended(user, g.get("id"), today)} for g in held],
             "special": special,
             "team": teams.get(user.get("team_id") or "", ""), "opens": opens, "problems": problems, "notes": notes}
 
@@ -119,7 +132,7 @@ def snapshot(users: list, roles: list, teams: list) -> dict:
 
 
 # What putting a snapshot back may set on a person. Never the account type (admin / user), a name or a sign-in.
-RESTORE_USER_FIELDS = ("role_id", "team_id", "pages", "can_view_cost", "permission_set_ids")
+RESTORE_USER_FIELDS = ("role_id", "team_id", "pages", "can_view_cost", "permission_set_ids", "permission_set_until")
 # Put back on everyone, present in the backup or not: a backup from before screen ticks existed means "not moved",
 # so the person's own "Other pages" ticks decide again (backend/screens.py).
 RESTORE_USER_FLAGS = ("screens_in_sets",)

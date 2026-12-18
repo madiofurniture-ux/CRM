@@ -18,6 +18,7 @@ what an already-tenant-scoped user may do *inside* their own tenant.
 """
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 ACTIONS = ["view", "create", "edit", "delete", "approve", "export"]
@@ -116,13 +117,39 @@ def find_role(roles: list[dict], role_id: str) -> Optional[dict]:
     return role
 
 
-def permission_sets_for(user: dict, roles: list[dict]) -> list[dict]:
-    """The switched-on permission sets given to this person. They add to a Role, so without a valid Role they
-    count for nothing (a person with no Role opens nothing, whatever sets they hold)."""
+# ---- Access until a date (Salesforce: permission set assignment expiration) ----
+# `users.permission_set_until` = {set_id: "YYYY-MM-DD"}: the last day (India time, the business's own clock) the set
+# counts for that person. From the next day it adds nothing, without anyone having to remember to take it away. A set
+# with no date counts until it is taken away, as before. An end date only ever narrows access.
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def today_ist() -> str:
+    return datetime.now(IST).date().isoformat()
+
+
+def set_until(user: dict, set_id: str) -> str:
+    """The last day this person's permission set counts, or "" for no end date."""
+    until = (user.get("permission_set_until") or {}).get(set_id) or ""
+    return until if isinstance(until, str) else ""
+
+
+def set_ended(user: dict, set_id: str, today: Optional[str] = None) -> bool:
+    """True once the set's last day is behind us. Dates are ISO (YYYY-MM-DD), so they compare as text."""
+    until = set_until(user, set_id)
+    return bool(until) and until < (today or today_ist())
+
+
+def permission_sets_for(user: dict, roles: list[dict], today: Optional[str] = None) -> list[dict]:
+    """The switched-on permission sets given to this person whose end date (if any) has not passed. They add to a
+    Role, so without a valid Role they count for nothing (a person with no Role opens nothing, whatever sets they
+    hold)."""
     ids = [i for i in (user.get("permission_set_ids") or []) if i]
     if not ids or not user.get("role_id") or find_role(roles, user["role_id"]) is None:
         return []
-    return [r for r in roles if r.get("id") in ids and kind_of(r) == SET_KIND and r.get("active") is not False]
+    today = today or today_ist()
+    return [r for r in roles if r.get("id") in ids and kind_of(r) == SET_KIND and r.get("active") is not False
+            and not set_ended(user, r.get("id"), today)]
 
 
 def grants_for(user: dict, roles: list[dict]) -> list[dict]:
@@ -300,16 +327,18 @@ def guarded_report(users: list[dict], roles: list[dict]) -> dict:
             accountants.append(name)
         if u.get("role") == "admin":
             holders.append({"id": u.get("id"), "name": name, "keys": sorted(GUARDED_SPECIAL),
-                            "via": ["Administrator account"]})
+                            "via": ["Administrator account"], "until": {}})
             continue
-        keys, via = set(), []
+        keys, via, until = set(), [], {}
         for s in permission_sets_for(u, roles):
             got = GUARDED_SPECIAL.intersection(s.get("special") or [])
             if got:
                 keys |= got
                 via.append(s.get("name") or "")
+                if set_until(u, s.get("id")):
+                    until[s.get("name") or ""] = set_until(u, s.get("id"))
         if keys:
-            holders.append({"id": u.get("id"), "name": name, "keys": sorted(keys), "via": via})
+            holders.append({"id": u.get("id"), "name": name, "keys": sorted(keys), "via": via, "until": until})
     stale_roles = sorted(r.get("name") or "" for r in roles
                          if kind_of(r) == ROLE_KIND and GUARDED_SPECIAL.intersection(r.get("special") or []))
     return {"keys": {k: SPECIAL_ACCESS[k] for k in sorted(GUARDED_SPECIAL)},

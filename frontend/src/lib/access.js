@@ -65,12 +65,49 @@ export const permissionSetsOnly = (roles) => (roles || []).filter(isPermissionSe
 const RANK = { own: 0, team: 1, all: 2 };
 
 /** The person's Role plus their switched-on permission sets (sets count only on top of a working Role). */
-export function grantsFor(user, roles) {
+/** Today in India (the business's clock), YYYY-MM-DD: permissions.today_ist. */
+export function todayIndia(now = new Date()) {
+  return new Date(now.getTime() + 330 * 60000).toISOString().slice(0, 10);
+}
+
+/** The last day a permission set counts for this person, or "" (permissions.set_until). */
+export function setUntil(user, setId) {
+  const v = (user?.permission_set_until || {})[setId];
+  return typeof v === "string" ? v : "";
+}
+
+/** True once the set's last day is behind us (permissions.set_ended). */
+export function setEnded(user, setId, today = todayIndia()) {
+  const until = setUntil(user, setId);
+  return !!until && until < today;
+}
+
+export function grantsFor(user, roles, today = todayIndia()) {
   if (!user?.role_id) return [];
   const role = (roles || []).find((r) => r.id === user.role_id && !isPermissionSet(r) && r.active !== false);
   if (!role) return [];
   const ids = user.permission_set_ids || [];
-  return [role, ...(roles || []).filter((r) => ids.includes(r.id) && isPermissionSet(r) && r.active !== false)];
+  return [role, ...(roles || []).filter((r) => ids.includes(r.id) && isPermissionSet(r) && r.active !== false
+    && !setEnded(user, r.id, today))];
+}
+
+/** "Copy access from" (Salesforce: clone a user; Dynamics: copy security roles): what to put on the edit form so the
+ * new person gets the same Role, permission sets, team and divisions as `from`. Never copies a permission set that
+ * shows landing prices or cash (the owner gives those by name), nor end dates, the account type or anything else. */
+export function copyAccessFrom(from, roles) {
+  const guarded = new Set(GUARDED_SPECIAL);
+  const sets = (from?.permission_set_ids || []).map((id) => (roles || []).find((r) => r.id === id)).filter(Boolean);
+  const skipped = sets.filter((s) => (s.special || []).some((k) => guarded.has(k)));
+  return {
+    fields: {
+      role_id: from?.role_id || "",
+      team_id: from?.team_id || "",
+      all_divisions: !!from?.all_divisions,
+      permission_set_ids: sets.filter((s) => !skipped.includes(s)).map((s) => s.id),
+      permission_set_until: {},
+    },
+    skipped: skipped.map((s) => s.name || s.id),
+  };
 }
 
 /** permissions.effective_permission: every action any grant ticks, and the widest scope among those that open it. */

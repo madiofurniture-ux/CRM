@@ -154,7 +154,7 @@ export function activeTabId(pageId, items) {
 const EXTRA_ROUTES = [
   ["/customers/", "customers"], ["/architects/", "architects"], ["/contacts/", "contacts"], ["/architect-studio/", "architect-studio"], ["/projects/", "projects"], ["/quotes/ws/", "quotes"],
   ["/quotes/builder", "quote-builder"], ["/admin/master-data", "data-centre"], ["/admin/business", "data-centre"],
-  ["/admin/custom-fields", "data-centre"], ["/admin/teams", "roles"], ["/admin/roles-permissions", "roles"],
+  ["/admin/custom-fields", "data-centre"], ["/admin/teams", "roles"], ["/admin/roles-permissions", "roles"], ["/admin/access-history", "roles"],
   ["/admin/data-health", "data-centre"], ["/admin/staff-names", "data-centre"], ["/admin/financial-year", "data-centre"],
   ["/approvals", "expenses"], ["/scan/", "store-walk"],
   ["/sales/", "sales"],            // the sales order record page (/sales/:id)

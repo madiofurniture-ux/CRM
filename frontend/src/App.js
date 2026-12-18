@@ -118,6 +118,7 @@ const MasterData = lazyRetry(() => import("@/pages/MasterData"));
 const CustomFields = lazyRetry(() => import("@/pages/CustomFields"));
 const Teams = lazyRetry(() => import("@/pages/Teams"));
 const RolesPermissions = lazyRetry(() => import("@/pages/RolesPermissions"));
+const AccessHistory = lazyRetry(() => import("@/pages/AccessHistory"));
 
 // Operational flow: Customer
 const Customers = lazyRetry(() => import("@/pages/Customers"));
@@ -366,6 +367,7 @@ function App() {
           <Route path="/admin/custom-fields" element={<ProtectedRoute page="custom-fields"><Layout><CustomFields /></Layout></ProtectedRoute>} />
           <Route path="/admin/teams" element={<ProtectedRoute page="teams"><Layout><Teams /></Layout></ProtectedRoute>} />
           <Route path="/admin/roles-permissions" element={<ProtectedRoute page="roles-permissions"><Layout><RolesPermissions /></Layout></ProtectedRoute>} />
+          <Route path="/admin/access-history" element={<ProtectedRoute page="roles-permissions"><Layout><AccessHistory /></Layout></ProtectedRoute>} />
           <Route path="/contacts" element={<ProtectedRoute page={["customers", "architects"]}><Layout><Contacts /></Layout></ProtectedRoute>} />
           <Route path="/contacts/:id" element={<ProtectedRoute page={["customers", "architects"]}><Layout><ContactPage /></Layout></ProtectedRoute>} />
           <Route path="/customers" element={<ProtectedRoute page="customers"><Layout><Customers /></Layout></ProtectedRoute>} />
