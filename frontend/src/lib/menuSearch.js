@@ -1,4 +1,5 @@
 import { matchPages } from "@/lib/apps";
+import { recordUse } from "@/lib/menuUse";
 
 /**
  * Menu search (docs/NAVIGATION.md "Menu search"): find any page you can open by typing part of its name, or a word
@@ -31,6 +32,7 @@ export function recentIds() {
 
 /** Remember that page `id` was opened (newest first, no repeats). Home is not worth listing. */
 export function recordVisit(id) {
+  recordUse(id);                                    // for "everyday pages first" (lib/menuUse.js)
   if (!id || id === "dashboard") return;
   try {
     const next = [id, ...recentIds().filter((x) => x !== id)].slice(0, RECENT_MAX);

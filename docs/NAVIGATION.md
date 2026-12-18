@@ -201,3 +201,24 @@ by the admin. Here the order comes from measured use; each person's own Recent l
 fixed 24 px page margin; on a phone they now use 16 px (24 px from 640 px up), as the newer pages already do. The sales
 ageing tiles on Outstanding show two to a row on phones (four on laptops), and the size boxes on the stock item form
 two to a row on phones.
+
+## Everyday pages and More (Dec 2026)
+
+Jags asked to make the menus easier because many pages are rarely used. Each menu section now lists the pages the team
+uses every day; the rest sit one tap away under **More (n)** in that same section (left menu), under **+ n more** in the
+App Launcher, and in the **More** list of the top tabs. The menu search ("/") still finds every page, and no access
+changes: roles decide which pages someone may open, this only decides which of those are listed first.
+
+- The everyday list is `EVERYDAY` in `frontend/src/lib/menuUse.js`.
+- Each person's own habits count too: a page they open on 3 or more days in 30 joins their everyday list in that
+  browser (kept in localStorage `madio.nav.use`; `recordVisit` notes each page they open).
+- The page you are on is always listed. A section whose pages are all rarely used shows them all.
+- Which sections have More opened is remembered per browser (`madio.nav.more`).
+
+How others do it:
+- **Salesforce Lightning:** the admin sets each app's navigation items per profile; each person can add or reorder
+  their own with "Personalize your nav bar"; everything else lives in the App Launcher ("View All"). On the phone a
+  few bottom tabs per profile, the rest under Menu.
+- **Dynamics 365:** each app module's site map shows only the areas for that role, plus "Recent" and "Pinned" lists.
+- **MADIO:** roles already trim the list (like Salesforce profiles / Dynamics security roles); instead of asking an admin
+  to curate nav items, the menu learns each person's regular pages from use, and search covers the rest.

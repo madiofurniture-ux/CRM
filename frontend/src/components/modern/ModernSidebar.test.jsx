@@ -27,7 +27,7 @@ test("lists only the pages the person has a grant for, grouped under their secti
   expect(links()).toEqual(expect.arrayContaining(["modern-nav-dashboard", "modern-nav-leads", "modern-nav-quotes"]));
   expect(links()).not.toContain("modern-nav-inventory");
   expect(links()).not.toContain("modern-nav-roles");                       // admin-only
-  const headings = [...host.querySelectorAll("button[aria-expanded]")].map((b) => b.textContent);
+  const headings = [...host.querySelectorAll("button[aria-controls]")].map((b) => b.textContent);
   // Catalogue rides the quotes grant; Dashboards (Reports) rides the leads/quotes/visitors grant, so everyone who sells
   // reaches it; sections with nothing to show are not drawn.
   expect(headings).toEqual(["My Day", "Sales", "Catalogues & Studio", "Reports"]);
@@ -165,4 +165,37 @@ test("collapsed, the menu search is a button that opens the page search box", as
   await click(host.querySelector('[data-testid="modern-menu-search-open"]'));
   expect(seen).toHaveBeenCalled();
   window.removeEventListener("madio:open-page-jumper", seen);
+});
+
+test("rarely used pages wait under More in their section; opening More is remembered", async () => {
+  mockUser = { role: "admin" };
+  await mount();
+  expect(links()).toContain("modern-nav-leads");                            // everyday
+  expect(links()).not.toContain("modern-nav-quote-followups");              // occasional
+  const more = host.querySelector('[data-testid="modern-nav-more-sell"]');
+  expect(more.textContent).toMatch(/^More \(\d+\)$/);
+  await click(more);
+  expect(links()).toContain("modern-nav-quote-followups");
+  expect(more.textContent).toBe("Fewer");
+  expect(JSON.parse(window.localStorage.getItem("madio.nav.more"))).toEqual(["sell"]);
+  act(() => root.unmount()); host.remove();
+  await mount();                                                            // reloaded
+  expect(links()).toContain("modern-nav-quote-followups");
+});
+
+test("a page the person opens on 3 days in a month joins their everyday list", async () => {
+  mockUser = { role: "admin" };
+  const today = Math.floor(Date.now() / 86400000);
+  window.localStorage.setItem("madio.nav.use", JSON.stringify({ "eway-bills": [today - 9, today - 4, today] }));
+  await mount();
+  expect(links()).toContain("modern-nav-eway-bills");
+  expect(links()).not.toContain("modern-nav-pnl");
+});
+
+test("the page you are on is listed even when it is a rarely used one", async () => {
+  mockUser = { role: "admin" };
+  mockPath = "/quotes/builder";
+  await mount();
+  expect(links()).toContain("modern-nav-quote-builder");
+  expect(links()).not.toContain("modern-nav-quote-followups");
 });
