@@ -26154,6 +26154,8 @@ async def normalize_role(doc: dict, existing: dict | None, user: dict) -> None:
         doc["special"] = [k for k in perm.SPECIAL_ACCESS if k in (doc.get("special") or [])]
     if "screens" in doc:
         doc["screens"] = screens_mod.clean_screens(doc.get("screens"), perm.kind_of(doc if "kind" in doc else existing))
+    if perm.kind_of(doc if "kind" in doc else existing) == perm.SET_KIND and "mobile_tabs" in doc:
+        doc["mobile_tabs"] = []                    # phone tabs belong on the Role, like divisions
     if perm.kind_of(doc if "kind" in doc else existing) == perm.SET_KIND and doc.get("divisions"):
         raise HTTPException(status_code=400, detail="Divisions belong on the Role: a permission set only adds access.")
     if "divisions" in doc:

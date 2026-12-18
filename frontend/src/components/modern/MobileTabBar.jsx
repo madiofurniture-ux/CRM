@@ -9,13 +9,15 @@ import { makeVisible, quickItems } from "@/lib/navModel";
 const OWN_BOTTOM_BAR = ["/quotes/walk", "/quotes/builder", "/virtual-catalogue"];
 export const showsTabBar = (pathname) => !OWN_BOTTOM_BAR.some((p) => pathname.startsWith(p));
 
-/** Phones and portrait tablets: the person's four most-used pages one tap away, and Menu for the rest.
- * Which four depends on what their Role opens (navModel QUICK_IDS): sales get Home, Leads, Store walk, Quotes;
- * accounts get Home, Outstanding, Invoices, Payments. */
+/** Phones and portrait tablets: four tabs one tap away, and Menu for the rest. The four are the Role's phone tabs when
+ * an admin picked them (Roles & Permissions), otherwise the set that fits what the person opens (navModel TAB_SETS):
+ * sales get Home, Leads, Store walk, Quotes; accounts Home, Outstanding, Invoices, Payments; stock and delivery their own. */
 export default function MobileTabBar({ onMenu }) {
   const { pathname } = useLocation();
-  const { user, canAccess, canOpen, canSeeCost } = useAuth();
-  const items = useMemo(() => quickItems(makeVisible({ user, canAccess, canOpen, canSeeCost })), [user, canAccess, canOpen, canSeeCost]);
+  const { user, roles, canAccess, canOpen, canSeeCost } = useAuth();
+  const roleTabs = (roles || []).find((r) => r.id === user?.role_id)?.mobile_tabs;
+  const items = useMemo(() => quickItems(makeVisible({ user, canAccess, canOpen, canSeeCost }), undefined, undefined,
+    { roleTabs, isAdmin: user?.role === "admin" }), [user, roleTabs, canAccess, canOpen, canSeeCost]);
   const current = navItemForPath(pathname);
   if (!showsTabBar(pathname)) return null;
   const cell = "touch-target flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 py-1.5 text-[11px] font-medium rounded-[var(--radius-md)] focus-visible:outline-2 focus-visible:outline-[var(--color-primary)]";
