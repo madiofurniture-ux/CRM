@@ -26331,7 +26331,7 @@ async def _ask_log(user: dict, row: dict) -> None:
 async def ask_madio_status(user: dict = Depends(get_current_user)):
     """Whether Ask MADIO can answer (the AI key is set), how many questions are left today, and the starter prompts."""
     used = await _ask_used_today(user)
-    return {"ai": po_reader.ai_available(), "model": ask_madio.model(), "daily_limit": ask_madio.DAILY_LIMIT,
+    return {"ai": ask_madio.available(), "model": ask_madio.model(), "daily_limit": ask_madio.DAILY_LIMIT,
             "used_today": used, "suggestions": ask_madio.SUGGESTIONS}
 
 
@@ -26351,7 +26351,7 @@ async def ask_madio_ask(payload: AskTurn, request: Request, user: dict = Depends
                                   page=payload.page, language=payload.language.strip())
     except po_reader.ReadError as e:
         await _ask_log(user, {"kind": "ask", "question": question[:500], "ok": False, "error": str(e)[:200]})
-        return {"reply": str(e), "cards": [], "actions": [], "ai": po_reader.ai_available()}
+        return {"reply": str(e), "cards": [], "actions": [], "ai": ask_madio.available()}
     await _ask_log(user, {"kind": "ask", "question": question[:500], "ok": True, "tools": out["tools"][:20],
                           "proposed": [f"{a['op']} {a['entity']}" for a in out["actions"]],
                           "tokens_in": out["tokens_in"], "tokens_out": out["tokens_out"], "model": out["model"],

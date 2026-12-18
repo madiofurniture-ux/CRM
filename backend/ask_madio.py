@@ -31,13 +31,33 @@ import po_reader
 MAX_ROUNDS = 6                 # tool rounds in one question
 MAX_RESULT_CHARS = 9000        # one tool's answer, as the AI sees it
 DAILY_LIMIT = int(os.environ.get("ASSISTANT_DAILY_LIMIT", "150") or 150)   # questions per person per day
-# USD per million tokens (input, output), for the cost shown in the log. Opus 5.5 by default.
+# USD per million tokens (input, output), for the cost shown in the log.
 PRICES = {"claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-5": (2.0, 10.0), "claude-haiku-5-5": (0.10, 0.50)}
 USD_INR = 86.0
+# Haiku 5.5 by default: about Rs 0.2-0.5 a question (Opus 5.5 was Rs 5-10). ASSISTANT_AI_MODEL overrides it.
+DEFAULT_MODEL = "claude-haiku-5-5"
+# Models that take the server-side refusal fallback; Haiku 5.5 has none.
+FALLBACK_MODELS = {"claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-fable-5-1"}
+
+
+def local_url() -> str:
+    """A local model server (Ollama, e.g. http://127.0.0.1:11434) on our own machine. When set, Ask MADIO uses it
+    instead of Claude, at no cost per question. ASSISTANT_LOCAL_MODEL names the model (default qwen2.5:3b)."""
+    return (os.environ.get("ASSISTANT_LOCAL_URL", "") or "").strip().rstrip("/")
+
+
+def local_model() -> str:
+    return (os.environ.get("ASSISTANT_LOCAL_MODEL", "") or "").strip() or "qwen2.5:3b"
 
 
 def model() -> str:
-    return (os.environ.get("ASSISTANT_AI_MODEL", "") or "").strip() or po_reader.AI_MODEL
+    if local_url():
+        return "local:" + local_model()
+    return (os.environ.get("ASSISTANT_AI_MODEL", "") or "").strip() or DEFAULT_MODEL
+
+
+def available() -> bool:
+    return bool(local_url()) or po_reader.ai_available()
 
 
 # (method, path under /api, query params, json body) -> (status code, parsed json)
@@ -592,6 +612,8 @@ def history_messages(history: list, question: str, intro: str) -> list:
 
 
 def cost_inr(m: str, tokens_in: int, tokens_out: int) -> float:
+    if m.startswith("local:"):
+        return 0.0
     pin, pout = PRICES.get(m, PRICES["claude-opus-5-5"])
     return round((tokens_in * pin + tokens_out * pout) / 1_000_000 * USD_INR, 2)
 
@@ -607,6 +629,8 @@ async def ask(question: str, history: list, user: dict, caller: Caller, full: bo
     tokens_out, model}. Raises po_reader.ReadError with a line the person can read."""
     import anthropic
 
+    if client is None and local_url():
+        return await ask_local(question, history, user, caller, full, today, page, language)
     if client is None:
         if not po_reader.ai_available():
             raise po_reader.ReadError("Ask MADIO is off: the administrator hasn't set the AI key on the server.")
@@ -620,12 +644,12 @@ async def ask(question: str, history: list, user: dict, caller: Caller, full: bo
     reply = ""
     for _ in range(MAX_ROUNDS):
         try:
+            extra = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"} if m in FALLBACK_MODELS else {}
             resp = await client.beta.messages.create(
                 model=m, max_tokens=4000,
-                betas=["server-side-fallback-2026-07-01"], fallbacks="default",
                 output_config={"effort": "low"},
                 system=[{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}}],
-                tools=TOOLS, messages=messages,
+                tools=TOOLS, messages=messages, **extra,
             )
         except anthropic.AuthenticationError as e:
             raise po_reader.ReadError("The AI key on the server was not accepted.") from e
@@ -667,6 +691,77 @@ async def ask(question: str, history: list, user: dict, caller: Caller, full: bo
             cards.append(c)
     return {"reply": reply, "cards": cards[:8], "actions": actions[:5], "tools": used, "tokens_in": t_in,
             "tokens_out": t_out, "model": m}
+
+
+def _dedupe(found: list) -> list:
+    seen, cards = set(), []
+    for c in found:
+        k = (c["entity"], c["id"])
+        if c["id"] and k not in seen:
+            seen.add(k)
+            cards.append(c)
+    return cards[:8]
+
+
+LOCAL_TOOLS = [{"type": "function", "function": {"name": t["name"], "description": t["description"],
+                                                  "parameters": t["input_schema"]}} for t in TOOLS]
+
+
+async def ask_local(question: str, history: list, user: dict, caller: Caller, full: bool, today: date, page: str = "",
+                    language: str = "", post=None) -> dict:
+    """The same tool loop on a local model (Ollama /api/chat). Nothing leaves our server and nothing is billed.
+    The same tools run as the person, so roles, masking and the confirm card work exactly as with Claude."""
+    import httpx
+
+    m = local_model()
+    if post is None:
+        async def post(body: dict) -> dict:
+            async with httpx.AsyncClient(timeout=180.0) as c:
+                r = await c.post(local_url() + "/api/chat", json=body)
+                r.raise_for_status()
+                return r.json()
+    messages = [{"role": "system", "content": SYSTEM}] + \
+        history_messages(history, question, opening(user, today, full, page, language))
+    found: list = []
+    actions: list = []
+    used: list = []
+    t_in = t_out = 0
+    reply = ""
+    for _ in range(MAX_ROUNDS):
+        try:
+            data = await post({"model": m, "messages": messages, "tools": LOCAL_TOOLS, "stream": False,
+                               "options": {"temperature": 0.2}})
+        except Exception as e:
+            raise po_reader.ReadError("The local AI on our server is not answering right now.") from e
+        t_in += int(data.get("prompt_eval_count") or 0)
+        t_out += int(data.get("eval_count") or 0)
+        msg = data.get("message") or {}
+        calls = msg.get("tool_calls") or []
+        if not calls:
+            reply = str(msg.get("content") or "").strip()
+            break
+        messages.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": calls})
+        for c in calls:
+            fn = c.get("function") or {}
+            name = str(fn.get("name") or "")
+            args = fn.get("arguments") or {}
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    args = {}
+            used.append(name)
+            try:
+                out = await run_tool(name, args if isinstance(args, dict) else {}, caller, full, today, found, actions)
+            except Exception as e:  # a tool failing must not end the answer
+                out = {"error": f"That look-up failed ({type(e).__name__})."}
+            messages.append({"role": "tool", "tool_name": name, "content": _clip(out)})
+    else:
+        reply = reply or "That took too many steps. Try asking in a narrower way."
+    if not reply:
+        reply = "I've put it on the card below." if actions else "I couldn't find an answer to that."
+    return {"reply": reply, "cards": _dedupe(found), "actions": actions[:5], "tools": used, "tokens_in": t_in,
+            "tokens_out": t_out, "model": "local:" + m}
 
 
 SUGGESTIONS = [

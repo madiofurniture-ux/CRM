@@ -31,9 +31,16 @@ Code: `backend/ask_madio.py` (logic), routes in `backend/server.py` (search "Ask
 
 ## Cost and settings
 
-Uses the existing `ANTHROPIC_API_KEY` (no other paid service). Model: `ASSISTANT_AI_MODEL`, default the CRM's AI
-model (`claude-opus-5-5`, effort low). A typical question is 1-3 look-ups, about 10-20k input and under 1k output
-tokens: roughly ₹4-8 per question on Opus 5.5. `claude-haiku-5-5` would be well under ₹1 if the owner chooses it.
+Uses the existing `ANTHROPIC_API_KEY` (no other paid service). Model: `ASSISTANT_AI_MODEL`, default
+`claude-haiku-5-5` (effort low, Dec 18 2026 on the owner's "make it cheaper"). A typical question is 1-3 look-ups,
+about 10-20k input and under 1k output tokens: roughly ₹0.2-0.5 a question on Haiku 5.5 (Opus 5.5 was ₹5-10;
+set `ASSISTANT_AI_MODEL=claude-opus-5-5` to go back). Opus/Sonnet get the server-side refusal fallback; Haiku has none.
+
+**Local model (no cost per question):** set `ASSISTANT_LOCAL_URL` (an Ollama server, e.g. `http://127.0.0.1:11434`)
+and `ASSISTANT_LOCAL_MODEL` (default `qwen2.5:3b`). The same tools, masking, confirm card and log apply; nothing
+leaves our server and `cost_inr` is 0. Off by default: on a 2-CPU, no-GPU server shared with MongoDB and the API, a
+3B model is slow (tens of seconds to minutes a question) and weaker at Hindi/Telugu and at filling records, so
+try it there before relying on it.
 The log keeps the real figure per question.
 
 Voice is the browser's own speech-to-text (Chrome and Edge; Chrome sends the audio to Google). Safari on iPhone
