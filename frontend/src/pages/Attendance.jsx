@@ -276,7 +276,7 @@ export default function Attendance() {
         }
       />
 
-      <div className="p-6 space-y-6" data-testid="attendance-page">
+      <div className="p-4 sm:p-6 space-y-6" data-testid="attendance-page">
         <div role="tablist" aria-label="Attendance" className="flex gap-1 border-b border-[var(--color-border)] overflow-x-auto">
           {[["mine", "My attendance", true], ["today", "Today", att?.manager], ["muster", "Muster", att?.manager],
             ["leave", "Leave", true], ["helpers", "Helpers", isKiosk], ["settings", "Settings", isAdmin]].filter((t) => t[2]).map(([k, l]) => (

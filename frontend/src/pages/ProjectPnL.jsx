@@ -60,7 +60,7 @@ export default function ProjectPnL() {
           </button>
         }
       />
-      <div className="p-6 space-y-6 max-w-[1600px]" data-testid="project-pnl-page">
+      <div className="p-4 sm:p-6 space-y-6 max-w-[1600px]" data-testid="project-pnl-page">
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <KpiCard label="Total Contract Revenue" value={inr(summary?.total_contract_revenue)}
             hint={`Across ${projects.length} project${projects.length === 1 ? "" : "s"}`}

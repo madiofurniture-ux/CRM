@@ -59,7 +59,7 @@ export default function CustomFields() {
   return (
     <>
       <Topbar title="Custom Fields" subtitle="Add extra fields to Leads and Customers without a code change" />
-      <div className="p-6 space-y-5">
+      <div className="p-4 sm:p-6 space-y-5">
         <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 text-sm text-[var(--ink-2)] flex gap-3">
           <SlidersHorizontal size={18} className="shrink-0 mt-0.5 text-[var(--brand)]" />
           <div>Define extra fields per record type. Choose where each one shows up: the list table, the filter bar, or the detail form.</div>

@@ -271,7 +271,7 @@ function SheetEditor({ sheetId }) {
           </>
         )} />
 
-      <div className="p-6 space-y-4" data-testid="order-sheet-editor">
+      <div className="p-4 sm:p-6 space-y-4" data-testid="order-sheet-editor">
         <Link to="/purchase-orders/sheets" className="inline-flex items-center gap-1 text-sm text-[var(--ink-3)]"><ArrowLeft size={14} />Order sheets</Link>
 
         <div className="flex flex-wrap gap-3 items-end">

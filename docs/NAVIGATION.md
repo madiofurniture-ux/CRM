@@ -194,3 +194,10 @@ Dec 11-18 (no page added or removed, access unchanged):
 
 Salesforce lets each person reorder an app's nav items ("Edit nav items"); Dynamics 365 orders the site map per app
 by the admin. Here the order comes from measured use; each person's own Recent list (menu search) covers the rest.
+
+### Phone fit on admin and money pages (2026-12-18)
+
+22 pages (Cashbook, Payments, Attendance, Reports, Tally ledger, Project P&L, Incentives, Setup pages and others) used a
+fixed 24 px page margin; on a phone they now use 16 px (24 px from 640 px up), as the newer pages already do. The sales
+ageing tiles on Outstanding show two to a row on phones (four on laptops), and the size boxes on the stock item form
+two to a row on phones.

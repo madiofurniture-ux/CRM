@@ -60,7 +60,7 @@ export default function ExecutiveDashboard() {
   return (
     <>
       <Topbar title="Executive Analytics" subtitle="Pipeline, revenue, and sales-rep commissions" />
-      <div className="p-6 space-y-6" data-testid="executive-dashboard-page">
+      <div className="p-4 sm:p-6 space-y-6" data-testid="executive-dashboard-page">
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <KpiCard label="Win Rate" value={pipeline ? `${pipeline.win_rate}%` : "—"}
             hint={pipeline ? `${pipeline.won} of ${pipeline.total} quotes` : ""} icon={Target} testid="kpi-win-rate" />

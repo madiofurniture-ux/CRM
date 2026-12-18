@@ -894,7 +894,7 @@ export default function Inventory() {
               </div>
               <PlacesEditor location={form.location} qty={form.qty} places={form.places} options={floors.map((f) => f.name)}
                             onChange={(places) => setForm((f) => ({ ...f, places }))} />
-              <div className="col-span-2 grid grid-cols-4 gap-3 items-end">
+              <div className="col-span-2 grid grid-cols-2 sm:grid-cols-4 gap-3 items-end">
                 <F l={`Width (${form.dimension_unit})`} t="number" v={toDisplay(form.width_mm, form.dimension_unit)}
                    oc={(v) => setForm({ ...form, width_mm: v })} t2="if-width" />
                 <F l={`Height (${form.dimension_unit})`} t="number" v={toDisplay(form.height_mm, form.dimension_unit)}

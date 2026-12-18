@@ -70,7 +70,7 @@ export default function FinancialYear() {
         subtitle={`Current FY ${currentFy} · ${visibleCount.toLocaleString("en-IN")} records visible${hiddenCount ? ` · ${hiddenCount.toLocaleString("en-IN")} hidden` : ""}`}
       />
 
-      <div className="p-6 space-y-5">
+      <div className="p-4 sm:p-6 space-y-5">
         <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 text-sm text-[var(--ink-2)] flex gap-3">
           <CalendarRange size={18} className="shrink-0 mt-0.5 text-[var(--brand)]" />
           <div>

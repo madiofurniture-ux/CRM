@@ -48,7 +48,7 @@ export default function DataCheck() {
             </button>
           </div>
         } />
-      <div className="p-6 space-y-6" data-testid="data-check-page">
+      <div className="p-4 sm:p-6 space-y-6" data-testid="data-check-page">
         {!data ? <div className="flex justify-center p-10"><Loader2 className="animate-spin" /></div> : (
           <>
             {done && (
