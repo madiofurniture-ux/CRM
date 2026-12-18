@@ -9,7 +9,9 @@ let mockCreate = true;
 jest.mock("react-router-dom", () => ({
   Link: ({ to, children, onClick, ...p }) => <a href={to} onClick={(e) => { e.preventDefault(); if (onClick) onClick(e); }} {...p}>{children}</a>,
   useLocation: () => ({ pathname: mockPath }),
+  useNavigate: () => mockNavigate,
 }));
+const mockNavigate = jest.fn();
 jest.mock("@/context/AuthContext", () => ({ useAuth: () => ({ user: mockUser, canAccess: (p) => mockAccess(p), canDo: (m, a) => mockAccess(m) && (a !== "create" || mockCreate), canSeeCost: false }) }));
 
 global.IS_REACT_ACT_ENVIRONMENT = true;
@@ -119,4 +121,48 @@ test("a deep link marks both the page and its section", async () => {
   act(() => root.unmount()); host.remove();
   await mount();
   expect(host.querySelector('[aria-current="page"]').getAttribute("data-testid")).toBe("modern-nav-customers");
+});
+
+const type = async (input, value) => {
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+  await act(async () => { setter.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true })); });
+};
+
+test("Search menu finds a page by name or by a word people use for it, and hides the sections while typing", async () => {
+  await mount();
+  const input = host.querySelector('[data-testid="modern-menu-search-input"]');
+  expect(input.getAttribute("placeholder")).toBe("Search menu");
+  await type(input, "lea");
+  expect(links()).toContain("modern-menu-search-hit-leads");
+  expect(host.querySelector("#nav-sell").closest("div.flex-1").classList.contains("hidden")).toBe(true);
+  await type(input, "grn");                                                 // a search word, not part of the name
+  expect(links()).toContain("modern-menu-search-hit-goods-receipts");
+  await type(input, "zzzz");
+  expect(host.querySelector('[data-testid="modern-menu-search-empty"]')).not.toBeNull();
+  await type(input, "");
+  expect(host.querySelector("#nav-sell").closest("div.flex-1").classList.contains("hidden")).toBe(false);
+});
+
+test("Search menu only offers pages the person may open, and Enter opens the first hit", async () => {
+  mockAccess = (p) => ["quotes", "leads", "dashboard"].includes(Array.isArray(p) ? p[0] : p);
+  const onNavigate = jest.fn();
+  mockNavigate.mockClear();
+  await mount({ onNavigate });
+  const input = host.querySelector('[data-testid="modern-menu-search-input"]');
+  await type(input, "grn");
+  expect(links()).not.toContain("modern-menu-search-hit-goods-receipts");
+  await type(input, "leads");
+  await act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+  expect(mockNavigate).toHaveBeenCalledWith("/leads");
+  expect(onNavigate).toHaveBeenCalled();
+});
+
+test("collapsed, the menu search is a button that opens the page search box", async () => {
+  const seen = jest.fn();
+  window.addEventListener("madio:open-page-jumper", seen);
+  await mount({ collapsed: true });
+  expect(host.querySelector('[data-testid="modern-menu-search-input"]')).toBeNull();
+  await click(host.querySelector('[data-testid="modern-menu-search-open"]'));
+  expect(seen).toHaveBeenCalled();
+  window.removeEventListener("madio:open-page-jumper", seen);
 });

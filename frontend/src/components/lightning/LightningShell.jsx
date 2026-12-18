@@ -15,6 +15,7 @@ import OrgSwitcher from "@/components/OrgSwitcher";
 import MenuLayoutSwitch from "@/components/MenuLayoutSwitch";
 import SkinSwitch from "@/components/SkinSwitch";
 import MobileTabBar, { showsTabBar } from "@/components/modern/MobileTabBar";
+import PageJumper from "@/components/nav/PageJumper";
 
 // Same reversible module gating as the sidebar shell (lib/navModel.js ITEM_FLAG, from featureFlags.js).
 const APP_KEY = "madio.app";
@@ -56,6 +57,7 @@ export default function LightningShell({ children }) {
     .map((sec) => ({ app: apps.find((a) => a.id === sec.app.id) || sec.app, items: sec.ids.map((id) => NAV_BY_ID[id]) })),
   [apps]); // eslint-disable-line react-hooks/exhaustive-deps
   const pages = useMemo(() => sections.flatMap((sec) => sec.items), [sections]);
+  const jumpGroups = useMemo(() => sections.map((sec) => ({ label: sec.app.label, items: sec.items })), [sections]);
 
   const current = navItemForPath(pathname);
   // The app stays what the person chose while its tabs cover this page;
@@ -148,6 +150,7 @@ export default function LightningShell({ children }) {
 
       {launcher && <AppLauncher apps={apps} sections={sections} currentId={current?.id} onClose={() => setLauncher(false)} onApp={chooseApp}
                                  onItem={(i) => { setLauncher(false); nav(i.to); }} />}
+      <PageJumper groups={jumpGroups} />
     </div>
   );
 }

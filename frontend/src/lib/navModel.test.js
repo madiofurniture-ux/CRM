@@ -19,8 +19,8 @@ test("a page folded into another screen still exists in nav.js (it still routes)
 });
 
 test("the sections come in daily-use order, and the section lists only name real pages", () => {
-  expect(SECTIONS.map((s) => s.label)).toEqual(["My Day", "Sales", "Orders & Delivery", "Accounts", "Catalogues & Studio",
-    "Stock & Purchasing", "Reports", "People & Admin", "Setup"]);
+  expect(SECTIONS.map((s) => s.label)).toEqual(["My Day", "Sales", "Stock & Purchasing", "Orders & Delivery", "Accounts",
+    "Catalogues & Studio", "Reports", "People & Admin", "Setup"]);
   const known = new Set(NAV.map((n) => n.id));
   SECTIONS.forEach((s) => s.ids.forEach((id) => expect(known.has(id)).toBe(true)));
   expect(sectionOf(NAV.find((n) => n.id === "architect-studio"))).toBe("catalogue");
@@ -70,10 +70,10 @@ describe("makeVisible: the same rule the other shells use (the server checks aga
 describe("the sidebar puts the daily work first", () => {
   const order = () => buildSections(all).flatMap((s) => s.items.map((i) => i.id));
   const at = (id) => order().indexOf(id);
-  test("My Day opens the menu: Home, the daily planner, and the guide", () => {
+  test("My Day opens the menu: Home, approvals, and the daily planner (order of use, Dec 2026)", () => {
     // Tasks, Meet Planner, Lead Follow-ups and Work Scheduler are reached from Daily Planner's own tab
     // strip (PlannerTabs), not their own My Day row — see HIDDEN_FROM_SIDEBAR.
-    expect(order().slice(0, 3)).toEqual(["dashboard", "daily-planner", "start-here"]);
+    expect(order().slice(0, 3)).toEqual(["dashboard", "approvals", "daily-planner"]);
   });
   test("selling comes before orders, orders before the accounts desk", () => {
     ["leads", "store-walk", "quotes"].forEach((id) => expect(at(id)).toBeLessThan(at("sales")));
@@ -81,9 +81,12 @@ describe("the sidebar puts the daily work first", () => {
     expect(at("delivery-challans")).toBeLessThan(at("outstanding"));
     expect(at("outstanding")).toBeLessThan(at("invoice-gen"));
   });
-  test("daily work is nearer the top than catalogues, stock, reports and administration", () => {
+  test("daily work is nearer the top than catalogues, reports and administration; stock follows selling", () => {
+    // Live traffic Dec 11-18 2026: Stock is opened more than the accounts desk, so it sits right after Sales.
+    ["quotes", "store-walk", "visitors", "leads"].forEach((id) => expect(at(id)).toBeLessThan(at("inventory")));
+    expect(at("inventory")).toBeLessThan(at("sales"));
     ["leads", "quotes", "outstanding", "invoice-gen", "expenses"].forEach((id) => {
-      ["catalogues", "inventory", "analytics", "roles", "forms", "data-centre", "go-live", "audit-trail"].forEach((later) =>
+      ["catalogues", "analytics", "roles", "forms", "data-centre", "go-live", "audit-trail"].forEach((later) =>
         expect(at(id)).toBeLessThan(at(later)));
     });
     expect(buildSections(all).slice(-2).map((s) => s.id)).toEqual(["people", "setup"]);

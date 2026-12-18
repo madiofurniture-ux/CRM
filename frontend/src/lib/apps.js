@@ -3,21 +3,22 @@
 // list of pages, routes and permissions); this only groups and colours them.
 import { NAV } from "@/lib/nav";
 
+// Apps and tabs are in order of use (live server traffic, Dec 11-18 2026: Jags asked for menus "in the order of usage").
 // Seven apps, each a short row of tabs for one person's daily job (revamp, Dec 2026). A tab also stands for the
 // screens on its strip (TAB_GROUPS below), so about 35 tabs reach all ~75 pages and nothing hides under "More" on a
 // laptop. Ids stay as they were (people's saved app choice keeps working); the labels say what each app is for.
 export const APPS = [
   { id: "sales", label: "Sales", blurb: "Visitors, leads, quotes and orders", color: "#0B827C",
-    // Along the way a sale goes, most-used first, so on a narrow screen it's the occasional ones that go under "More".
-    tabs: ["dashboard", "visitors", "leads", "quotes", "store-walk", "sales", "contacts", "catalogues", "daily-planner"] },
+    // Most-used first (live server traffic, Dec 11-18 2026), so on a narrow screen it's the occasional ones that go under "More".
+    tabs: ["dashboard", "quotes", "store-walk", "visitors", "leads", "contacts", "sales", "daily-planner", "catalogues"] },
+  { id: "stock", label: "Stock & Buying", blurb: "Stock, receiving, purchase orders and transfers", color: "#8A5A3B",
+    tabs: ["inventory", "purchase-orders", "goods-receipts", "stock-transfers"] },
   { id: "service", label: "Delivery", blurb: "Orders, challans, projects and service", color: "#3BA755",
     tabs: ["sales", "delivery-challans", "projects", "dwsurvey", "service"] },
-  { id: "stock", label: "Stock & Buying", blurb: "Stock, receiving, purchase orders and transfers", color: "#8A5A3B",
-    tabs: ["inventory", "goods-receipts", "purchase-orders", "stock-transfers"] },
   { id: "finance", label: "Money", blurb: "Receivables, invoices, cash and P&L", color: "#2E6E73",
     tabs: ["accounts-home", "outstanding", "invoice-gen", "cashbook", "pnl"] },
   { id: "people", label: "Team", blurb: "Your day, approvals and attendance", color: "#C98A1B",
-    tabs: ["daily-planner", "approvals", "attendance", "discussions", "promoter-meetings"] },
+    tabs: ["approvals", "daily-planner", "attendance", "discussions", "promoter-meetings"] },
   { id: "insights", label: "Insights", blurb: "Dashboards, collections and reports", color: "#5867E8",
     tabs: ["sales-charts", "pulse", "sales-tracker", "analytics"] },
   { id: "admin", label: "Setup", blurb: "Users, workflows, forms and data", color: "#706E6B",
