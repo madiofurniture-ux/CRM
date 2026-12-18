@@ -134,13 +134,13 @@ test("Search menu finds a page by name or by a word people use for it, and hides
   expect(input.getAttribute("placeholder")).toBe("Search menu");
   await type(input, "lea");
   expect(links()).toContain("modern-menu-search-hit-leads");
-  expect(host.querySelector("#nav-sell").closest("div.flex-1").className).toContain("hidden");
+  expect(host.querySelector("#nav-sell").closest("div.flex-1").classList.contains("hidden")).toBe(true);
   await type(input, "grn");                                                 // a search word, not part of the name
   expect(links()).toContain("modern-menu-search-hit-goods-receipts");
   await type(input, "zzzz");
   expect(host.querySelector('[data-testid="modern-menu-search-empty"]')).not.toBeNull();
   await type(input, "");
-  expect(host.querySelector("#nav-sell").closest("div.flex-1").className).not.toContain("hidden");
+  expect(host.querySelector("#nav-sell").closest("div.flex-1").classList.contains("hidden")).toBe(false);
 });
 
 test("Search menu only offers pages the person may open, and Enter opens the first hit", async () => {
