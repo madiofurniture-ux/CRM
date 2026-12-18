@@ -22,3 +22,4 @@ python-pptx>=1.0.2         # catalogue_pptx.py: the PowerPoint copy of each made
 anthropic>=1.17.0,<2         # po_reader.py reads vendor photos / scanned PDFs (only when ANTHROPIC_API_KEY is set)
 xlrd>=2.0.1                # po_reader.py reads vendors' old .xls quotations
 defusedxml>=0.7.1          # openpyxl / xlrd use it to refuse XML bombs in uploaded spreadsheets
+httpx>=0.27.0              # Ask MADIO calls this app's own API in-process (server._ask_caller); anthropic 1.x no longer pulls it in

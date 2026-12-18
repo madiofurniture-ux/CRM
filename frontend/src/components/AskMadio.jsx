@@ -98,7 +98,9 @@ export default function AskMadio({ className = "lx-icon-btn" }) {
       push({ from: "bot", text: data.reply, cards: data.cards || [],
         actions: (data.actions || []).map((a) => ({ ...a, state: "open", edit: { ...a.fields } })) });
     } catch (e) {
-      push({ from: "bot", local: true, text: `Sorry, I couldn't answer that: ${formatApiError(e.response?.data?.detail) || "the server did not answer"}. Try again in a moment.` });
+      const why = e.response ? (e.response.data?.detail ? formatApiError(e.response.data.detail) : `the server had a problem (${e.response.status})`)
+        : "the server didn't answer, it may be waking up";
+      push({ from: "bot", local: true, text: `Sorry, I couldn't answer that: ${String(why).replace(/\.+$/, "")}. Try again in a minute.` });
     } finally { setBusy(false); }
   };
 
