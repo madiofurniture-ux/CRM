@@ -97,34 +97,66 @@ export default function AskMadio({ className = "lx-icon-btn" }) {
   const editField = (msgId, key, field, value) => setMessages((all) => all.map((m) => (m.id !== msgId ? m : {
     ...m, actions: m.actions.map((a) => (a.key === key ? { ...a, edit: { ...a.edit, [field]: value } } : a)) })));
 
+  // Phones (iPhone Safari above all) often keep words as "partial" and never mark them final,
+  // and sometimes never fire onend at all, which left the mic stuck on "Listening…".
+  // So: keep the last partial words, stop after a quiet spell, and finish ourselves if the
+  // browser never says it has ended.
+  const sendRef = useRef(null);
+  sendRef.current = send;
+  const finishRef = useRef(null);
   const listen = () => {
     const Rec = speechApi();
     if (!Rec || busy) return;
     setMicError("");
-    const r = new Rec();
+    let r;
+    try { r = new Rec(); } catch { setMicError("Couldn't start the microphone. You can type, or use your keyboard's mic."); return; }
     r.lang = lang;
     r.continuous = false;
     r.interimResults = true;
-    let heard = "";
-    r.onresult = (e) => {
-      let finals = "", partial = "";
-      for (let i = e.resultIndex; i < e.results.length; i += 1) {
-        const piece = e.results[i][0]?.transcript || "";
-        if (e.results[i].isFinal) finals += piece; else partial += piece;
-      }
-      if (finals) { heard = `${heard} ${finals}`.trim(); setInput(heard); setInterim(""); } else setInterim(partial);
-    };
-    r.onerror = (e) => {
+    let heard = "", partial = "", done = false, failed = false, quiet = null, cap = null;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(quiet); clearTimeout(cap);
+      try { r.abort(); } catch { /* already stopped */ }
       setListening(false);
       setInterim("");
-      if (e.error === "not-allowed" || e.error === "service-not-allowed") setMicError("The microphone is blocked. Allow it for this site in the browser, then try again.");
-      else if (e.error !== "no-speech" && e.error !== "aborted") setMicError(`Voice typing stopped (${e.error}). You can type instead.`);
+      const said = `${heard} ${partial}`.trim();
+      if (said) sendRef.current?.(said);
+      else if (!failed) setMicError("I didn't catch anything. Try again, or tap the box and use your keyboard's mic.");
     };
-    r.onend = () => { setListening(false); setInterim(""); if (heard) send(heard); };
+    const wait = (ms) => { clearTimeout(quiet); quiet = setTimeout(() => { try { r.stop(); } catch { /* ignore */ } setTimeout(finish, 1500); }, ms); };
+    r.onresult = (e) => {
+      let finals = "", part = "";
+      for (let i = e.resultIndex; i < e.results.length; i += 1) {
+        const piece = e.results[i][0]?.transcript || "";
+        if (e.results[i].isFinal) finals += piece; else part += piece;
+      }
+      if (finals) { heard = `${heard} ${finals}`.trim(); partial = ""; } else partial = part.trim();
+      setInput(`${heard} ${partial}`.trim());
+      setInterim(partial);
+      wait(2500);
+    };
+    r.onerror = (e) => {
+      failed = e.error !== "no-speech" && e.error !== "aborted";
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") setMicError("The microphone is blocked. Allow it for this site in the browser, then try again.");
+      else if (e.error === "language-not-supported") setMicError("This phone can't do voice typing in that language here. Pick English, or use your keyboard's mic.");
+      else if (failed) setMicError(`Voice typing stopped (${e.error}). You can type, or use your keyboard's mic.`);
+      finish();
+    };
+    r.onend = finish;
     rec.current = r;
-    try { r.start(); setListening(true); } catch { setMicError("Couldn't start the microphone."); }
+    finishRef.current = finish;
+    try { r.start(); setListening(true); } catch { setMicError("Couldn't start the microphone. You can type, or use your keyboard's mic."); return; }
+    wait(8000);
+    cap = setTimeout(() => { try { r.stop(); } catch { /* ignore */ } setTimeout(finish, 1500); }, 30000);
   };
-  const stop = () => { try { rec.current?.stop(); } catch { /* already stopped */ } setListening(false); };
+  const stop = () => {
+    try { rec.current?.stop(); } catch { /* already stopped */ }
+    const finish = finishRef.current;
+    setTimeout(() => finish?.(), 1500);
+  };
+  useEffect(() => () => { try { rec.current?.abort(); } catch { /* ignore */ } }, []);
 
   const off = status && status.ai === false;
   const suggestions = status?.suggestions || [];
