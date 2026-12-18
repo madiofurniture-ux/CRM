@@ -9,6 +9,7 @@ export default function InventoryAnalytics() {
   const [data, setData] = useState(null);
 
   useEffect(() => { api.get("/analytics/inventory").then((r) => setData(r.data)); }, []);
+  const showCost = data?.total_cost !== null && data?.total_cost !== undefined;
 
   const Bar = ({ items, color = "var(--brand)" }) => {
     const max = Math.max(...items.map((x) => x.value), 1);
@@ -32,12 +33,14 @@ export default function InventoryAnalytics() {
   return (
     <>
       <Topbar title="Inventory Analytics" subtitle="Stock breakdown & insights" />
-      <div className="p-6 space-y-6 max-w-[1600px]" data-testid="inv-analytics-page">
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="p-4 sm:p-6 space-y-6 max-w-[1600px]" data-testid="inv-analytics-page">
+        <div className={`grid grid-cols-2 gap-4 ${showCost ? "lg:grid-cols-4" : "lg:grid-cols-3"}`}>
           <KpiCard label="Total Items" value={data?.total_items ?? 0} accent="brand" icon={Package} />
           <KpiCard label="Total Qty" value={data?.total_qty ?? 0} accent="moss" icon={Boxes} />
           <KpiCard label="MRP Value" value={inr(data?.total_mrp)} accent="neutral" icon={TrendingUp} />
-          <KpiCard label="Cost Value" value={inr(data?.total_cost)} accent="warn" icon={Warehouse} />
+          {/* Landing (cost) value is for the admin and promoters only; the server sends none to anyone else, and a "₹0"
+              tile would read as a real figure, so the tile is left out for them (owner, Dec 16 2026: audits). */}
+          {showCost && <KpiCard label="Cost Value" value={inr(data?.total_cost)} accent="warn" icon={Warehouse} />}
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
