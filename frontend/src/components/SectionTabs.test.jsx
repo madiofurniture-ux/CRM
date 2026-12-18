@@ -37,10 +37,10 @@ test("Leads ties its follow-ups, the call log and WhatsApp together, with the cu
   expect(lit.map((a) => a.textContent)).toEqual(["Leads"]);
 });
 
-test("Quotes carries the two boards, the follow-ups and the builder", async () => {
+test("Quotes carries the two boards, the forecast, the follow-ups and the builder", async () => {
   mockPath = "/pipeline";
   await mount("quotes");
-  expect(labels()).toEqual(["Quotes", "Deals board", "Quotation board", "Follow-ups", "Quote Builder"]);
+  expect(labels()).toEqual(["Quotes", "Deals board", "Forecast", "Quotation board", "Follow-ups", "Quote Builder"]);
   expect([...host.querySelectorAll("a")].find((a) => a.className.includes("bg-white")).textContent).toBe("Quotation board");
   act(() => root.unmount());
   host.remove();
