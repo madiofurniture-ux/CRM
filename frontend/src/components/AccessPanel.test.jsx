@@ -70,3 +70,23 @@ test("a permission set is given on top of the Role, and can be taken away", asyn
   await act(async () => { $("[data-testid=set-remove-sales]").click(); });
   expect(api.post).toHaveBeenCalledWith("/admin/access/permission-sets/assign", { user_ids: ["u2"], set_id: "p1", remove: true });
 });
+
+test("a permission set can be given until a day, and access that ends by itself is listed", async () => {
+  const review = { ...REVIEW, people: [
+    person("u1", "tech", { role_id: "r2", role_name: "ZZ Tech team" }),
+    person("u2", "sales", { role_id: "r1", role_name: "ZZ Sales", permission_sets: [{ id: "p1", name: "ZZ Stock", active: true, until: "2000-01-31", ended: true }] }),
+  ] };
+  api.get.mockImplementation((url) => Promise.resolve({ data: url.includes("backups") ? [] : review }));
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => { root.render(<AccessPanel roleId="p1" roleName="ZZ Stock" isSet />); });
+  expect($("[data-testid=access-ending]").textContent).toContain("Ended after 2000-01-31");
+  api.post.mockResolvedValue({ data: { changed: 1 } });
+  await act(async () => { $("[data-testid=role-give-tech]").click(); });
+  const day = $("[data-testid=role-give-until]");
+  const setValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+  await act(async () => { setValue.call(day, "2099-01-31"); day.dispatchEvent(new Event("input", { bubbles: true })); });
+  await act(async () => { $("[data-testid=role-give-apply]").click(); });
+  expect(api.post).toHaveBeenCalledWith("/admin/access/permission-sets/assign", { user_ids: ["u1"], set_id: "p1", until: "2099-01-31" });
+});

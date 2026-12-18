@@ -55,7 +55,7 @@ export default function AccessPanel({ roleId, roleName, isSet = false, version =
   };
   const what = isSet ? "permission set" : "Role";
   const give = () => adding.length && run(async () => {
-    if (isSet) await api.post("/admin/access/permission-sets/assign", { user_ids: adding, set_id: roleId, until: until || null });
+    if (isSet) await api.post("/admin/access/permission-sets/assign", { user_ids: adding, set_id: roleId, ...(until ? { until } : {}) });
     else await api.post("/admin/access/assign", { user_ids: adding, role_id: roleId });
     setAdding([]);
     setUntil("");
