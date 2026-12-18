@@ -32,7 +32,7 @@ afterEach(() => {
 
 test("Leads ties its follow-ups, the call log and WhatsApp together, with the current screen highlighted", async () => {
   await mount("leads");
-  expect(labels()).toEqual(["Leads", "Follow-ups", "Call Log", "WhatsApp", "Campaigns"]);
+  expect(labels()).toEqual(["Leads", "Follow-ups", "Call Log", "WhatsApp", "Campaigns", "Email"]);
   const lit = [...host.querySelectorAll("a")].filter((a) => a.className.includes("bg-white"));
   expect(lit.map((a) => a.textContent)).toEqual(["Leads"]);
 });
@@ -62,7 +62,7 @@ test("vendor brochures show only to people who may see landing prices", async ()
 test("a screen the person has no grant for is left out, and one screen alone draws no strip", async () => {
   mockAuth = { ...mockAuth, canAccess: (p) => !["calls", "whatsapp"].includes(p) };
   await mount("leads");
-  expect(labels()).toEqual(["Leads", "Follow-ups"]);
+  expect(labels()).toEqual(["Leads", "Follow-ups", "Email"]);
   act(() => root.unmount());
   host.remove();
   mockAuth = { ...mockAuth, canAccess: (p) => p === "customers" };

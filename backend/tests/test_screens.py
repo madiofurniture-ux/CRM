@@ -43,7 +43,7 @@ def _nav():
 
 def test_the_lists_match_the_menu_and_the_frontend():
     modules = set(_js_array(_read(FRONTEND / "lib" / "access.js"), "MODULES"))
-    rows = [r for r in _nav() if not r[2] and r[0] not in modules and r[0] not in ("start-here", "promoter-meetings")]
+    rows = [r for r in _nav() if not r[2] and r[0] not in modules and r[0] not in ("start-here", "promoter-meetings", "email-campaigns")]
     assert sorted(i for i, has_perm, _ in rows if has_perm) == sorted(screens.RIDING)
     assert sorted(i for i, has_perm, _ in rows if not has_perm) == sorted(screens.PERSON)
     js = _read(FRONTEND / "lib" / "screens.js")
