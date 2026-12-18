@@ -25,15 +25,15 @@ export const ITEM_FLAG = {
 // setup) come after. A person only sees the sections they can open, so an accounts login gets My Day → Accounts.
 // `ids` fixes the order inside a section (most used first). Every page is in exactly one section.
 export const SECTIONS = [
-  { id: "today", label: "My Day", ids: ["dashboard", "daily-planner", "start-here", "approvals"] },
-  { id: "sell", label: "Sales", ids: ["leads", "store-walk", "quotes", "quote-followups", "visitors", "calls", "whatsapp", "whatsapp-campaigns",
+  { id: "today", label: "My Day", ids: ["dashboard", "approvals", "daily-planner", "start-here"] },
+  { id: "sell", label: "Sales", ids: ["quotes", "store-walk", "visitors", "leads", "quote-followups", "calls", "whatsapp", "whatsapp-campaigns",
     "contacts", "customers", "architects", "deals", "pipeline", "quote-builder"] },
+  { id: "stock", label: "Stock & Purchasing", ids: ["inventory", "purchase-orders", "goods-receipts", "stock-transfers", "product-sets", "map-materials", "stock-ledger", "stock-counts", "inv-analytics"] },
   { id: "orders", label: "Orders & Delivery", ids: ["sales", "delivery-challans", "projects", "dwsurvey", "service",
     "procurement", "manufacturer-orders"] },
   { id: "accounts", label: "Accounts", ids: ["accounts-home", "outstanding", "invoice-gen", "eway-bills", "finance-payments", "expenses", "cashbook", "petty", "pnl",
     "project-pnl", "incentives", "payroll"] },
   { id: "catalogue", label: "Catalogues & Studio", ids: ["catalogues", "virtual-catalogue", "architect-studio", "vendor-brochures", "samples"] },
-  { id: "stock", label: "Stock & Purchasing", ids: ["inventory", "product-sets", "map-materials", "stock-ledger", "purchase-orders", "goods-receipts", "stock-counts", "stock-transfers", "inv-analytics"] },
   { id: "insights", label: "Reports", ids: ["pulse", "sales-charts", "sales-tracker", "analytics", "reports", "executive", "record-chain"] },
   { id: "people", label: "People & Admin", ids: ["attendance", "discussions", "promoter-meetings", "roles", "audit-trail", "recycle-bin", "greetings"] },
   { id: "setup", label: "Setup", ids: ["forms", "workflows", "flows", "data-centre", "go-live", "staff-import", "data-check"] },

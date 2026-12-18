@@ -19,8 +19,8 @@ test("a page folded into another screen still exists in nav.js (it still routes)
 });
 
 test("the sections come in daily-use order, and the section lists only name real pages", () => {
-  expect(SECTIONS.map((s) => s.label)).toEqual(["My Day", "Sales", "Orders & Delivery", "Accounts", "Catalogues & Studio",
-    "Stock & Purchasing", "Reports", "People & Admin", "Setup"]);
+  expect(SECTIONS.map((s) => s.label)).toEqual(["My Day", "Sales", "Stock & Purchasing", "Orders & Delivery", "Accounts",
+    "Catalogues & Studio", "Reports", "People & Admin", "Setup"]);
   const known = new Set(NAV.map((n) => n.id));
   SECTIONS.forEach((s) => s.ids.forEach((id) => expect(known.has(id)).toBe(true)));
   expect(sectionOf(NAV.find((n) => n.id === "architect-studio"))).toBe("catalogue");

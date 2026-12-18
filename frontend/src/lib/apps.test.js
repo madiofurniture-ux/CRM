@@ -43,13 +43,13 @@ test("no app shows a strip's pages as tabs beside the tab that stands for them",
       if (ids.includes(lead)) pages.forEach((p) => expect(ids).not.toContain(p));
     });
   });
-  expect(tabsFor(app("people"), everything)).toEqual(["daily-planner", "approvals", "attendance", "discussions", "promoter-meetings"]);
+  expect(tabsFor(app("people"), everything)).toEqual(["approvals", "daily-planner", "attendance", "discussions", "promoter-meetings"]);
 });
 
 test("the menu is seven short rows of tabs, about half what it was", () => {
-  expect(APPS.map((a) => a.label)).toEqual(["Sales", "Delivery", "Stock & Buying", "Money", "Team", "Insights", "Setup"]);
-  expect(tabsFor(app("sales"), everything)).toEqual(["dashboard", "visitors", "leads", "quotes", "store-walk", "sales",
-    "contacts", "catalogues", "daily-planner"]);
+  expect(APPS.map((a) => a.label)).toEqual(["Sales", "Stock & Buying", "Delivery", "Money", "Team", "Insights", "Setup"]);
+  expect(tabsFor(app("sales"), everything)).toEqual(["dashboard", "quotes", "store-walk", "visitors", "leads", "contacts",
+    "sales", "daily-planner", "catalogues"]);
   APPS.forEach((a) => expect(a.tabs.length).toBeLessThanOrEqual(9));
   const total = APPS.reduce((n, a) => n + a.tabs.length, 0);
   expect(total).toBeLessThanOrEqual(42);
@@ -120,12 +120,12 @@ test("every page that lost its tab is still reached from a strip", () => {
 
 test("someone who can't open a group's first page gets its other pages as tabs instead", () => {
   const noPlanner = (id) => id !== "daily-planner";
-  expect(tabsFor(app("people"), noPlanner)).toEqual(["tasks", "meetplan", "work-schedule", "approvals", "attendance", "discussions", "promoter-meetings"]);
+  expect(tabsFor(app("people"), noPlanner)).toEqual(["approvals", "tasks", "meetplan", "work-schedule", "attendance", "discussions", "promoter-meetings"]);
   expect(tabsFor(app("people"), (id) => id === "tasks" || id === "attendance")).toEqual(["tasks", "attendance"]);
   // No Catalogues grant, but the Virtual Catalogue opens with the leads grant and the Sample Library with Stock: they keep a tab.
   const noCatalogues = (id) => id !== "catalogues" && id !== "vendor-brochures";
-  expect(tabsFor(app("sales"), noCatalogues)).toEqual(["dashboard", "visitors", "leads", "quotes", "store-walk", "sales",
-    "contacts", "virtual-catalogue", "architect-studio", "samples", "daily-planner"]);
+  expect(tabsFor(app("sales"), noCatalogues)).toEqual(["dashboard", "quotes", "store-walk", "visitors", "leads", "contacts",
+    "sales", "daily-planner", "virtual-catalogue", "architect-studio", "samples"]);
   // No wallets grant, but money requests open for everyone who raises them.
   expect(tabsFor(app("finance"), (id) => id === "expenses")).toEqual(["expenses"]);
 });

@@ -179,3 +179,18 @@ Jags asked for "a search for Menu function for quick access". Finding a page no 
 How the big CRMs do it: Salesforce's App Launcher has a "Search apps and items" box and the navigation bar keeps recent
 items per object; Dynamics 365 model-driven apps have a site-map search ("Search pages") in the left pane plus Recent and
 Pinned lists. MADIO now has both pieces: a menu search with recent pages, and a shortcut key to reach it from anywhere.
+
+### Menus in order of use (2026-12-18)
+
+Jags: "the menus are not ordered in the order of usage". Reordered from about an hour of live server traffic a day,
+Dec 11-18 (no page added or removed, access unchanged):
+
+- Top menu apps: Sales, Stock & Buying, Delivery, Money, Team, Insights, Setup.
+- Sales tabs: Home, Quotations, Store walk, Visitors, Leads, Contacts, Sales orders, Daily Planner, Catalogues.
+- Stock tabs: Stock, Purchase orders, Goods receipts, Transfers. Team tabs: Approvals before Daily Planner.
+- Left menu sections: My Day, Sales, Stock & Purchasing, Orders & Delivery, Accounts, Catalogues & Studio, Reports,
+  People & Admin, Setup; inside them Quotations, Store walk, Visitors and Leads lead Sales, Approvals comes second in
+  My Day, and Purchase orders, Goods receipts and Transfers follow Stock.
+
+Salesforce lets each person reorder an app's nav items ("Edit nav items"); Dynamics 365 orders the site map per app
+by the admin. Here the order comes from measured use; each person's own Recent list (menu search) covers the rest.
