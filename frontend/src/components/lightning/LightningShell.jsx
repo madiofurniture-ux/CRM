@@ -10,6 +10,7 @@ import { ITEM_FLAG } from "@/lib/navModel";
 import SectionTabs from "@/components/SectionTabs";
 import GlobalSearch from "@/components/lightning/GlobalSearch";
 import ReminderCenter from "@/components/lightning/ReminderCenter";
+import AskMadio from "@/components/AskMadio";
 import TeamPanel from "@/components/team/TeamPanel";
 import OrgSwitcher from "@/components/OrgSwitcher";
 import MenuLayoutSwitch from "@/components/MenuLayoutSwitch";
@@ -96,6 +97,7 @@ export default function LightningShell({ children }) {
           </div>
           <button type="button" className="sm:hidden lx-icon-btn" aria-label="Search" onClick={() => setMobileSearch(true)} data-testid="mobile-search-btn"><Search size={18} /></button>
           <TeamPanel />
+          <AskMadio />
           <ReminderCenter />
           <div className="relative" ref={profileRef}>
             <button type="button" onClick={() => setProfile((p) => !p)} aria-expanded={profile} aria-label={`Account: ${user?.name || ""}`}

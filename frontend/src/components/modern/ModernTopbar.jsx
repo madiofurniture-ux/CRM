@@ -4,6 +4,7 @@ import { KeyRound, LogOut, Menu, MonitorSmartphone, PanelLeftClose, PanelLeftOpe
 import { useAuth } from "@/context/AuthContext";
 import GlobalSearch from "@/components/lightning/GlobalSearch";
 import ReminderCenter from "@/components/lightning/ReminderCenter";
+import AskMadio from "@/components/AskMadio";
 import TeamPanel from "@/components/team/TeamPanel";
 import OrgSwitcher from "@/components/OrgSwitcher";
 import { CompanyLogo } from "@/components/BrandLogo";
@@ -49,6 +50,7 @@ export default function ModernTopbar({ collapsed, onToggle, onOpenMobile }) {
       <div className="flex-1 sm:hidden" />
       <button type="button" className={`sm:hidden ${iconBtn}`} aria-label="Search" onClick={() => setSearch(true)} data-testid="mobile-search-btn"><Search size={19} /></button>
       <TeamPanel />
+      <AskMadio className={iconBtn} />
       <ReminderCenter />
       <div className="relative" ref={ref}>
         <button type="button" onClick={() => setMenu((v) => !v)} aria-expanded={menu} aria-haspopup="menu" aria-label={`Account menu for ${user?.name || "you"}`}
