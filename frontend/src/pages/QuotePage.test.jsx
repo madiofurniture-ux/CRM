@@ -192,13 +192,13 @@ test("Copy opens the copy dialog, makes the new quotation and opens it; Details 
                  copied_from: { id: "Q0", quote_no: "AF-0", customer: "ZZ Ravi" } };
   api.get.mockResolvedValue({ data: copy });
   api.post.mockResolvedValue({ data: { id: "Q9", quote_no: "AF-9" } });
+  mockSearch = new URLSearchParams("tab=details");                                     // the open tab lives in ?tab=
   await mount();
   await act(async () => { $("[data-testid=quote-page-copy]").click(); });
   expect($("[data-testid=quote-copy-dialog]").textContent).toContain("Same customer (ZZ Ravi)");
   await act(async () => { $("[data-testid=quote-copy-save]").click(); });
   expect(api.post).toHaveBeenCalledWith("/quotes/Q1/copy", {});
   expect(mockNavigate).toHaveBeenCalledWith("/quotes/Q9");
-  await act(async () => { $("[data-testid=quote-page-tab-details]").click(); });
   const from = $("[data-testid=quote-copied-from]");
   expect(from.textContent).toBe("AF-0 (ZZ Ravi)");
   expect(from.querySelector("a").getAttribute("href")).toBe("/quotes/Q0");

@@ -143,8 +143,10 @@ def test_copy_of_a_quotation_that_became_an_order_starts_a_new_deal():
         await _seed(db)
         await db.sales.insert_one({"id": "S1", "tenant_id": TENANT, "sale_no": "SO-1", "quote_id": "Q1",
                                    "value": 50000, "date": TODAY, "by_user": "Rep One", "division": "Furniture"})
+        await db.leads.update_one({"id": "L1"}, {"$set": {"stage": "Won"}})
         out = await _copy()
-        assert out["customer_id"] == "C1" and not out.get("lead_id") and not out.get("project_id")
+        # Not tied to the won deal: like any new quotation it gets the customer's open lead, here a new one.
+        assert out["customer_id"] == "C1" and out["lead_id"] and out["lead_id"] != "L1" and not out.get("project_id")
         lines = await db.quote_lines.find({"quote_id": out["id"]}, {"_id": 0}).to_list(10)
         assert all("opening_id" not in l for l in lines)                    # another order's openings aren't these
         assert await db.sales.count_documents({"quote_id": out["id"]}) == 0
@@ -157,8 +159,8 @@ def test_copy_for_another_customer_takes_that_customers_card_and_drops_the_old_d
         await _seed(db)
         out = await _copy(customer_id="C2")
         assert (out["customer"], out["phone"], out["customer_id"]) == ("Meera", "9123456780", "C2")
-        assert not out.get("lead_id") and not out.get("reference")
-        assert out["log"][0]["text"] == "Copied from AF-0001 for Meera"
+        assert out.get("lead_id") != "L1" and not out.get("reference")       # Meera's own lead, not Ravi's deal
+        assert [e["text"] for e in out["log"] if e["kind"] == "copy"] == ["Copied from AF-0001 for Meera"]
         lines = await db.quote_lines.find({"quote_id": out["id"]}, {"_id": 0}).to_list(10)
         assert len(lines) == 2 and all("opening_id" not in l for l in lines)
 

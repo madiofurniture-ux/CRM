@@ -368,9 +368,10 @@ quotes **create** grant; another company's quotation reads as not found.
   log or confidence, no order, payments, files or referral share.
 - **Same customer:** customer, contact, referral / architect and GST details are kept. The lead and project are kept
   only while the original has no order, so the copy is another option on the same deal; once the original became an
-  order, the copy starts a new deal (no lead, no project, no D&W opening links).
+  order, the copy is not tied to that deal (no project, no D&W opening links) and, like any new quotation, joins the
+  customer's open lead or gets a new one (`_quote_parent_lead`).
 - **Another customer** (picked in the dialog): name and phone come from their card, GST from their card; the referral,
-  lead, project and D&W opening / finish links are left off.
+  project and D&W opening / finish links are left off, and the copy joins that customer's open lead or a new one.
 - **Stock:** the copied lines are checked against what is free before anything is written (409 "Not enough stock").
 - **Link back:** the copy keeps `copied_from_id` / `copied_from_no`; the record page shows "Copied from" under Details →
   System information (a link when the person may open the original, else just its number). Both quotations get a
