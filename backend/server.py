@@ -126,6 +126,7 @@ import referral_share as rshare
 import customer_statement as cstmt
 import payables
 import bill_matching
+import doc_inbox
 import annual_report
 import permissions as perm
 import feature_flags as ff
@@ -18244,6 +18245,412 @@ async def bill_matching_tally_link(body: TallyLinkBody, user: dict = Depends(get
     return {"tally_id": t["id"], "po_id": body.po_id or ""}
 
 
+# ---------- DOCUMENT INBOX (docs/DOCUMENT_INBOX.md) ----------
+# Supplier bills, delivery challans and customer payment proofs, from the business WhatsApp number or uploaded, read
+# once by Claude into a queue. A person approves the match; only then is anything made (a vendor invoice draft on the
+# PO, attached there). Gated like Bill Matching: Cashbook, company-wide. Cash documents: view_cash only. Rates and
+# amounts on supplier documents (and their files): "Can see landing price" only. Vendor names: as everywhere else.
+DOC_INBOX_FILE_TYPES = ("application/pdf", "image/jpeg", "image/png", "image/webp")
+_DOC_INBOX_TASKS: set = set()
+
+
+async def _doc_inbox_settings(user: dict) -> dict:
+    s = await db.doc_inbox_settings.find_one(tenancy.scope({}, "doc_inbox_settings", user), {"_id": 0}) or {}
+    return {"auto_read_whatsapp": bool(s.get("auto_read_whatsapp"))}
+
+
+async def _doc_inbox_reads_today(user: dict) -> int:
+    return await db.doc_inbox.count_documents(tenancy.scope({"created_at": {"$gte": lc.today_iso()}}, "doc_inbox", user))
+
+
+async def _doc_inbox_suggest(reading: dict, user: dict) -> tuple:
+    """(vendor, suggestions) for a reading. Worked out once, with every PO and order; each suggestion says whether
+    it is a cash-part PO, so the list can be cut per person when shown."""
+    if reading["kind"] in ("vendor_invoice", "delivery_challan"):
+        vendors = await db.vendors.find(tenancy.scope({}, "vendors", user),
+                                        {"_id": 0, "id": 1, "name": 1, "code": 1, "gstin": 1,
+                                         "vendor_type": 1}).to_list(20000)
+        vendor = doc_inbox.find_vendor(reading, vendors)
+        pos = await db.purchase_orders.find(
+            tenancy.scope({"status": {"$in": list(bill_matching.PO_COMMITTED)}}, "purchase_orders", user),
+            {"_id": 0, "id": 1, "po_no": 1, "date": 1, "status": 1, "vendor_id": 1, "vendor_name": 1,
+             "grand_total": 1, "cash_part": 1}).to_list(50000)
+        cash_ids = {p["id"] for p in pos if lc.money(p.get("cash_part")) > 0}
+        out = doc_inbox.suggest_pos(reading, vendor, pos)
+        for s in out:
+            s["cash"] = s["id"] in cash_ids
+            s["vendor_id"] = next((p.get("vendor_id") or "" for p in pos if p["id"] == s["id"]), "")
+        return vendor, out
+    if reading["kind"] == "payment_proof":
+        sales = await db.sales.find(tenancy.scope({}, "sales", user),
+                                    {"_id": 0, "id": 1, "sale_no": 1, "quote_ref": 1, "invoice_no": 1, "customer": 1,
+                                     "phone": 1, "balance": 1, "status": 1, "date": 1}).to_list(100000)
+        return None, doc_inbox.suggest_orders(reading, sales)
+    return None, []
+
+
+async def _doc_inbox_add(user: dict, raw: bytes, content_type: str, file_name: str, *, source: str,
+                         message: Optional[dict] = None) -> dict:
+    """Read a file into the inbox. The same file twice is read once (no second charge)."""
+    digest = doc_inbox.file_hash(raw)
+    same = await db.doc_inbox.find_one(tenancy.scope({"file_hash": digest}, "doc_inbox", user), {"_id": 0})
+    if same:
+        return {**same, "already_in_inbox": True}
+    if await _doc_inbox_reads_today(user) >= doc_inbox.DAILY_LIMIT:
+        raise HTTPException(status_code=429, detail=f"Today's limit of {doc_inbox.DAILY_LIMIT} documents has been "
+                                                    "read. The rest can be read tomorrow.")
+    try:
+        reading, usage = await doc_inbox.read_with_claude(raw, content_type)
+    except doc_inbox.ReadError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    vendor, suggestions = await _doc_inbox_suggest(reading, user)
+    earlier = await db.doc_inbox.find(tenancy.scope({"status": {"$ne": "rejected"}}, "doc_inbox", user),
+                                      {"_id": 0, "id": 1, "status": 1, "reading": 1, "created_at": 1}
+                                      ).sort("created_at", -1).to_list(5000)
+    dup = doc_inbox.duplicate_of(reading, earlier)
+    row = {"id": new_id(), "status": "to_review", "source": source, "file_name": file_name[:200],
+           "content_type": content_type, "file_hash": digest, "file_url": "", "reading": reading,
+           "cash": doc_inbox.is_cash(reading), "vendor_id": (vendor or {}).get("id", ""),
+           "vendor_code": (vendor or {}).get("code", ""),
+           "suggestions": suggestions, "duplicate_of": {"id": dup["id"],
+                                                        "document_no": (dup.get("reading") or {}).get("document_no", "")}
+           if dup else None, "usage": usage, "warnings": [], "target": None,
+           "whatsapp_message_id": (message or {}).get("id", ""), "from_phone": (message or {}).get("phone", ""),
+           "created_at": now_iso(), "created_by": user.get("name", "")}
+    if message and message.get("media_file_url"):
+        row["file_url"] = message["media_file_url"]          # WhatsApp's copy is already kept
+    else:
+        # Kept only where files last (storage.save refuses a disk that is wiped on restart): the reading stays either way.
+        try:
+            name = storage.safe_filename(file_name or "document", new_id())
+            row["file_url"] = await asyncio.to_thread(storage.save, tenancy.tenant_of(user) or "__no_tenant__",
+                                                      "document_inbox", name, raw)
+        except Exception as e:
+            logger.warning(f"Document inbox file not kept: {e}")
+            row["warnings"].append("The file itself could not be kept (file storage is not set up); its reading is.")
+    if reading["kind"] == "other":
+        row["warnings"].append("This does not look like a bill, challan or payment proof.")
+    await db.doc_inbox.insert_one(tenancy.stamp(dict(row), "doc_inbox", user))
+    logger.info(f"Document inbox read {row['id']}: {usage.get('model')} {usage.get('tokens_in')} in / "
+                f"{usage.get('tokens_out')} out, about Rs {usage.get('cost_inr')}")
+    await _audit("doc_inbox_read", user, f"{doc_inbox.KINDS[reading['kind']]} {reading.get('document_no') or ''} "
+                                         f"from {source}".replace("  ", " "))
+    return row
+
+
+def _doc_inbox_view(row: dict, user: dict) -> Optional[dict]:
+    """The row as this person may see it, or None (cash, for anyone without view_cash)."""
+    show_cash = perm.has_special(user, "view_cash")
+    if row.get("cash") and not show_cash:
+        return None
+    out = doc_inbox.view(row, see_cost=_can_see_cost_prices(user))
+    vendor_doc = out["reading"].get("kind") in ("vendor_invoice", "delivery_challan")
+    out["suggestions"] = [s for s in out.get("suggestions") or [] if show_cash or not s.get("cash")]
+    if vendor_doc and not _can_see_vendor_names(user):
+        out["reading"]["party_name"] = out.get("vendor_code") or "Vendor"
+        out["reading"]["party_gstin"] = ""
+        for s in out["suggestions"]:
+            s["party"] = ""
+    return out
+
+
+async def _doc_inbox_row(row_id: str, user: dict) -> dict:
+    row = await db.doc_inbox.find_one(tenancy.scope({"id": row_id}, "doc_inbox", user), {"_id": 0})
+    if not row or (row.get("cash") and not perm.has_special(user, "view_cash")):
+        raise HTTPException(status_code=404, detail="Not found")
+    return row
+
+
+@api.get("/documents/inbox")
+async def doc_inbox_list(status: str = "to_review", user: dict = Depends(get_current_user)):
+    """The inbox, newest first, with what each document was read as and what it probably belongs to."""
+    await _require_any_permission(("cashbook",), "view", user, company_wide=True)
+    status = status if status in doc_inbox.STATUSES else "to_review"
+    rows = await db.doc_inbox.find(tenancy.scope({}, "doc_inbox", user), {"_id": 0}).sort("created_at", -1).to_list(2000)
+    codes = {v["id"]: v.get("code") or "" for v in await db.vendors.find(
+        tenancy.scope({}, "vendors", user), {"_id": 0, "id": 1, "code": 1}).to_list(20000) if v.get("id")}
+    counts = {s: 0 for s in doc_inbox.STATUSES}
+    shown = []
+    for r in rows:
+        r["vendor_code"] = r.get("vendor_code") or codes.get(r.get("vendor_id") or "", "")
+        v = _doc_inbox_view(r, user)
+        if v is None:
+            continue
+        counts[v["status"]] = counts.get(v["status"], 0) + 1
+        if v["status"] == status:
+            shown.append(v)
+    return {"rows": shown[:300], "counts": counts, "status": status, "settings": await _doc_inbox_settings(user),
+            "reads_today": await _doc_inbox_reads_today(user), "daily_limit": doc_inbox.DAILY_LIMIT,
+            "reader_ready": po_reader.ai_available(), "whatsapp_connected": bool(os.environ.get("WHATSAPP_TOKEN")),
+            "storage_problem": storage.persistence_problem(), "is_admin": user.get("role") == "admin"}
+
+
+@api.post("/documents/inbox/upload")
+async def doc_inbox_upload(file: UploadFile = File(...), user: dict = Depends(get_current_user)):
+    """A bill, challan or payment proof someone got on their own WhatsApp (or by mail): read into the inbox."""
+    await _require_any_permission(("cashbook",), "create", user, company_wide=True)
+    raw = await file.read(MAX_DOCUMENT_BYTES + 1)
+    if len(raw) > MAX_DOCUMENT_BYTES:
+        raise HTTPException(status_code=413, detail="That file is over 20 MB.")
+    ctype = _sniff_document(raw)
+    if ctype not in DOC_INBOX_FILE_TYPES:
+        raise HTTPException(status_code=400, detail="Only PDFs and photos (JPG, PNG, WebP) can be read.")
+    row = await _doc_inbox_add(user, raw, ctype, file.filename or "document", source="upload")
+    return _doc_inbox_view(row, user) or {"id": row["id"], "status": row["status"], "hidden": True}
+
+
+@api.get("/documents/inbox/whatsapp-files")
+async def doc_inbox_whatsapp_files(days: int = 14, user: dict = Depends(get_current_user)):
+    """Photos and PDFs that came in on the business WhatsApp number and are not in the inbox yet."""
+    await _require_any_permission(("cashbook",), "view", user, company_wide=True)
+    from datetime import datetime, timedelta, timezone
+    since = (datetime.now(timezone.utc) - timedelta(days=max(1, min(int(days or 14), 90)))).isoformat()
+    msgs = await db.whatsapp_messages.find(
+        tenancy.scope({"direction": "inbound", "media_type": {"$in": ["image", "document"]},
+                       "created_at": {"$gte": since}}, "whatsapp_messages", user),
+        {"_id": 0, "id": 1, "conversation_id": 1, "phone": 1, "media_type": 1, "media_mime_type": 1,
+         "media_caption": 1, "media_file_name": 1, "created_at": 1}).sort("created_at", -1).to_list(500)
+    done = {r.get("whatsapp_message_id") for r in await db.doc_inbox.find(
+        tenancy.scope({"whatsapp_message_id": {"$in": [m["id"] for m in msgs]}}, "doc_inbox", user),
+        {"_id": 0, "whatsapp_message_id": 1}).to_list(1000)}
+    convs = {c["id"]: c for c in await db.whatsapp_conversations.find(
+        tenancy.scope({"id": {"$in": list({m.get("conversation_id") for m in msgs})}}, "whatsapp_conversations", user),
+        {"_id": 0, "id": 1, "contact_name": 1, "phone": 1}).to_list(1000)}
+    out = []
+    for m in msgs:
+        if m["id"] in done:
+            continue
+        c = convs.get(m.get("conversation_id") or "") or {}
+        out.append({"id": m["id"], "from": c.get("contact_name") or m.get("phone") or c.get("phone") or "",
+                    "phone": m.get("phone") or c.get("phone") or "", "kind": m.get("media_type"),
+                    "file_name": m.get("media_file_name") or "", "caption": m.get("media_caption") or "",
+                    "mime": m.get("media_mime_type") or "", "at": m.get("created_at") or ""})
+    return {"files": out, "whatsapp_connected": bool(os.environ.get("WHATSAPP_TOKEN"))}
+
+
+async def _doc_inbox_from_message(msg: dict, user: dict) -> dict:
+    if msg.get("media_file_url"):
+        data = await asyncio.to_thread(storage.read, msg["media_file_url"])
+        ctype = _sniff_document(data)
+    else:
+        data, _ = await _whatsapp_pull_media(msg, user)
+        ctype = _sniff_document(data)
+        msg = await db.whatsapp_messages.find_one(tenancy.scope({"id": msg["id"]}, "whatsapp_messages", user),
+                                                  {"_id": 0}) or msg
+    if ctype not in DOC_INBOX_FILE_TYPES:
+        raise HTTPException(status_code=400, detail="Only PDFs and photos (JPG, PNG, WebP) can be read.")
+    name = msg.get("media_file_name") or f"whatsapp-{(msg.get('created_at') or '')[:10]}"
+    return await _doc_inbox_add(user, data, ctype, name, source="whatsapp", message=msg)
+
+
+@api.post("/documents/inbox/from-whatsapp/{message_id}")
+async def doc_inbox_from_whatsapp(message_id: str, user: dict = Depends(get_current_user)):
+    """Read one file that came in on the business WhatsApp number."""
+    await _require_any_permission(("cashbook",), "create", user, company_wide=True)
+    msg = await db.whatsapp_messages.find_one(
+        tenancy.scope({"id": message_id, "direction": "inbound"}, "whatsapp_messages", user), {"_id": 0})
+    if not msg or msg.get("media_type") not in ("image", "document"):
+        raise HTTPException(status_code=404, detail="That file is not on a WhatsApp message here.")
+    row = await _doc_inbox_from_message(msg, user)
+    return _doc_inbox_view(row, user) or {"id": row["id"], "status": row["status"], "hidden": True}
+
+
+async def _doc_inbox_auto(tenant_id: str, message_id: str) -> None:
+    """Background read of a file that just came in, when the administrator has turned automatic reading on. Never
+    raises. Photos that are not bills, challans or payments are set aside (and the same file is never read twice)."""
+    user = _whatsapp_system_user(tenant_id)
+    try:
+        if not (await _doc_inbox_settings(user))["auto_read_whatsapp"] or not po_reader.ai_available():
+            return
+        await asyncio.sleep(5)                               # let the media copy start first
+        async with _whatsapp_media_turn(message_id):
+            msg = await db.whatsapp_messages.find_one(tenancy.scope({"id": message_id}, "whatsapp_messages", user),
+                                                      {"_id": 0})
+        if not msg:
+            return
+        row = await _doc_inbox_from_message(msg, user)
+        if row.get("reading", {}).get("kind") == "other" and row.get("status") == "to_review" \
+                and not row.get("already_in_inbox"):
+            await db.doc_inbox.update_one(tenancy.scope({"id": row["id"]}, "doc_inbox", user),
+                                          {"$set": {"status": "rejected", "reviewed_by": "Reader",
+                                                    "reviewed_at": now_iso(),
+                                                    "note": "Not a bill, challan or payment proof"}})
+    except Exception as e:
+        logger.info(f"Document inbox: WhatsApp file not read automatically: {getattr(e, 'detail', e)}")
+
+
+def _doc_inbox_auto_later(tenant_id: str, message_id: str) -> None:
+    task = asyncio.create_task(_doc_inbox_auto(tenant_id, message_id))
+    _DOC_INBOX_TASKS.add(task)
+    task.add_done_callback(_DOC_INBOX_TASKS.discard)
+
+
+class DocInboxReview(BaseModel):
+    action: str                      # approve | reject | reopen
+    target_id: str = ""              # the purchase order (bill, challan) or sales order (payment proof)
+    target_ref: str = ""             # or its number as typed (PO no., or sales order / invoice no.)
+    note: str = ""
+
+
+async def _doc_inbox_po_draft(row: dict, po: dict, user: dict) -> str:
+    """The vendor invoice draft the PO's own "Attach invoice" makes, from this reading, for that screen to attach.
+    "" when the person may not edit purchase orders or there are no item rows."""
+    reading = row["reading"]
+    if not reading.get("lines"):
+        return ""
+    try:
+        await _po_for_invoice(po["id"], user)
+    except HTTPException:
+        return ""
+    await _drop_invoice_drafts(po["id"], user)
+    lines = [{**ln} for ln in reading["lines"]]
+    warnings = list(reading.get("notes") or [])
+    if row.get("vendor_id") and po.get("vendor_id") and row["vendor_id"] != po["vendor_id"]:
+        warnings.insert(0, "This bill looks like it is from another vendor, not this PO's vendor.")
+    inv = {"id": new_id(), "po_id": po["id"], "po_no": po.get("po_no", ""), "vendor_id": po.get("vendor_id") or "",
+           "status": "draft", "invoice_no": reading.get("document_no", ""), "date": reading.get("date", ""),
+           "document_type": "invoice", "vendor_gstin": reading.get("party_gstin", ""),
+           "lines": po_reader.to_po_lines({"lines": lines}), "subtotal": lc.money(reading.get("subtotal")),
+           "tax_total": lc.money(reading.get("tax_total")), "grand_total": lc.money(reading.get("grand_total")),
+           "source": "document_inbox", "file_name": row.get("file_name", ""),
+           "rows": po_reader.compare_invoice(po.get("line_items") or [], po_reader.to_po_lines({"lines": lines})),
+           "warnings": warnings, "po_totals": {k: lc.money(po.get(k)) for k in ("subtotal", "tax_total", "grand_total")},
+           "document_id": "", "inbox_id": row["id"], "created_at": now_iso(), "created_by": user.get("name", "")}
+    if _can_see_cost_prices(user):
+        inv["po_billing_pct"] = lc.money(po.get("billing_pct")) or 100
+        inv["suggested_billing_pct"] = po_reader.suggest_billing_pct(po.get("line_items") or [], inv["rows"],
+                                                                     po.get("billing_pct"))
+    if row.get("file_url"):
+        # The PO keeps its own copy: a draft nobody attaches is deleted with its file, and the inbox keeps the original.
+        try:
+            raw = await asyncio.to_thread(storage.read, row["file_url"])
+            name = storage.safe_filename(row.get("file_name") or "invoice", new_id())
+            url = await asyncio.to_thread(storage.save, tenancy.tenant_of(user) or "__no_tenant__", "purchase_order",
+                                          name, raw)
+            doc = tenancy.stamp({"id": new_id(), "entity_type": "purchase_order", "entity_id": po["id"],
+                                 "file_name": row.get("file_name") or name, "file_url": url,
+                                 "content_type": row.get("content_type") or "", "size_bytes": len(raw),
+                                 "uploaded_by": user.get("name", ""), "uploaded_at": now_iso(),
+                                 "caption": f"Vendor invoice {inv['invoice_no']}".strip(), "category": "Invoice"},
+                                "documents", user)
+            await db.documents.insert_one(dict(doc))
+            inv["document_id"] = doc["id"]
+        except Exception as e:
+            logger.warning(f"Document inbox: bill file not copied to the PO: {e}")
+    await db.po_invoices.insert_one(tenancy.stamp(dict(inv), "po_invoices", user))
+    return inv["id"]
+
+
+@api.post("/documents/inbox/{row_id}/review")
+async def doc_inbox_review(row_id: str, body: DocInboxReview, user: dict = Depends(get_current_user)):
+    """Approve a document against the PO or sales order it belongs to, set it aside, or open it again. Approving a
+    supplier bill makes the PO's vendor invoice draft (attached on the PO, where its lines are compared); nothing
+    about money, stock or the books changes here. Every review is in the audit log."""
+    await _require_any_permission(("cashbook",), "edit", user, company_wide=True)
+    row = await _doc_inbox_row(row_id, user)
+    action = (body.action or "").strip().lower()
+    note = (body.note or "").strip()[:500]
+    kind = row["reading"].get("kind", "other")
+    owned = tenancy.scope({"id": row_id}, "doc_inbox", user)
+    if action == "reopen":
+        await db.doc_inbox.update_one(owned, {"$set": {"status": "to_review", "target": None, "note": note,
+                                                       "reviewed_by": "", "reviewed_at": ""}})
+        await _audit("doc_inbox_reopened", user, f"{row['reading'].get('document_no') or row_id}")
+        return {"id": row_id, "status": "to_review"}
+    if action == "reject":
+        await db.doc_inbox.update_one(owned, {"$set": {"status": "rejected", "note": note, "reviewed_at": now_iso(),
+                                                       "reviewed_by": user.get("name", "")}})
+        await _audit("doc_inbox_rejected", user, f"{row['reading'].get('document_no') or row_id}"
+                                                 + (f" ({note})" if note else ""))
+        return {"id": row_id, "status": "rejected"}
+    if action != "approve":
+        raise HTTPException(status_code=400, detail="Action must be approve, reject or reopen.")
+    if row.get("status") == "approved":
+        raise HTTPException(status_code=400, detail="This document is already approved. Open it again first.")
+    target, po_invoice_id = None, ""
+    if kind in ("vendor_invoice", "delivery_challan"):
+        ref = (body.target_ref or "").strip()
+        po = await db.purchase_orders.find_one(tenancy.scope(
+            {"id": body.target_id} if body.target_id else {"po_no": ref or "-"}, "purchase_orders", user), {"_id": 0})
+        if not po or (lc.money(po.get("cash_part")) > 0 and not perm.has_special(user, "view_cash")):
+            raise HTTPException(status_code=400, detail="Pick the purchase order this document belongs to.")
+        if po.get("status") not in bill_matching.PO_COMMITTED:
+            raise HTTPException(status_code=400, detail="Only an issued or received purchase order can carry a bill.")
+        target = {"type": "purchase_order", "id": po["id"], "ref": po.get("po_no", "")}
+        if kind == "vendor_invoice":
+            po_invoice_id = await _doc_inbox_po_draft(row, po, user)
+    elif kind == "payment_proof":
+        await _require_any_permission(RECEIPT_MODULES, "view", user, company_wide=True)
+        ref = (body.target_ref or "").strip()
+        so = await db.sales.find_one(tenancy.scope(
+            {"id": body.target_id} if body.target_id else {"$or": [{"sale_no": ref or "-"}, {"invoice_no": ref or "-"}]},
+            "sales", user), {"_id": 0, "id": 1, "sale_no": 1, "status": 1})
+        if not so or so.get("status") == "Cancelled":
+            raise HTTPException(status_code=400, detail="Pick the sales order this payment belongs to.")
+        target = {"type": "sales_order", "id": so["id"], "ref": so.get("sale_no", "")}
+    target = target and {**target, "po_invoice_id": po_invoice_id}
+    await db.doc_inbox.update_one(owned, {"$set": {"status": "approved", "target": target, "note": note,
+                                                   "reviewed_at": now_iso(), "reviewed_by": user.get("name", "")}})
+    await _audit("doc_inbox_approved", user, f"{doc_inbox.KINDS[kind]} {row['reading'].get('document_no') or ''}"
+                                             + (f" for {target['ref']}" if target else ""))
+    return {"id": row_id, "status": "approved", "target": target, "po_invoice_id": po_invoice_id}
+
+
+@api.get("/documents/inbox/{row_id}/po-invoice")
+async def doc_inbox_po_invoice(row_id: str, user: dict = Depends(get_current_user)):
+    """The vendor invoice draft an approval made, and its PO, for the PO's attach screen. A draft nobody attached is
+    cleared after a day: then it is made again from the reading."""
+    await _require_any_permission(("cashbook",), "view", user, company_wide=True)
+    row = await _doc_inbox_row(row_id, user)
+    target = row.get("target") or {}
+    if target.get("type") != "purchase_order" or row["reading"].get("kind") != "vendor_invoice":
+        raise HTTPException(status_code=400, detail="Only an approved supplier bill has a PO invoice.")
+    po = await _po_for_invoice(target["id"], user)
+    if lc.money(po.get("cash_part")) > 0 and not perm.has_special(user, "view_cash"):
+        raise HTTPException(status_code=404, detail="Not found")
+    inv = await db.po_invoices.find_one(tenancy.scope({"id": target.get("po_invoice_id") or "-", "status": "draft"},
+                                                      "po_invoices", user), {"_id": 0})
+    if not inv:
+        new = await _doc_inbox_po_draft(row, po, user)
+        if not new:
+            raise HTTPException(status_code=422, detail="No item rows were read from this bill.")
+        await db.doc_inbox.update_one(tenancy.scope({"id": row_id}, "doc_inbox", user),
+                                      {"$set": {"target.po_invoice_id": new}})
+        inv = await db.po_invoices.find_one(tenancy.scope({"id": new}, "po_invoices", user), {"_id": 0})
+    po = redact_purchase_order({k: v for k, v in po.items() if k not in ("_id", "tenant_id")}, user)
+    return {"po": po, "invoice": _public_invoice(inv)}
+
+
+class DocInboxSettings(BaseModel):
+    auto_read_whatsapp: bool = False
+
+
+@api.put("/documents/inbox/settings")
+async def doc_inbox_settings_save(body: DocInboxSettings, user: dict = Depends(get_current_user)):
+    """Administrator only: read every photo and PDF on the business WhatsApp number as it arrives (each read costs,
+    so it is off until turned on), or read only the ones someone picks."""
+    if user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Only the administrator can change this.")
+    doc = tenancy.stamp({"auto_read_whatsapp": bool(body.auto_read_whatsapp), "by": user.get("name", ""),
+                         "at": now_iso()}, "doc_inbox_settings", user)
+    await db.doc_inbox_settings.update_one(tenancy.scope({}, "doc_inbox_settings", user), {"$set": doc}, upsert=True)
+    await _audit("doc_inbox_settings", user, f"Read WhatsApp files automatically: {'on' if body.auto_read_whatsapp else 'off'}")
+    return await _doc_inbox_settings(user)
+
+
+@api.get("/documents/inbox/{row_id}/file")
+async def doc_inbox_file(row_id: str, user: dict = Depends(get_current_user)):
+    """The document itself. A supplier's bill or challan shows purchase prices, so only for "Can see landing price"."""
+    await _require_any_permission(("cashbook",), "view", user, company_wide=True)
+    row = await _doc_inbox_row(row_id, user)
+    if row["reading"].get("kind") in ("vendor_invoice", "delivery_challan") and not _can_see_cost_prices(user):
+        raise HTTPException(status_code=403, detail="This document shows purchase prices.")
+    if not row.get("file_url"):
+        raise HTTPException(status_code=404, detail="The file itself was not kept.")
+    return await _stored_file_response(row["file_url"], row.get("file_name") or "document",
+                                       row.get("content_type") or "application/octet-stream")
+
+
 # ---------- Outstanding report ----------
 @api.get("/outstanding")
 async def outstanding_report(user: dict = Depends(get_current_user)):
@@ -33925,6 +34332,8 @@ async def whatsapp_webhook_receive(request: Request):
                     {"$set": {"awaiting_since": doc["created_at"]}})
                 if doc["media_id"]:
                     _whatsapp_keep_media_later(tenant_id, doc["id"])
+                    if doc["media_type"] in ("image", "document"):
+                        _doc_inbox_auto_later(tenant_id, doc["id"])      # only if the admin turned it on
                 inbound_count = await db.whatsapp_messages.count_documents(
                     {"tenant_id": tenant_id, "conversation_id": conversation["id"], "direction": "inbound"})
                 await _wa_after_inbound(tenant_id, conversation, doc, inbound_count == 1)
