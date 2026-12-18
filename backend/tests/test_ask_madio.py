@@ -81,6 +81,7 @@ class FakeAI:
         self.beta = NS(messages=NS(create=self._create))
 
     async def _create(self, **kw):
+        self.kw = kw
         self.sent.append(json.loads(json.dumps(kw["messages"], default=lambda o: getattr(o, "__dict__", str(o)))))
         stop, blocks = self.turns.pop(0)
         return NS(stop_reason=stop, content=blocks, usage=NS(input_tokens=1000, output_tokens=100,
@@ -109,6 +110,49 @@ def test_a_proposed_record_is_never_saved_by_the_ai():
     assert out["reply"] == "I've put ZZ Priya on the card."
     assert len(out["actions"]) == 1 and out["actions"][0]["fields"]["name"] == "ZZ Priya"
     assert all(m == "GET" for m, _ in calls)          # nothing written
+
+
+def test_cheapest_model_by_default_and_no_fallback_on_haiku(monkeypatch):
+    monkeypatch.delenv("ASSISTANT_AI_MODEL", raising=False)
+    monkeypatch.delenv("ASSISTANT_LOCAL_URL", raising=False)
+    assert am.model() == "claude-haiku-5-5"
+    ai = FakeAI([("end_turn", [text("Nothing due today.")])])
+
+    async def caller(method, path, params, body):
+        return 200, []
+    out = run(am.ask("My follow-ups today", [], {"name": "ZZ Staff"}, caller, False, TODAY, client=ai))
+    assert out["model"] == "claude-haiku-5-5" and "fallbacks" not in ai.kw and "betas" not in ai.kw
+    assert am.cost_inr("claude-haiku-5-5", 20000, 1000) < 0.5 < am.cost_inr("claude-opus-5-5", 20000, 1000)
+    monkeypatch.setenv("ASSISTANT_AI_MODEL", "claude-opus-5-5")
+    ai = FakeAI([("end_turn", [text("ok")])])
+    run(am.ask("hi", [], {"name": "ZZ Staff"}, caller, False, TODAY, client=ai))
+    assert ai.kw["fallbacks"] == "default"
+
+
+def test_a_local_model_runs_the_same_tools_for_free(monkeypatch):
+    monkeypatch.setenv("ASSISTANT_LOCAL_URL", "http://127.0.0.1:11434")
+    assert am.model() == "local:qwen2.5:3b" and am.available()
+    turns = [{"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {
+                 "name": "propose_create", "arguments": {"entity": "task", "summary": "Call ZZ Ravi",
+                                                         "fields": {"title": "Call ZZ Ravi"}}}}]},
+              "prompt_eval_count": 3000, "eval_count": 40},
+             {"message": {"role": "assistant", "content": "The task is on the card."}, "prompt_eval_count": 3100,
+              "eval_count": 10}]
+    sent = []
+
+    async def post(body):
+        sent.append(body)
+        return turns.pop(0)
+    calls = []
+
+    async def caller(method, path, params, body):
+        calls.append(method)
+        return 200, []
+    out = run(am.ask_local("Remind me to call ZZ Ravi", [], {"name": "ZZ Staff"}, caller, False, TODAY, post=post))
+    assert out["reply"] == "The task is on the card." and out["actions"][0]["fields"]["title"] == "Call ZZ Ravi"
+    assert out["model"] == "local:qwen2.5:3b" and am.cost_inr(out["model"], 6100, 50) == 0.0
+    assert sent[0]["messages"][0]["role"] == "system" and sent[1]["messages"][-1]["role"] == "tool"
+    assert "POST" not in calls and "PUT" not in calls       # still only a proposal
 
 
 # ── end to end through the API, as a staff member and as the admin ──────────
