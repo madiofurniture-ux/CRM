@@ -8,6 +8,7 @@ import { Save } from "lucide-react";
 import DivisionsManager from "@/components/DivisionsManager";
 import PlatformCompanies from "@/components/PlatformCompanies";
 import LeadResponseSettings from "@/components/LeadResponseSettings";
+import WebEnquirySettings from "@/components/WebEnquirySettings";
 import CompanySkinSettings from "@/components/CompanySkinSettings";
 
 // Mirrors backend ALL_MODULE_IDS (server.py) — kept as a flat list here since
@@ -116,6 +117,8 @@ export default function BusinessSettings() {
         {isAdmin && <CompanySkinSettings />}
 
         <LeadResponseSettings />
+
+        {isAdmin && <WebEnquirySettings />}
 
         {isAdmin && <PlatformCompanies />}
       </div>
