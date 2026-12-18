@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   MessageCircle, Pencil, FileDown, GitBranch, ArrowRightCircle, UserRound, Target, FolderKanban, ShoppingBag,
-  Receipt, Truck, Paperclip, IndianRupee, GitCompare, DraftingCompass, Star,
+  Receipt, Truck, Paperclip, IndianRupee, GitCompare, DraftingCompass, Star, Copy,
 } from "lucide-react";
 import RecordPage, { RelatedCard, RelatedRecords, DetailSection } from "@/components/record/RecordPage";
 import StagePath from "@/components/StagePath";
@@ -26,6 +26,7 @@ import ReferralShareCard from "@/components/record/ReferralShareCard";
 import FinishSelectionsCard from "@/components/finishes/FinishSelectionsCard";
 import { quoteGstLabel } from "@/lib/gst";
 import ChangeOwnerDialog from "@/components/quotes/ChangeOwnerDialog";
+import CopyQuoteDialog, { CopiedFrom } from "@/components/quotes/CopyQuoteDialog";
 import QuoteInsight, { HealthPill } from "@/components/quotes/QuoteInsight";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, fmtDateTime, inrFull } from "@/lib/format";
@@ -83,7 +84,9 @@ export default function QuotePage() {
   const [composing, setComposing] = useState(false);
   const [sentKey, setSentKey] = useState(0);
   const [changingOwner, setChangingOwner] = useState(false);
+  const [copying, setCopying] = useState(false);
   const canEdit = canDo("quotes", "edit");
+  const canCreate = canDo("quotes", "create");
   const isAdmin = user?.role === "admin";
   // Convert to sale: an admin, or a Role / permission set with "Convert quotations to sales" (the Sales Manager).
   const canConvert = isAdmin || !!hasSpecial?.("convert_quotes");
@@ -197,6 +200,8 @@ export default function QuotePage() {
       )}
       {canEdit && <Link to={quoteEditPath(q)} className="lx-btn" data-testid="quote-page-edit"><Pencil size={14} /> Edit lines</Link>}
       {canEdit && !sale && !(q.sections || []).length && <button type="button" className="lx-btn" disabled={busy} onClick={revise} data-testid="quote-page-revise"><GitBranch size={14} /> Revise</button>}
+      {canCreate && <button type="button" className="lx-btn" disabled={busy} onClick={() => setCopying(true)} data-testid="quote-page-copy"
+                            title="Start a new quotation from this one, for this customer or another"><Copy size={14} /> Copy</button>}
       {sale
         ? <>
             <Link to={`/sales/${sale.id}?amend=1`} className="lx-btn" data-testid="quote-page-amend"
@@ -314,6 +319,7 @@ export default function QuotePage() {
             { label: "Created", value: fmtDateTime(q.created_at) },
             { label: "Last changed", value: fmtDateTime(q.updated_at) },
             { label: "Revised", value: fmtDateTime(q.revised_at) },
+            ...(data.copied_from ? [{ label: "Copied from", value: <CopiedFrom from={data.copied_from} /> }] : []),
           ]} />
         </div>
       ),
@@ -415,6 +421,10 @@ export default function QuotePage() {
                          filename={`Quotation ${q.display_no || q.quote_no || q.id}${exporting !== current ? ` v${exporting}` : ""}`}
                          saveTo={{ entity_type: "quote", entity_id: q.id, category: "Quotation" }}
                          onSaved={() => setFilesKey((n) => n + 1)} onClose={() => setExporting(0)} />
+      )}
+      {copying && q && (
+        <CopyQuoteDialog quote={q} onClose={() => setCopying(false)}
+                         onCopied={(made) => made?.id && nav(`/quotes/${made.id}`)} />
       )}
       {changingOwner && q && (
         <ChangeOwnerDialog quote={q} onClose={() => setChangingOwner(false)}
