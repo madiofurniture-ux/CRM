@@ -697,35 +697,48 @@ const rowFrom = (c, markup) => ({
   moq: c.moq || "", sale_terms: c.sale_terms || "", description: "", vendor_item_code: c.vendor_item_code || "",
   vendor_price: c.vendor_price ?? "", mrp: c.suggested_price || madioPrice(c.vendor_price, markup) || "",
   match: c.match, whole_page: c.whole_page, removed: c.removed || 0,
+  // The price the brochure gives (before GST). The landing price is worked out from it below,
+  // and kept in step with GST and transport until someone types their own.
+  base_price: Number(c.vendor_price) || 0, auto: true,
 });
+
+/** Vendors that print no price and put it in the model number instead ("MH25000WH" = ₹25,000). */
+const priceInModelNo = (imp) => /milano/i.test(`${imp.vendor_name || ""} ${imp.file_name || ""}`);
+
+/** The landing price: the brochure's price (or, when the price is in the model number, that one)
+ *  + GST + transport per piece; MADIO's price follows the markup. Rows someone priced by hand stay. */
+const withLanding = (r, { gst, transport, fromModel, markup }) => {
+  if (!r.auto) return r;
+  const base = r.base_price || (fromModel ? priceFromModel(r.vendor_item_code, r.name) : 0);
+  const landing = landingFrom(base, gst, transport);
+  if (landing) return { ...r, vendor_price: landing, mrp: madioPrice(landing, markup) || r.mrp };
+  // Nothing to price from any more (the model-number box was unticked): back to empty, for typing.
+  return base || !Number(r.vendor_price) ? r : { ...r, vendor_price: "", mrp: "" };
+};
 
 function ReviewImport({ imp, onBack, onClose, onDone, onDiscard }) {
   const [markup, setMarkup] = useState(imp.markup || "");
-  const [rows, setRows] = useState(() => (imp.candidates || []).map((c) => rowFrom(c, imp.markup)));
+  // Landing = brochure price + GST + transport (his rule, Dec 19). Milano: the price is in the model number.
+  const [fromModel, setFromModel] = useState(() => priceInModelNo(imp));
+  const [modelGst, setModelGst] = useState("18");
+  const [transport, setTransport] = useState(() => (priceInModelNo(imp) ? "1500" : "0"));
+  const [rows, setRows] = useState(() => (imp.candidates || []).map((c) => withLanding(rowFrom(c, imp.markup),
+    { gst: 18, transport: priceInModelNo(imp) ? 1500 : 0, fromModel: priceInModelNo(imp), markup: imp.markup })));
   const [saving, setSaving] = useState(false);
   const [bulkCat, setBulkCat] = useState("");
   const kept = rows.filter((r) => r.keep);
   const known = useMemo(() => [...new Set(rows.map((r) => r.category || r.hint).filter(Boolean))], [rows]);
-  const upd = (rid, p) => setRows((l) => l.map((r) => (r.rid === rid ? { ...r, ...p } : r)));
+  // A price typed by hand stops following GST and transport.
+  const upd = (rid, p) => setRows((l) => l.map((r) => (r.rid === rid
+    ? { ...r, ...p, ...("vendor_price" in p ? { auto: false } : {}) } : r)));
+  const landingRule = (next) => {
+    const o = { gst: modelGst, transport, fromModel, markup, ...next };
+    setRows((l) => l.map((r) => withLanding(r, o)));
+  };
   const split = (r) => setRows((l) => l.flatMap((x) => (x.rid !== r.rid ? [x] : x.pics.map((i, n) => ({
     ...x, rid: `${x.key}-${i}`, pics: [i], name: `${x.name} ${n + 1}`, vendor_item_code: x.vendor_item_code ? `${x.vendor_item_code}-${n + 1}` : "", match: null,
   })))));
   const reprice = () => setRows((l) => l.map((r) => ({ ...r, mrp: madioPrice(r.vendor_price, markup) || r.mrp })));
-  // Vendors such as Milano Homes put the price in the model number ("MH25000WH" = ₹25,000 before GST).
-  // Landing = that price + GST + transport per piece. Fills only kept rows with no vendor price.
-  const [modelGst, setModelGst] = useState("18");
-  const [transport, setTransport] = useState("1500");
-  const pricesFromModel = () => {
-    const fill = (r) => (r.keep && !Number(r.vendor_price)
-      ? landingFrom(priceFromModel(r.vendor_item_code, r.name), modelGst, transport) : 0);
-    const n = rows.filter(fill).length;
-    if (!n) { toast.info("No kept product without a price has a price in its model number"); return; }
-    setRows((l) => l.map((r) => {
-      const p = fill(r);
-      return p ? { ...r, vendor_price: p, mrp: madioPrice(p, markup) || r.mrp } : r;
-    }));
-    toast.success(`Landing price filled for ${n} from the model number (+ ${Number(modelGst) || 0}% GST + ₹${Number(transport) || 0} transport)`);
-  };
   const typed = imp.source === "text" || imp.source === "capture";
 
   const commit = async () => {
@@ -786,15 +799,20 @@ function ReviewImport({ imp, onBack, onClose, onDone, onDiscard }) {
                    className="w-20 px-2 py-1 rounded-md border border-[var(--color-border)] text-sm" data-testid="vc-review-markup" />
             <button type="button" className="lx-btn !py-1" onClick={reprice} disabled={!Number(markup)}>Re-price all</button>
           </span>
-          <span className="inline-flex items-center gap-1">
-            <button type="button" className="lx-btn !py-1" onClick={pricesFromModel} data-testid="vc-price-from-model"
-                    title="For vendors whose model number carries the price before GST: MH25000WH = ₹25,000">Price from model no.</button>
-            <span className="text-xs">+ GST %</span>
-            <input type="number" min="0" max="28" step="1" value={modelGst} onChange={(e) => setModelGst(e.target.value)}
+          <span className="inline-flex items-center gap-1" data-testid="vc-landing-rule">
+            <span className="text-xs">Landing = price + GST %</span>
+            <input type="number" min="0" max="28" step="1" value={modelGst}
+                   onChange={(e) => { setModelGst(e.target.value); landingRule({ gst: e.target.value }); }}
                    className="w-14 px-2 py-1 rounded-md border border-[var(--color-border)] text-sm" data-testid="vc-model-gst" />
             <span className="text-xs">+ transport ₹</span>
-            <input type="number" min="0" step="100" value={transport} onChange={(e) => setTransport(e.target.value)}
+            <input type="number" min="0" step="100" value={transport}
+                   onChange={(e) => { setTransport(e.target.value); landingRule({ transport: e.target.value }); }}
                    className="w-20 px-2 py-1 rounded-md border border-[var(--color-border)] text-sm" data-testid="vc-model-transport" />
+            <label className="inline-flex items-center gap-1 text-xs" title="Milano Homes: MH25000WH = ₹25,000 before GST">
+              <input type="checkbox" checked={fromModel} data-testid="vc-price-from-model"
+                     onChange={(e) => { setFromModel(e.target.checked); landingRule({ fromModel: e.target.checked }); }} />
+              Price is in the model no.
+            </label>
           </span>
         </div>
       </div>
@@ -883,7 +901,7 @@ function ReviewRow({ r, typed, known, onChange, onSplit, markup }) {
           <input className={field} value={r.sale_terms} onChange={(e) => onChange({ sale_terms: e.target.value })} placeholder="GST, transport & installation extra" /></label>
         <label className="text-xs space-y-0.5"><span>Vendor's code</span>
           <input className={field} value={r.vendor_item_code} onChange={(e) => onChange({ vendor_item_code: e.target.value })} /></label>
-        <label className="text-xs space-y-0.5"><span>Vendor's price (landing)</span>
+        <label className="text-xs space-y-0.5"><span>Vendor's price (landing){r.auto && r.vendor_price && Number(r.vendor_price) !== r.base_price ? " = price + GST + transport" : ""}</span>
           <CurrencyInput className={field} value={r.vendor_price} onChange={(n) => onChange({ vendor_price: n })} /></label>
         <label className="text-xs space-y-0.5"><span>MADIO price (before GST)</span>
           <CurrencyInput className={field} value={r.mrp} onChange={(n) => onChange({ mrp: n })}
