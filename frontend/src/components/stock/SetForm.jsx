@@ -26,7 +26,7 @@ export default function SetForm({ initial, onClose, onSaved }) {
     dimensions: initial?.dimensions || "", description: initial?.description || "", status: initial?.status || "Active",
   });
   const [pieces, setPieces] = useState(() => (initial?.components || []).map((c) => ({
-    sku: c.sku, qty: c.qty, label: c.label || c.name, name: c.name, mrp: null })));
+    sku: c.sku, qty: c.qty, label: c.label || c.name, name: c.name, mrp: c.mrp ?? null })));
   const [busy, setBusy] = useState(false);
   const set = (k) => (e) => setF((p) => ({ ...p, [k]: e.target.value }));
   const pick = (item) => {

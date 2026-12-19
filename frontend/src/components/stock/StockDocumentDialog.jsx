@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
-import { FileUp, Loader2, PackageCheck, X } from "lucide-react";
+import { FileUp, Layers, Loader2, PackageCheck, X } from "lucide-react";
 import { toast } from "sonner";
 import api, { formatApiError } from "@/lib/api";
 import SearchSelect from "@/components/SearchSelect";
 import { inrFull } from "@/lib/format";
+import SetForm from "@/components/stock/SetForm";
+import { draftSet } from "@/lib/setDraft";
 
 // MRP = landing price × the multiplier, rounded up to the next hundred (the server works out the same figure).
 const mrpFrom = (landing, markup) => (landing > 0 && markup > 0 ? Math.ceil((landing * markup) / 100) * 100 : 0);
@@ -14,7 +16,7 @@ const mrpFrom = (landing, markup) => (landing > 0 && markup > 0 ? Math.ceil((lan
  * created, with their quantities put on the shelf. No purchase order is made. Same reader and item builder as
  * Purchase Orders → Receive goods. docs/STOCK_DOCUMENT_IMPORT.md
  */
-export default function StockDocumentDialog({ onClose, onDone }) {
+export default function StockDocumentDialog({ onClose, onDone, canMakeSet = false }) {
   const [step, setStep] = useState("choose");        // choose → preview → done
   const [share, setShare] = useState(100);
   const [busy, setBusy] = useState(false);
@@ -25,6 +27,7 @@ export default function StockDocumentDialog({ onClose, onDone }) {
   const [stock, setStock] = useState([]);
   const [addStock, setAddStock] = useState(true);
   const [result, setResult] = useState(null);
+  const [makingSet, setMakingSet] = useState(null);
   const [markup, setMarkup] = useState("");
 
   useEffect(() => {
@@ -234,6 +237,16 @@ export default function StockDocumentDialog({ onClose, onDone }) {
             {result.created.length > 0 && (
               <p className="text-xs text-[var(--ink-3)]">{result.created.map((c) => c.sku).join(", ")}. They can be picked on a quotation now.</p>
             )}
+            {result.created.length >= 2 && result.created.length <= 12 && canMakeSet && (
+              <p>
+                <button type="button" className="btn-ghost text-sm" data-testid="stock-doc-make-set"
+                        onClick={() => setMakingSet(draftSet(result.created.map((c) => ({ sku: c.sku, name: c.name, qty: 1 }))))}>
+                  <Layers size={14} /> These are pieces of one set: make the set
+                </button>
+              </p>
+            )}
+            {makingSet && <SetForm initial={makingSet} onClose={() => setMakingSet(null)}
+                                   onSaved={() => setMakingSet(null)} />}
           </div>
         )}
 

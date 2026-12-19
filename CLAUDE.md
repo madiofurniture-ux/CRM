@@ -514,6 +514,12 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   Adding one where stock is added ("Adding a category"): stock form and quick add use `components/stock/CategoryPicker.jsx`
   (`GET|POST /stock-categories`, per-division lists in settings `stock_categories.by_division`, `stock_categories.division_key`);
   stock add / edit grant adds; a save accepts the Master Data list + every division's list + the standard ones.
+- Stock sweep (Dec 19): Inventory → Categories (`ManageCategoriesDialog`, `GET /stock-categories/manage`, `POST /stock-categories/rename|remove`:
+  rename moves that division's items, onto an existing name merges, remove only when unused; `docs/STOCK_CATEGORIES.md` "Managing categories");
+  stock items carry `colour` / `finish` (Colour and Finish filters, guessed from material / name for older items, `lib/stockLooks.js`,
+  `docs/STOCK_COLOUR_FINISH.md`); several pictures before a new item is saved (`NewItemPictures`, `uploadExtraPictures`), Add photo on
+  picture-less cards (`QuickPhoto`), sturdier phone photo reading (`shrinkPhoto`, `looksLikeImage`); sets over pieces billed a line each
+  (Receive goods tick, vendor-document done screen, Inventory bulk "Make a set", `lib/setDraft.js`; `docs/PRODUCT_SETS_AND_SAMPLES.md`).
 - Price tags (`docs/PRICE_TAGS.md`): Inventory → Print price tags prints the listed items on A4, six to a page (picture, Product Code =
   `sku` (our stock code), Model No = `model_no` when different, Product Type = `name`, Material = `material_finish`, Dimensions = free-text `dimensions` else the `*_mm` sizes,
   Price = `mrp`; `backend/price_tags.py`, `POST /inventory/price-tags.pdf`; never the cost). Receive goods and Add from vendor document

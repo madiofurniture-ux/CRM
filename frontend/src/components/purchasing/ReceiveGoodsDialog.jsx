@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import api, { formatApiError } from "@/lib/api";
 import SearchSelect from "@/components/SearchSelect";
 import { inrFull } from "@/lib/format";
+import { draftSet } from "@/lib/setDraft";
 
 // MRP = landing price × the multiplier, rounded up to the next hundred (the server works out the same figure).
 const mrpFrom = (landing, markup) => (landing > 0 && markup > 0 ? Math.ceil((landing * markup) / 100) * 100 : 0);
@@ -26,6 +27,10 @@ export default function ReceiveGoodsDialog({ poId, onClose, onDone }) {
   const [vendorInvoiceNo, setVendorInvoiceNo] = useState("");
   const [billDate, setBillDate] = useState("");
   const [reprice, setReprice] = useState(false);
+  // Pieces of one set billed a line each (a 3+2 sofa as the 3-seater and the 2-seater): each is its own stock item,
+  // and ticking this also makes the set over them, so the sofa is quoted and sold as one line.
+  const [asSet, setAsSet] = useState(false);
+  const [setName, setSetName] = useState("");
 
   useEffect(() => {
     api.get(`/purchase-orders/${poId}/receive-plan`, { skipCache: true }).then(({ data }) => {
@@ -91,6 +96,9 @@ export default function ReceiveGoodsDialog({ poId, onClose, onDone }) {
       lines.push(entry);
     }
     if (!lines.length) { toast.error("Enter what arrived"); return; }
+    const setPieces = lines.filter((e) => e.new_item).map((e) => ({ sku: e.new_item.sku.trim(), name: e.new_item.name.trim(),
+      qty: e.qty * (e.per_unit || plan.lines.find((l) => l.index === e.index)?.per_unit || 1), mrp: e.new_item.mrp,
+      category: e.new_item.category }));
     if (markupBad) { toast.error("The multiplier must be between 1 and 20"); return; }
     setBusy(true);
     try {
@@ -101,11 +109,29 @@ export default function ReceiveGoodsDialog({ poId, onClose, onDone }) {
       const repriced = data.repriced_items?.length || 0;
       toast.success(`Received into stock${made ? `: ${made} new item${made === 1 ? "" : "s"} added` : ""}${
         repriced ? `, ${repriced} item${repriced === 1 ? "" : "s"} re-priced` : ""}`);
+      if (asSet && setPieces.length >= 2) await makeSet(setPieces, data.created_items || []);
       onDone?.(data);
     } catch (e) {
       toast.error(formatApiError(e.response?.data?.detail) || "Couldn't receive the goods");
     } finally { setBusy(false); }
   };
+
+  const makeSet = async (pieces, created) => {
+    // The codes the server gave (a blank code is numbered on save), matched by the code typed, else in order.
+    const bySku = Object.fromEntries(created.map((c) => [String(c.sku || "").toLowerCase(), c]));
+    const real = pieces.map((p, k) => ({ ...p, sku: (bySku[p.sku.toLowerCase()] || created[k] || {}).sku || p.sku,
+                                          name: (bySku[p.sku.toLowerCase()] || created[k] || {}).name || p.name }));
+    const draft = draftSet(real);
+    try {
+      const { data: st } = await api.post("/product-sets", { name: setName.trim() || draft.name || "New set",
+        category: draft.category, division: plan.division || draft.division,
+        components: draft.components.map((c) => ({ sku: c.sku, qty: c.qty, label: c.label })) });
+      toast.success(`Set ${st?.sku || ""} made from ${real.length} pieces`.replace("  ", " "));
+    } catch (e) {
+      toast.error(`Received, but the set wasn't made: ${formatApiError(e.response?.data?.detail) || "try Stock → Product Sets"}`);
+    }
+  };
+  const newPieces = rows.filter((r, k) => r.mode === "new" && (+r.qty || 0) > 0 && (plan?.lines[k]?.remaining || 0) > 0).length;
 
   const open = plan?.lines.filter((l) => l.remaining > 0) || [];
   return (
@@ -240,6 +266,20 @@ export default function ReceiveGoodsDialog({ poId, onClose, onDone }) {
                 </div>
               </div>
             ))}
+          </div>
+        )}
+        {newPieces >= 2 && !plan?.loaded_by_invoice && (
+          <div className="mx-5 mt-3 px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] text-sm flex flex-wrap items-center gap-2" data-testid="receive-as-set">
+            <label className="inline-flex items-center gap-2">
+              <input type="checkbox" checked={asSet} onChange={(e) => setAsSet(e.target.checked)} disabled={busy}
+                     className="accent-[var(--brand)]" data-testid="receive-as-set-tick" />
+              These {newPieces} new items are pieces of one set (like a 3+2 sofa billed a line each)
+            </label>
+            {asSet && (
+              <input value={setName} onChange={(e) => setSetName(e.target.value)} maxLength={120} disabled={busy}
+                     placeholder="Set name, e.g. Aria sofa 3+2" data-testid="receive-set-name"
+                     className="flex-1 min-w-[12rem] px-3 py-1.5 rounded-lg border border-[var(--border)] bg-white text-sm" />
+            )}
           </div>
         )}
         <div className="px-5 py-4 mt-3 border-t border-[var(--border)] flex justify-end gap-2">

@@ -1,19 +1,25 @@
 import { useEffect, useState, useMemo } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import usePersistedState from "@/hooks/usePersistedState";
+import * as looks from "@/lib/stockLooks";
 import Topbar from "@/components/Topbar";
 import StageBadge from "@/components/StageBadge";
 import SearchSelect from "@/components/SearchSelect";
 import { downloadPdf, downloadFile } from "@/lib/pdf";
 import api from "@/lib/api";
 import { inrFull, fmtDate } from "@/lib/format";
-import { shrinkImage } from "@/lib/image";
-import { Package, Grid3x3, List, X, Tag, Camera, History, Images, FileUp, AlertTriangle, PackageX, Clock, ExternalLink, ScanLine, Zap } from "lucide-react";
+import { Package, Grid3x3, List, X, Tag, History, Images, FileUp, AlertTriangle, PackageX, Clock, ExternalLink, ScanLine, Zap, Layers, FolderTree } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/context/AuthContext";
 import { useTenantConfig } from "@/context/TenantConfigContext";
 import TallyStockCompare from "@/components/TallyStockCompare";
 import StockPictures from "@/components/stock/StockPictures";
+import NewItemPictures, { uploadExtraPictures } from "@/components/stock/NewItemPictures";
+import QuickPhoto from "@/components/stock/QuickPhoto";
+import SetForm from "@/components/stock/SetForm";
+import ManageCategoriesDialog from "@/components/stock/ManageCategoriesDialog";
+import { reloadPicklists } from "@/hooks/usePicklists";
+import { draftSet } from "@/lib/setDraft";
 import BulkPicturesDialog from "@/components/stock/BulkPicturesDialog";
 import StockDocumentDialog from "@/components/stock/StockDocumentDialog";
 import StockCategoriesDialog from "@/components/stock/StockCategoriesDialog";
@@ -184,11 +190,24 @@ export default function Inventory() {
   const [fCat, setFCat] = usePersistedState("inventory.category", "All");
   const [fLoc, setFLoc] = usePersistedState("inventory.location", "All");
   const [fDiv, setFDiv] = usePersistedState("inventory.division", "All");
+  const [fColour, setFColour] = usePersistedState("inventory.colour", "All");
+  const [fFinish, setFFinish] = usePersistedState("inventory.finish", "All");
   const [fixCats, setFixCats] = useState(false);
   const [fixStatuses, setFixStatuses] = useState(false);
   // Row selection for the bulk actions (Mark sold out, price tags), as in a Salesforce list view.
   const [selected, setSelected] = useState(() => new Set());
   const [soldOut, setSoldOut] = useState(null);            // ids being marked sold out
+  const [makingSet, setMakingSet] = useState(null);        // a set drafted from the ticked pieces
+  const [manageCats, setManageCats] = useState(false);      // Inventory → Categories
+  // Which sets each piece belongs to ({sku: [set code]}), for the "In set" note on the cards.
+  const [setsBySku, setSetsBySku] = useState({});
+  const loadSets = () => api.get("/product-sets", { skipCache: true }).then(({ data }) => {
+    const m = {};
+    (Array.isArray(data) ? data : data?.rows || []).forEach((st) => (st.components || []).forEach((c) => {
+      (m[c.sku] = m[c.sku] || []).push(st.sku);
+    }));
+    setSetsBySku(m);
+  }).catch(() => setSetsBySku({}));
   // "Not updated in N days" (GET /inventory/not-updated): stock still showing that nobody has touched since.
   const [staleDays, setStaleDays] = usePersistedState("inventory.staleDays", 0);
   const [stale, setStale] = useState(null);
@@ -204,7 +223,6 @@ export default function Inventory() {
   const [show, setShow] = useState(false);
   const [editingId, setEditingId] = useState(null); // null = creating, else the item id being edited
   const [saving, setSaving] = useState(false);
-  const [uploading, setUploading] = useState(false);
   // null = not creating. Same inline-create pattern the Lead modal uses for
   // Architects: the sub-form lives inside the parent modal so creating a
   // vendor never discards the half-filled item form around it.
@@ -230,9 +248,9 @@ export default function Inventory() {
   };
   const empty = {
     sku: "", name: "", category: "", division: "", vendor_id: "", vendor: "", vendor_code: "", model_no: "",
-    qty: 1, cost: 0, mrp: 0, margin: 0, status: "In Stock", location: "", image_url: "",
+    qty: 1, cost: 0, mrp: 0, margin: 0, status: "In Stock", location: "", image_url: "", pictures: [],
     width_mm: "", height_mm: "", depth_mm: "", dimension_unit: "mm", material_finish: "", dimensions: "",
-    price_tiers: [], places: [], reorder_level: "", reorder_qty: "",
+    colour: "", finish: "", price_tiers: [], places: [], reorder_level: "", reorder_qty: "",
   };
   const [form, setForm] = useState(empty);
   const { divisions: divisionRoster, divisionLabel } = useTenantConfig();
@@ -271,27 +289,12 @@ export default function Inventory() {
       status: item.status || "In Stock", location: item.location || "", image_url: item.image_url || "",
       width_mm: item.width_mm ?? "", height_mm: item.height_mm ?? "", depth_mm: item.depth_mm ?? "",
       dimension_unit: item.dimension_unit || "mm", material_finish: item.material_finish || "", dimensions: item.dimensions || "",
+      colour: item.colour || "", finish: item.finish || "",
       price_tiers: item.price_tiers || [], places: item.places || [],
       reorder_level: item.reorder_level ?? "", reorder_qty: item.reorder_qty ?? "",
     });
     setEditingId(item.id);
     setShow(true);
-  };
-
-  const pickImage = async (file) => {
-    if (!file) return;
-    setUploading(true);
-    try {
-      // Shrunk on-device to a data URL — the same asset convention D&W survey
-      // photos already use in this app. There is no blob store to upload to.
-      // Sent large: the server cleans it up (upright, border trimmed, even contrast, sharpened, ≤1000 px).
-      const dataUrl = await shrinkImage(file, 1800, 0.9);
-      setForm((f) => ({ ...f, image_url: dataUrl }));
-    } catch {
-      toast.error("Could not read that image");
-    } finally {
-      setUploading(false);
-    }
   };
 
   // Items at or below their reorder level (on hand − held by orders), from the server: GET /inventory/low-stock.
@@ -314,6 +317,7 @@ export default function Inventory() {
     api.get("/vendors").then(({ data }) => setVendors(data));
     api.get("/floors").then(({ data }) => setFloors(data));
     api.get("/stock-sites").then(({ data }) => setSites(Array.isArray(data?.sites) ? data.sites : [])).catch(() => setSites([]));
+    loadSets();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The filters narrow each other: the category list (with how many items each holds) is that of the division
@@ -327,6 +331,11 @@ export default function Inventory() {
   }, [inDivision]);
   const categories = useMemo(() => Object.keys(categoryCounts).filter(Boolean).sort((a, b) => a.localeCompare(b)), [categoryCounts]);
   const uncategorised = categoryCounts[""] || 0;
+  // Colour and finish: the item's own, else read from its material / name (lib/stockLooks.js).
+  const colourCounts = useMemo(() => looks.counts(inDivision, "colour"), [inDivision]);
+  const finishCounts = useMemo(() => looks.counts(inDivision, "finish"), [inDivision]);
+  const colours = useMemo(() => Object.keys(colourCounts).filter(Boolean).sort((a, b) => a.localeCompare(b)), [colourCounts]);
+  const finishes = useMemo(() => Object.keys(finishCounts).filter(Boolean).sort((a, b) => a.localeCompare(b)), [finishCounts]);
   // Items carrying an older or blank status (not on the one list): an admin tidies them in Fix statuses.
   // The server counts them over every item (the list stops at its row cap), so an admin is asked whenever any are left.
   const [offListServer, setOffListServer] = useState(null);
@@ -346,6 +355,9 @@ export default function Inventory() {
     ...floors.map((f) => f.name),
   ])).sort(), [rows, floors]);
 
+  const colourOptions = useMemo(() => looks.suggestions(rows, "colour"), [rows]);
+  const finishOptions = useMemo(() => looks.suggestions(rows, "finish"), [rows]);
+
   const filtered = useMemo(() => {
     const q = search.toLowerCase();
     // Asking for Sold, or for low stock (which counts items run out), brings sold-out items back into view.
@@ -359,11 +371,14 @@ export default function Inventory() {
       (fDiv === "All" || (r.division || "") === fDiv) &&
       (fSite === "All" || qtyAt(r, sites, fSite) > 0) &&
       (fCat === "All" || (fCat === NO_CATEGORY ? !(r.category || "").trim() : (r.category || "").trim() === fCat)) &&
+      (fColour === "All" || looks.colourOf(r) === (fColour === NO_CATEGORY ? "" : fColour)) &&
+      (fFinish === "All" || looks.finishOf(r) === (fFinish === NO_CATEGORY ? "" : fFinish)) &&
       (fLoc === "All" || (r.location || "") === fLoc || (r.places || []).some((p) => p.location === fLoc)) &&
       (!q || (r.name || "").toLowerCase().includes(q) || (r.sku || "").toLowerCase().includes(q) ||
-        (r.model_no || "").toLowerCase().includes(q) || vendorLabel(r).toLowerCase().includes(q))
+        (r.model_no || "").toLowerCase().includes(q) || vendorLabel(r).toLowerCase().includes(q) ||
+        looks.colourOf(r).toLowerCase().includes(q) || looks.finishOf(r).toLowerCase().includes(q))
     );
-  }, [rows, search, fStatus, fCat, fLoc, fDiv, lowOnly, lowById, noVendorOnly, staleDays, stale, staleById, showSold, fSite, sites]);
+  }, [rows, search, fStatus, fCat, fColour, fFinish, fLoc, fDiv, lowOnly, lowById, noVendorOnly, staleDays, stale, staleById, showSold, fSite, sites]);
   useEffect(() => { setLimit(PAGE_SIZE); }, [filtered]);
   const pageRows = filtered.slice(0, limit);
   const soldOutCount = useMemo(() => rows.filter(isSoldOut).length, [rows]);
@@ -399,7 +414,10 @@ export default function Inventory() {
     if (fDiv !== "All" && !divisions.includes(fDiv)) setFDiv("All");
     if (fCat === NO_CATEGORY ? !uncategorised : (fCat !== "All" && !categories.includes(fCat))) setFCat("All");
     if (fLoc !== "All" && !locations.includes(fLoc)) setFLoc("All");
-  }, [rows.length, categories, divisions, uncategorised, locations, fCat, fLoc, fDiv, setFCat, setFLoc, setFDiv]);
+    if (fColour === NO_CATEGORY ? !colourCounts[""] : (fColour !== "All" && !colours.includes(fColour))) setFColour("All");
+    if (fFinish === NO_CATEGORY ? !finishCounts[""] : (fFinish !== "All" && !finishes.includes(fFinish))) setFFinish("All");
+  }, [rows.length, categories, divisions, uncategorised, locations, fCat, fLoc, fDiv, setFCat, setFLoc, setFDiv,
+      colours, finishes, colourCounts, finishCounts, fColour, fFinish, setFColour, setFFinish]);
 
   // Price tags for what is listed (use the filters or the search to choose): A4, six to a page, the showroom's layout.
   const [printing, setPrinting] = useState(false);
@@ -414,8 +432,8 @@ export default function Inventory() {
     } finally { setPrinting(false); }
   };
 
-  const filtersOn = showSold || lowOnly || noVendorOnly || !!staleDays || !!search || fStatus !== "All" || fCat !== "All" || fLoc !== "All" || fDiv !== "All" || fSite !== "All";
-  const clearFilters = () => { setShowSold(false); setLowOnly(false); setNoVendorOnly(false); setStaleDays(0); setSearch(""); setFStatus("All"); setFCat("All"); setFLoc("All"); setFDiv("All"); setFSite("All"); };
+  const filtersOn = showSold || lowOnly || noVendorOnly || !!staleDays || !!search || fStatus !== "All" || fCat !== "All" || fColour !== "All" || fFinish !== "All" || fLoc !== "All" || fDiv !== "All" || fSite !== "All";
+  const clearFilters = () => { setShowSold(false); setLowOnly(false); setNoVendorOnly(false); setStaleDays(0); setSearch(""); setFStatus("All"); setFCat("All"); setFColour("All"); setFFinish("All"); setFLoc("All"); setFDiv("All"); setFSite("All"); };
 
   // One signal for the whole page: whether the API is sending cost at all.
   // An empty inventory has nothing to reveal either way, so it falls through
@@ -436,8 +454,11 @@ export default function Inventory() {
     if (showCost && form.cost > 0 && form.mrp > 0 && form.mrp < form.cost &&
         !window.confirm("MRP is below the landing cost — this item would sell at a loss. Save anyway?")) return;
     const unit = form.dimension_unit || "mm";
+    const { pictures = [], ...rest } = form;
     const payload = {
-      ...form,
+      ...rest,
+      // A new item's main picture is the first one taken; a typed link only when no photo was taken.
+      ...(!editingId && pictures.length ? { image_url: pictures[0] } : {}),
       // Converted back to the canonical millimetres regardless of the unit
       // the form happened to be showing.
       width_mm: toMm(form.width_mm, unit),
@@ -462,6 +483,8 @@ export default function Inventory() {
       } else {
         const { data } = await api.post("/inventory", payload);
         toast.success(data?.sku && !form.sku.trim() ? `Item added as ${data.sku}` : "Item added");
+        const missed = await uploadExtraPictures(data?.id, pictures);
+        if (missed) toast.error(`${missed} more picture${missed === 1 ? "" : "s"} didn't upload. Open the item to add ${missed === 1 ? "it" : "them"} again.`);
       }
       setShow(false); setForm(empty); setEditingId(null); load();
     } catch (e) { toast.error(e?.response?.data?.detail?.toString?.() || "Save failed"); }
@@ -519,6 +542,11 @@ export default function Inventory() {
             </button>
           )}
           {canEditStock && (
+            <button type="button" onClick={() => setManageCats(true)} className="btn-ghost text-sm" data-testid="inv-manage-categories">
+              <FolderTree size={15} /> <span className="hidden sm:inline">Categories</span>
+            </button>
+          )}
+          {canEditStock && (
             <button type="button" onClick={() => setBulkPics(true)} className="btn-ghost text-sm" data-testid="inv-bulk-pictures">
               <Images size={15} /> <span className="hidden sm:inline">Upload pictures</span>
             </button>
@@ -537,18 +565,24 @@ export default function Inventory() {
           onMoreFields={(d) => {
             setQuickAdd(false);
             setForm({ ...empty, name: d.name, model_no: d.model_no, division: d.division, category: d.category,
-                      location: d.location, image_url: d.image_url, mrp: d.mrp === "" ? 0 : Number(d.mrp) || 0,
+                      location: d.location, pictures: d.pictures || [], colour: d.colour || "", mrp: d.mrp === "" ? 0 : Number(d.mrp) || 0,
                       qty: Number(d.qty) || 0 });
             setEditingId(null); setShow(true);
           }} />
       )}
       {bulkPics && <BulkPicturesDialog onClose={() => setBulkPics(false)} onDone={load} />}
-      {stockDoc && <StockDocumentDialog onClose={() => setStockDoc(false)} onDone={load} />}
+      {manageCats && <ManageCategoriesDialog divisions={divisionRoster || []} divisionLabel={divisionLabel}
+                                             initialDivision={fDiv !== "All" ? fDiv : ""}
+                                             onClose={() => setManageCats(false)} onDone={() => { load(); reloadPicklists().catch(() => {}); }} />}
+      {makingSet && <SetForm initial={makingSet} onClose={() => setMakingSet(null)}
+                             onSaved={(st) => { setMakingSet(null); setSelected(new Set()); loadSets();
+                                                if (st?.id) navigate(`/product-sets/${st.id}`); }} />}
+      {stockDoc && <StockDocumentDialog onClose={() => setStockDoc(false)} onDone={() => { load(); loadSets(); }} canMakeSet={canDo("inventory", "create")} />}
       {fixCats && <StockCategoriesDialog onClose={() => setFixCats(false)} onDone={load} />}
       {fixStatuses && <StockStatusesDialog onClose={() => setFixStatuses(false)} onDone={load} />}
       {soldOut && <SoldOutDialog ids={soldOut} onClose={() => setSoldOut(null)}
                                  onDone={() => { setSelected(new Set()); setShow(false); setEditingId(null); load(); }} />}
-      <div className="p-6" data-testid="inventory-page">
+      <div className="p-3 sm:p-6" data-testid="inventory-page">
         <TallyStockCompare onChanged={load} />
         <div className="flex flex-wrap gap-2 mb-4">
           <input placeholder="Search SKU, name, model no, vendor, vendor code…" value={search} onChange={(e) => setSearch(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm outline-none focus:border-[var(--brand)] w-full sm:w-72" data-testid="inv-search" />
@@ -577,6 +611,16 @@ export default function Inventory() {
             <option value="All">All categories</option>
             {categories.map((c) => <option key={c} value={c}>{c} ({categoryCounts[c]})</option>)}
             {uncategorised > 0 && <option value={NO_CATEGORY}>No category ({uncategorised})</option>}
+          </select>
+          <select aria-label="Filter by colour" value={fColour} onChange={(e) => setFColour(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm" data-testid="inv-colour-filter">
+            <option value="All">All colours</option>
+            {colours.map((c) => <option key={c} value={c}>{c} ({colourCounts[c]})</option>)}
+            {colourCounts[""] > 0 && <option value={NO_CATEGORY}>No colour ({colourCounts[""]})</option>}
+          </select>
+          <select aria-label="Filter by finish" value={fFinish} onChange={(e) => setFFinish(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm" data-testid="inv-finish-filter">
+            <option value="All">All finishes</option>
+            {finishes.map((c) => <option key={c} value={c}>{c} ({finishCounts[c]})</option>)}
+            {finishCounts[""] > 0 && <option value={NO_CATEGORY}>No finish ({finishCounts[""]})</option>}
           </select>
           <select value={fLoc} onChange={(e) => setFLoc(e.target.value)} aria-label="Filter by location"
             className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm" data-testid="inv-location-filter">
@@ -652,6 +696,13 @@ export default function Inventory() {
                 <PackageX size={15} /> Mark sold out
               </button>
             )}
+            {canDo("inventory", "create") && picked.length >= 2 && picked.length <= 12 && (
+              <button type="button" className="btn-ghost text-sm" data-testid="inv-bulk-make-set"
+                      title="Sell these pieces together as one set (a 3+2 billed one piece per line, say)"
+                      onClick={() => setMakingSet(draftSet(picked.map((r) => ({ sku: r.sku, name: r.name, qty: 1, mrp: r.mrp, category: r.category, division: r.division }))))}>
+                <Layers size={15} /> Make a set
+              </button>
+            )}
             <button type="button" className="btn-ghost text-sm" disabled={printing} onClick={() => printTags(picked)} data-testid="inv-bulk-tags">
               <Tag size={15} /> Price tags
             </button>
@@ -665,7 +716,7 @@ export default function Inventory() {
           </div>
         )}
         {view === "grid" ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+          <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-4" data-testid="inv-grid">
             {pageRows.map((i) => (
               <div key={i.id} onClick={() => openEdit(i)} role="button" tabIndex={0}
                 onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openEdit(i); } }}
@@ -675,6 +726,11 @@ export default function Inventory() {
                     <img src={i.thumb || i.image_url} alt="" className="w-full h-full object-cover" loading="lazy" />
                   ) : (
                     <Package size={40} className="text-[var(--ink-3)]" strokeWidth={1.2} />
+                  )}
+                  {canEditStock && !(i.thumb || i.image_url || i.picture_count || i.has_picture) && (
+                    <QuickPhoto itemId={i.id} className="absolute bottom-2 right-2"
+                      onAdded={(d) => setRows((rs) => rs.map((r) => (r.id === i.id
+                        ? { ...r, thumb: d.thumb, picture_count: d.picture_count, has_picture: d.picture_count > 0 } : r)))} />
                   )}
                   <span className="absolute top-2 right-2"><StageBadge stage={i.status} /></span>
                   <label className="absolute top-2 left-2 bg-white/90 rounded p-1 leading-none" onClick={(e) => e.stopPropagation()}>
@@ -687,7 +743,7 @@ export default function Inventory() {
                     </span>
                   )}
                 </div>
-                <div className="p-4 flex flex-col flex-1">
+                <div className="p-3 sm:p-4 flex flex-col flex-1">
                   <div className="font-mono text-[10px] text-[var(--ink-3)] mb-1">{i.sku}{i.model_no ? ` · ${i.model_no}` : ""}</div>
                   <Link to={`/inventory/${i.id}`} onClick={(e) => e.stopPropagation()} data-testid={`open-${i.id}`}
                         className="font-semibold text-[var(--ink)] hover:text-[var(--brand)] hover:underline text-sm leading-tight mb-2 line-clamp-2 min-h-[2.5rem]">{i.name}</Link>
@@ -705,6 +761,8 @@ export default function Inventory() {
                     </div>
                   </div>
                   {dimsLabel(i) && <div className="text-[11px] text-[var(--ink-3)] mt-2">{dimsLabel(i)}</div>}
+                  {setsBySku[i.sku] && <div className="text-[11px] text-[var(--brand)] mt-1 flex items-center gap-1" data-testid={`in-set-${i.id}`}>
+                    <Layers size={11} /> In set {setsBySku[i.sku].join(", ")}</div>}
                   {staleById[i.id] && <div className="text-[11px] text-amber-700 mt-1">Not touched {staleById[i.id].days == null ? "since it was loaded" : `for ${staleById[i.id].days} days`}</div>}
                   <div className="mt-auto pt-2 border-t border-[var(--border-light)] flex items-center justify-between gap-2 text-[11px] text-[var(--ink-3)]">
                     <span className="truncate">{vendorLabel(i)}</span>
@@ -800,13 +858,13 @@ export default function Inventory() {
       </div>
 
       {show && (
-        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={() => { setShow(false); setEditingId(null); }}>
-          <div className="bg-white rounded-xl border w-full max-w-xl max-h-[92vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between px-5 py-4 border-b">
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={() => { setShow(false); setEditingId(null); }}>
+          <div className="bg-white rounded-t-2xl sm:rounded-xl border w-full max-w-xl max-h-[96vh] sm:max-h-[92vh] overflow-y-auto" onClick={(e) => e.stopPropagation()} data-testid="item-form">
+            <div className="flex items-center justify-between px-4 sm:px-5 py-3 sm:py-4 border-b sticky top-0 bg-white z-10">
               <h3 className="font-heading font-semibold text-lg">{editingId ? `Edit Item — ${form.sku}` : "Add Item"}</h3>
               <button onClick={() => { setShow(false); setEditingId(null); }} className="p-1.5 rounded-md hover:bg-[var(--surface-hover)]"><X size={16} /></button>
             </div>
-            <div className="p-5 grid grid-cols-2 gap-4">
+            <div className="p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <F l="SKU" v={form.sku} oc={(v) => setForm({ ...form, sku: v })} t2="if-sku"
                    placeholder={editingId ? "" : (nextSku ? `Auto: ${nextSku}` : "Given on save")} />
@@ -832,7 +890,7 @@ export default function Inventory() {
                 <CategoryPicker division={form.division} value={form.category} onChange={(v) => setForm((f) => ({ ...f, category: v }))}
                   className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm" testId="if-category" />
               </div>
-              <div className="col-span-2">
+              <div className="sm:col-span-2">
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Vendor <span className="normal-case font-normal tracking-normal">(leave blank if not known yet)</span></label>
                 <SearchSelect
                   options={vendorOptions}
@@ -894,7 +952,7 @@ export default function Inventory() {
               </div>
               <PlacesEditor location={form.location} qty={form.qty} places={form.places} options={floors.map((f) => f.name)}
                             onChange={(places) => setForm((f) => ({ ...f, places }))} />
-              <div className="col-span-2 grid grid-cols-2 sm:grid-cols-4 gap-3 items-end">
+              <div className="sm:col-span-2 grid grid-cols-2 sm:grid-cols-4 gap-3 items-end">
                 <F l={`Width (${form.dimension_unit})`} t="number" v={toDisplay(form.width_mm, form.dimension_unit)}
                    oc={(v) => setForm({ ...form, width_mm: v })} t2="if-width" />
                 <F l={`Height (${form.dimension_unit})`} t="number" v={toDisplay(form.height_mm, form.dimension_unit)}
@@ -917,44 +975,32 @@ export default function Inventory() {
                   </select>
                 </div>
               </div>
-              <F l="Material / Finish" v={form.material_finish} oc={(v) => setForm({ ...form, material_finish: v })} cls="col-span-2" placeholder="e.g. Walnut veneer, matte" />
-              <F l="Dimensions on the price tag" v={form.dimensions} oc={(v) => setForm({ ...form, dimensions: v })} cls="col-span-2" placeholder="e.g. L-8.9*W-3.2*H-1.7, or 141 x 52 x 77 cm" />
+              <F l="Material (price tag)" v={form.material_finish} oc={(v) => setForm({ ...form, material_finish: v })} cls="sm:col-span-2" placeholder="e.g. Walnut veneer, matte" />
+              <LookField l="Colour" v={form.colour} oc={(v) => setForm({ ...form, colour: v })} t2="if-colour"
+                         options={colourOptions} placeholder={looks.colourOf({ ...form, colour: "" }) || "e.g. Grey"} />
+              <LookField l="Finish" v={form.finish} oc={(v) => setForm({ ...form, finish: v })} t2="if-finish"
+                         options={finishOptions} placeholder={looks.finishOf({ ...form, finish: "" }) || "e.g. Matte"} />
+              <F l="Dimensions on the price tag" v={form.dimensions} oc={(v) => setForm({ ...form, dimensions: v })} cls="sm:col-span-2" placeholder="e.g. L-8.9*W-3.2*H-1.7, or 141 x 52 x 77 cm" />
 
               {editingId ? (
-                <div className="col-span-2">
+                <div className="sm:col-span-2">
                   <StockPictures itemId={editingId} canEdit={canEditStock}
                     onChange={(d) => setRows((rs) => rs.map((r) => (r.id === editingId
                       ? { ...r, thumb: d.thumb, picture_count: d.picture_count, has_picture: d.picture_count > 0 } : r)))} />
                 </div>
               ) : (
-              <div className="col-span-2">
-                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Product picture</label>
-                <div className="flex flex-wrap items-center gap-3">
-                  {form.image_url
-                    ? <img src={form.image_url} alt="" className="w-16 h-12 object-cover rounded border border-[var(--border)]" />
-                    : <div className="w-16 h-12 rounded border border-dashed border-[var(--border)] flex items-center justify-center text-[var(--ink-3)]"><Package size={16} /></div>}
-                  <label className="btn-ghost cursor-pointer text-xs">
-                    <Camera size={14} /> {uploading ? "Processing…" : "Take photo"}
-                    <input type="file" accept="image/*" capture="environment" className="hidden" data-testid="if-camera"
-                      onChange={(e) => { pickImage(e.target.files?.[0]); e.target.value = ""; }} />
-                  </label>
-                  <label className="btn-ghost cursor-pointer text-xs">
-                    <Images size={14} /> Upload
-                    <input type="file" accept="image/*" className="hidden" data-testid="if-image"
-                      onChange={(e) => { pickImage(e.target.files?.[0]); e.target.value = ""; }} />
-                  </label>
-                  {form.image_url && (
-                    <button type="button" className="btn-ghost text-xs text-red-600"
-                      onClick={() => setForm({ ...form, image_url: "" })}>Remove</button>
-                  )}
-                </div>
-                <F l="" v={form.image_url?.startsWith("data:") ? "" : form.image_url}
-                   oc={(v) => setForm({ ...form, image_url: v })} cls="mt-2"
-                   placeholder="…or paste an image URL" />
+              <div className="sm:col-span-2">
+                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Pictures</label>
+                <NewItemPictures value={form.pictures || []} onChange={(pictures) => setForm((f) => ({ ...f, pictures }))} testId="if-pictures" />
+                {!(form.pictures || []).length && (
+                  <F l="" v={form.image_url?.startsWith("data:") ? "" : form.image_url}
+                     oc={(v) => setForm({ ...form, image_url: v })} cls="mt-2"
+                     placeholder="…or paste an image URL" />
+                )}
               </div>
               )}
               {editingId && isAdmin && (
-                <div className="col-span-2 border-t pt-3">
+                <div className="sm:col-span-2 border-t pt-3">
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] mb-2 flex items-center gap-1">
                     <History size={12} /> Change history (admin)
                   </div>
@@ -962,7 +1008,7 @@ export default function Inventory() {
                 </div>
               )}
             </div>
-            <div className="px-5 py-4 border-t flex items-center gap-2">
+            <div className="px-4 sm:px-5 py-3 sm:py-4 border-t flex flex-wrap items-center gap-2 sticky bottom-0 bg-white">
               {editingId && (
                 <button className="btn-ghost text-red-600 hover:bg-red-50" onClick={remove} data-testid="item-delete">Delete</button>
               )}
@@ -984,14 +1030,30 @@ export default function Inventory() {
     </>
   );
 }
+// A short text box with the company's own colours / finishes offered as you type (a datalist, so anything new is fine).
+function LookField({ l, v, oc, t2, options, placeholder }) {
+  const listId = `${t2}-list`;
+  return (
+    <div>
+      <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">{l}</label>
+      <input value={v || ""} onChange={(e) => oc(e.target.value)} list={listId} placeholder={placeholder} maxLength={60}
+             className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-base sm:text-sm outline-none focus:border-[var(--brand)]"
+             data-testid={t2} autoComplete="off" />
+      <datalist id={listId}>{(options || []).slice(0, 80).map((o) => <option key={o} value={o} />)}</datalist>
+    </div>
+  );
+}
+
 function F({ l, v, oc, t = "text", cls = "", t2, placeholder = "" }) {
-  const cls2 = "w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm outline-none focus:border-[var(--brand)]";
+  // 16 px text on a phone: iPhones zoom the page into any smaller box when it is tapped.
+  const cls2 = "w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-base sm:text-sm outline-none focus:border-[var(--brand)]";
   return (
     <div className={cls}>
       <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">{l}</label>
       {t === "currency"
         ? <CurrencyInput value={v} onChange={(n) => oc(String(n))} testId={t2} className={cls2} placeholder={placeholder} />
-        : <input type={t} value={v} placeholder={placeholder} onChange={(e) => oc(e.target.value)} className={cls2} data-testid={t2} />}
+        : <input type={t} value={v} placeholder={placeholder} onChange={(e) => oc(e.target.value)} className={cls2} data-testid={t2}
+                 inputMode={t === "number" ? "decimal" : undefined} />}
     </div>
   );
 }
@@ -1005,7 +1067,7 @@ function PriceBreaks({ tiers, mrp, cost, onChange }) {
   const set = (i, k, v) => onChange(tiers.map((t, j) => (j === i ? { ...t, [k]: v } : t)));
   const cls = "px-2 py-1.5 rounded-md border border-[var(--border)] bg-white text-sm";
   return (
-    <div className="col-span-2" data-testid="price-breaks">
+    <div className="sm:col-span-2" data-testid="price-breaks">
       <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Quantity pricing</label>
       <div className="text-xs text-[var(--ink-3)] mb-1.5">Lower price per unit from a quantity onwards (MRP basis). Below the first break the MRP{mrp ? ` (${inrFull(mrp)})` : ""} applies.</div>
       {tiers.map((t, i) => {

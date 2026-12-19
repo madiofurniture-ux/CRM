@@ -280,3 +280,21 @@ def test_plan_matches_by_name_in_the_pos_division(api):
     asyncio.run(db.purchase_orders.update_one({"id": po["id"]}, {"$set": {"division": "MAP"}}))
     plan = client.get(f"/api/purchase-orders/{po['id']}/receive-plan", headers=ADMIN).json()
     assert plan["lines"][0]["match"]["id"] == "m1" and plan["lines"][0]["match"]["unit"] == "CONT"
+
+
+def test_a_new_item_takes_colour_and_finish_from_the_line_or_the_screen(api):
+    """docs/STOCK_COLOUR_FINISH.md: an order-sheet line names its colour and finish; what is typed on the screen wins."""
+    client, db = api
+    po = _issued_po(client, db)
+    asyncio.run(db.purchase_orders.update_one({"id": po["id"]}, {"$set": {
+        "line_items.0.colour": "Tan", "line_items.0.finish": "Leatherette", "division": "Furniture"}}))
+    plan = client.get(f"/api/purchase-orders/{po['id']}/receive-plan", headers=ADMIN).json()
+    assert plan["division"] == "Furniture"
+    r = client.post(f"/api/purchase-orders/{po['id']}/receive", headers=ADMIN, json={"lines": [
+        {"index": 0, "qty": 2, "new_item": {"sku": "MF-0012", "name": "SOFA 2516", "finish": "Matte"}},
+        {"index": 1, "qty": 3, "new_item": {"sku": "MF-0013", "name": "POUF C017"}}]})
+    assert r.status_code == 200, r.text
+    sofa = asyncio.run(db.inventory.find_one({"sku": "MF-0012"}))
+    assert (sofa["colour"], sofa["finish"]) == ("Tan", "Matte")
+    pouf = asyncio.run(db.inventory.find_one({"sku": "MF-0013"}))
+    assert (pouf.get("colour"), pouf.get("finish")) == ("", "")

@@ -18,7 +18,7 @@ import ShareProductDialog from "@/components/products/ShareProductDialog";
 import QuoteBuilderDialog from "@/components/products/QuoteBuilderDialog";
 import PdfTagger from "@/components/products/PdfTagger";
 import useCatalogueMeta from "@/components/products/useCatalogueMeta";
-import { brandTag, dimsOf, withoutSizeLines } from "@/components/products/productText";
+import { brandTag, dimsOf, landingFrom, priceFromModel, withoutSizeLines } from "@/components/products/productText";
 import { useAuth } from "@/context/AuthContext";
 import CurrencyInput from "@/components/CurrencyInput";
 import { useTenantConfig } from "@/context/TenantConfigContext";
@@ -711,6 +711,21 @@ function ReviewImport({ imp, onBack, onClose, onDone, onDiscard }) {
     ...x, rid: `${x.key}-${i}`, pics: [i], name: `${x.name} ${n + 1}`, vendor_item_code: x.vendor_item_code ? `${x.vendor_item_code}-${n + 1}` : "", match: null,
   })))));
   const reprice = () => setRows((l) => l.map((r) => ({ ...r, mrp: madioPrice(r.vendor_price, markup) || r.mrp })));
+  // Vendors such as Milano Homes put the price in the model number ("MH25000WH" = ₹25,000 before GST).
+  // Landing = that price + GST + transport per piece. Fills only kept rows with no vendor price.
+  const [modelGst, setModelGst] = useState("18");
+  const [transport, setTransport] = useState("1500");
+  const pricesFromModel = () => {
+    const fill = (r) => (r.keep && !Number(r.vendor_price)
+      ? landingFrom(priceFromModel(r.vendor_item_code, r.name), modelGst, transport) : 0);
+    const n = rows.filter(fill).length;
+    if (!n) { toast.info("No kept product without a price has a price in its model number"); return; }
+    setRows((l) => l.map((r) => {
+      const p = fill(r);
+      return p ? { ...r, vendor_price: p, mrp: madioPrice(p, markup) || r.mrp } : r;
+    }));
+    toast.success(`Landing price filled for ${n} from the model number (+ ${Number(modelGst) || 0}% GST + ₹${Number(transport) || 0} transport)`);
+  };
   const typed = imp.source === "text" || imp.source === "capture";
 
   const commit = async () => {
@@ -770,6 +785,16 @@ function ReviewImport({ imp, onBack, onClose, onDone, onDiscard }) {
             <input type="number" min="0" step="0.05" value={markup} onChange={(e) => setMarkup(e.target.value)}
                    className="w-20 px-2 py-1 rounded-md border border-[var(--color-border)] text-sm" data-testid="vc-review-markup" />
             <button type="button" className="lx-btn !py-1" onClick={reprice} disabled={!Number(markup)}>Re-price all</button>
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <button type="button" className="lx-btn !py-1" onClick={pricesFromModel} data-testid="vc-price-from-model"
+                    title="For vendors whose model number carries the price before GST: MH25000WH = ₹25,000">Price from model no.</button>
+            <span className="text-xs">+ GST %</span>
+            <input type="number" min="0" max="28" step="1" value={modelGst} onChange={(e) => setModelGst(e.target.value)}
+                   className="w-14 px-2 py-1 rounded-md border border-[var(--color-border)] text-sm" data-testid="vc-model-gst" />
+            <span className="text-xs">+ transport ₹</span>
+            <input type="number" min="0" step="100" value={transport} onChange={(e) => setTransport(e.target.value)}
+                   className="w-20 px-2 py-1 rounded-md border border-[var(--color-border)] text-sm" data-testid="vc-model-transport" />
           </span>
         </div>
       </div>
