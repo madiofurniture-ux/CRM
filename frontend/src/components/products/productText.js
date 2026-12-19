@@ -79,20 +79,26 @@ export function estimateMessage({ client, lines, brand, terms }) {
 }
 
 /**
- * A price some vendors build into the model number, in thousands: Milano
- * Homes' "Design 42" is ₹42,000. Reads the last number in the vendor code,
- * else in the name: 1 to 3 digits, with an optional decimal ("42.5" is
- * ₹42,500). Anything else (sizes, long codes) gives 0, so nothing is guessed.
+ * A price some vendors build into the model number. Milano Homes'
+ * "MH25000WH" (or "MH25,000 WH") is ₹25,000 before GST. Reads the last
+ * number in the vendor code, else in the name: 4 to 7 digits (commas
+ * allowed) are rupees as written; 1 to 3 digits are thousands ("Design 42"
+ * is ₹42,000). Sizes give 0, so nothing is guessed.
  */
 export const priceFromModel = (code, name) => {
   for (const text of [code, name]) {
     const s = String(text || "");
     if (/\d\s*[x×*]\s*\d/i.test(s)) continue;          // a size, not a price
-    const nums = s.match(/\d+(?:\.\d+)?/g);
+    const nums = s.match(/\d{1,3}(?:,\d{2,3})+|\d+(?:\.\d+)?/g);
     if (!nums) continue;
-    const last = nums[nums.length - 1];
+    const last = nums[nums.length - 1].replace(/,/g, "");
+    if (/^\d{4,7}$/.test(last)) return Number(last);
     if (/^\d{1,3}(\.\d+)?$/.test(last) && Number(last) > 0) return Math.round(Number(last) * 1000);
     return 0;
   }
   return 0;
 };
+
+/** Landing price from a price before GST: + GST % + transport per piece, rounded to the rupee. */
+export const landingFrom = (price, gstPct, transport) =>
+  price > 0 ? Math.round(price * (1 + (Number(gstPct) || 0) / 100) + (Number(transport) || 0)) : 0;
