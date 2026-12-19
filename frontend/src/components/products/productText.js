@@ -77,3 +77,22 @@ export function estimateMessage({ client, lines, brand, terms }) {
     "Please let us know if you would like to proceed, or if you'd like customized finishes or 3D render kits.",
   ].join("\n");
 }
+
+/**
+ * A price some vendors build into the model number, in thousands: Milano
+ * Homes' "Design 42" is ₹42,000. Reads the last number in the vendor code,
+ * else in the name: 1 to 3 digits, with an optional decimal ("42.5" is
+ * ₹42,500). Anything else (sizes, long codes) gives 0, so nothing is guessed.
+ */
+export const priceFromModel = (code, name) => {
+  for (const text of [code, name]) {
+    const s = String(text || "");
+    if (/\d\s*[x×*]\s*\d/i.test(s)) continue;          // a size, not a price
+    const nums = s.match(/\d+(?:\.\d+)?/g);
+    if (!nums) continue;
+    const last = nums[nums.length - 1];
+    if (/^\d{1,3}(\.\d+)?$/.test(last) && Number(last) > 0) return Math.round(Number(last) * 1000);
+    return 0;
+  }
+  return 0;
+};

@@ -18,7 +18,7 @@ import ShareProductDialog from "@/components/products/ShareProductDialog";
 import QuoteBuilderDialog from "@/components/products/QuoteBuilderDialog";
 import PdfTagger from "@/components/products/PdfTagger";
 import useCatalogueMeta from "@/components/products/useCatalogueMeta";
-import { brandTag, dimsOf, withoutSizeLines } from "@/components/products/productText";
+import { brandTag, dimsOf, priceFromModel, withoutSizeLines } from "@/components/products/productText";
 import { useAuth } from "@/context/AuthContext";
 import CurrencyInput from "@/components/CurrencyInput";
 import { useTenantConfig } from "@/context/TenantConfigContext";
@@ -711,6 +711,18 @@ function ReviewImport({ imp, onBack, onClose, onDone, onDiscard }) {
     ...x, rid: `${x.key}-${i}`, pics: [i], name: `${x.name} ${n + 1}`, vendor_item_code: x.vendor_item_code ? `${x.vendor_item_code}-${n + 1}` : "", match: null,
   })))));
   const reprice = () => setRows((l) => l.map((r) => ({ ...r, mrp: madioPrice(r.vendor_price, markup) || r.mrp })));
+  // Vendors such as Milano Homes put the price in the model number ("Design 42" = ₹42,000).
+  // Fills only kept rows with no vendor price, so a price the reader found stays.
+  const pricesFromModel = () => {
+    const fill = (r) => (r.keep && !Number(r.vendor_price) ? priceFromModel(r.vendor_item_code, r.name) : 0);
+    const n = rows.filter(fill).length;
+    if (!n) { toast.info("No kept product without a price has a model number to read"); return; }
+    setRows((l) => l.map((r) => {
+      const p = fill(r);
+      return p ? { ...r, vendor_price: p, mrp: madioPrice(p, markup) || r.mrp } : r;
+    }));
+    toast.success(`Vendor price filled for ${n} from the model number`);
+  };
   const typed = imp.source === "text" || imp.source === "capture";
 
   const commit = async () => {
@@ -771,6 +783,8 @@ function ReviewImport({ imp, onBack, onClose, onDone, onDiscard }) {
                    className="w-20 px-2 py-1 rounded-md border border-[var(--color-border)] text-sm" data-testid="vc-review-markup" />
             <button type="button" className="lx-btn !py-1" onClick={reprice} disabled={!Number(markup)}>Re-price all</button>
           </span>
+          <button type="button" className="lx-btn !py-1" onClick={pricesFromModel} data-testid="vc-price-from-model"
+                  title="For vendors whose model number is the price in thousands: Design 42 = ₹42,000">Price from model no. (× ₹1,000)</button>
         </div>
       </div>
       <div className="divide-y divide-[var(--color-border)]">
