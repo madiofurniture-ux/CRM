@@ -32900,11 +32900,26 @@ async def commit_vendor_import(import_id: str, payload: dict, user: dict = Depen
                          "source_page": c.get("page"), "_match_id": (c.get("match") or {}).get("id"),
                          # The size is part of the specification: a new one comes with it.
                          "_given": set(row) | ({"dimensions"} if "features" in row else set())})
-    keys = [vcat.match_key(vendor["id"], p.get("vendor_item_code"), p["name"]) for p in prepared]
-    if len(set(keys)) != len(keys):
-        dup = prepared[next(i for i, k in enumerate(keys) if keys.index(k) != i)]
-        raise HTTPException(status_code=400, detail=f"“{dup['name']}” is in the list twice; give one a different "
-                                                    "name or vendor code")
+    # Two products read with the same name and no vendor code (a brochure's
+    # variants, or a name the reader cut short) are told apart, not refused:
+    # the later ones become "Name (2)", "Name (3)". The order follows the
+    # brochure, so re-importing it finds the same products again. Two rows
+    # with the same vendor code are still a real clash.
+    keys, renamed = [], []
+    for p in prepared:
+        key = vcat.match_key(vendor["id"], p.get("vendor_item_code"), p["name"])
+        if key in keys and not p.get("vendor_item_code"):
+            base, n = p["name"], 2
+            while key in keys:
+                suffix = f" ({n})"
+                p["name"] = base[:120 - len(suffix)].rstrip() + suffix
+                key = vcat.match_key(vendor["id"], "", p["name"])
+                n += 1
+            renamed.append(p["name"])
+        elif key in keys:
+            raise HTTPException(status_code=400, detail=f"Vendor code “{p['vendor_item_code']}” is in the list "
+                                                        "twice; give one a different vendor code")
+        keys.append(key)
     now = now_iso()
     created, updated = [], []
     by_id = {v["id"]: v for v in existing.values()}
@@ -32966,7 +32981,7 @@ async def commit_vendor_import(import_id: str, payload: dict, user: dict = Depen
                           note=f"Virtual catalogue: {len(created)} added, {len(updated)} updated from {imp.get('file_name', '')}")
     light = lambda d: _redact_virtual({k: v for k, v in d.items() if k != "images"}, user)  # noqa: E731
     await _auto_combos_soon(user)        # the self-building flat combos read the new products on the next look
-    return {"created": len(created), "updated": len(updated),
+    return {"created": len(created), "updated": len(updated), "renamed": renamed,
             "items": [light(d) for d in created] + [light(d) for d in updated]}
 
 
