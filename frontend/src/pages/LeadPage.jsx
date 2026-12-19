@@ -30,6 +30,7 @@ import { fmtDate, fmtDateTime, inrFull, todayIST } from "@/lib/format";
 import { toast } from "sonner";
 import { telHref, displayPhone } from "@/lib/phone";
 import { LeadScoreCard, LeadScoreChip } from "@/components/LeadScore";
+import QuoteDraftDialog from "@/components/QuoteDraftDialog";
 
 const DEFAULT_STAGES = ["New", "Contacted", "Qualified", "Quoted", "Negotiation", "Won", "Lost"];
 // Linked records the Related tab lists, in this order (each only when there are some).
@@ -55,6 +56,7 @@ export default function LeadPage() {
   const [error, setError] = useState(null);
   const [converting, setConverting] = useState("");
   const [composing, setComposing] = useState(false);
+  const [drafting, setDrafting] = useState(false);
   const canEdit = canDo("leads", "edit");
   // As the server asks: a quotation needs Leads edit + Quotations create; a project Leads edit + Projects create.
   const canQuote = canEdit && canDo("quotes", "create");
@@ -167,6 +169,9 @@ export default function LeadPage() {
       {canEdit && <Link to={`/leads?edit=${lead.id}&back=1`} className="lx-btn" data-testid="lead-edit"><Pencil size={14} /> Edit</Link>}
       {canQuote && <button type="button" className="lx-btn" disabled={!!converting} onClick={() => convert("quote")} data-testid="lead-to-quote">
         <FilePlus2 size={14} /> {converting === "quote" ? "Creating…" : "Create quotation"}</button>}
+      {canQuote && <button type="button" className="lx-btn" onClick={() => setDrafting(true)} data-testid="lead-draft-quote"
+                           title="Type or say what the customer wants; the CRM drafts the quotation for you to check">
+        <Sparkles size={14} /> Draft from notes</button>}
       {canProject && <button type="button" className="lx-btn lx-btn-brand" disabled={!!converting} onClick={() => convert("project")} data-testid="lead-to-project">
         <FolderPlus size={14} /> {converting === "project" ? "Starting…" : "Start project"}</button>}
     </>
@@ -322,6 +327,10 @@ export default function LeadPage() {
     <>
       {composing && lead && (
         <WhatsAppComposer recordType="lead" recordId={lead.id} onClose={() => setComposing(false)} onSent={load} />
+      )}
+      {drafting && lead && (
+        <QuoteDraftDialog onClose={() => setDrafting(false)}
+                          lead={{ ...lead, division: divisionsOf(lead)[0] || lead.division }} />
       )}
       <RecordPage
         objectId="leads" objectLabel="Lead" breadcrumb={{ label: "Leads", to: "/leads" }}

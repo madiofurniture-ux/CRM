@@ -39,6 +39,7 @@ from pymongo import ReturnDocument
 
 import tenancy
 import ask_madio
+import quote_draft
 import list_cap
 import fast_json
 import api_canonical
@@ -26550,6 +26551,205 @@ async def ask_madio_log(limit: int = 200, user: dict = Depends(get_current_user)
     rows = await db.assistant_log.find(tenancy.scope({}, "assistant_log", user), {"_id": 0, "tenant_id": 0}) \
         .sort("at", -1).limit(max(1, min(int(limit or 200), 1000))).to_list(1000)
     return {"rows": rows, "cost_inr": round(sum(float(r.get("cost_inr") or 0) for r in rows), 2)}
+
+
+# ── Quotation drafts from typed or spoken notes (quote_draft.py, docs/QUOTE_DRAFTS.md) ──
+class QuoteDraftRead(BaseModel):
+    text: str = Field(..., min_length=1, max_length=4000)
+    division: str = Field("Furniture", max_length=40)
+    language: str = Field("", max_length=12)
+
+
+class QuoteDraftCreate(BaseModel):
+    draft: dict
+
+
+async def _quote_draft_used_today(user: dict) -> int:
+    start = _ist_today().isoformat()
+    return await db.assistant_log.count_documents(
+        tenancy.scope({"user_id": user.get("id"), "kind": "quote_draft", "at": {"$gte": start}}, "assistant_log", user))
+
+
+async def _quote_draft_prices_openings(user: dict) -> bool:
+    """Whether this person's D&W drafts are priced from a vendor price list: the same people who may use price lists
+    on a quotation (landing-price holders with the vendor-orders grant)."""
+    return _can_see_cost_prices(user) and perm.can(user, await _roles_for(user), "vendor-orders", "view")
+
+
+@api.get("/quote-drafts/status")
+async def quote_draft_status(user: dict = Depends(get_current_user)):
+    """Whether quotation drafting can run (the AI key is set) and how many drafts are left today."""
+    await _require_permission("quotes", "create", user)
+    return {"ai": quote_draft.available(), "model": quote_draft.model(), "daily_limit": quote_draft.DAILY_LIMIT,
+            "used_today": await _quote_draft_used_today(user), "divisions": list(quote_draft.DIVISIONS)}
+
+
+async def _quote_draft_memory(user: dict, division: str) -> list:
+    """The words this company's reps taught the drafts for one division (quote_draft_memory; step 3)."""
+    return await db.quote_draft_memory.find(
+        tenancy.scope({"division": division}, "quote_draft_memory", user), {"_id": 0}
+    ).sort("updated_at", -1).to_list(quote_draft.MEMORY_LIMIT)
+
+
+async def _quote_draft_learn(user: dict, d: dict, caller) -> list:
+    """After a quotation is created from a draft: keep each swap the rep made (words -> the stock item, finish or
+    typology they chose), once it is checked to be a real choice this person may make. Returns what was kept."""
+    division = quote_draft.division_of(d.get("division"))
+    wanted = quote_draft.corrections(d)
+    if not wanted:
+        return []
+    finishes = {str(v).lower(): str(v) for v in (((await _picklists(user)).get("map_finishes") or {}).get("values") or [])}
+    codes = {str(t.get("code", "")).lower(): t.get("code") for t in (await _quote_settings(user)).get("typologies") or []}
+    kept, now = [], now_iso()
+    for c in wanted:
+        if c["kind"] == "item":
+            st, rows = await caller("GET", "/inventory/lookup", {"skus": c["value"], "division": division}, None)
+            hit = [r for r in (rows if st == 200 and isinstance(rows, list) else [])
+                   if str(r.get("sku", "")).lower() == c["value"].lower()]
+            if not hit:
+                continue
+            c["value"], c["label"] = hit[0].get("sku"), str(hit[0].get("name") or c["label"])[:120]
+        elif c["kind"] == "finish":
+            if c["value"].lower() not in finishes:
+                continue
+            c["value"] = c["label"] = finishes[c["value"].lower()]
+        elif c["value"].lower() not in codes:
+            continue
+        else:
+            c["value"] = c["label"] = codes[c["value"].lower()]
+        key = tenancy.scope({"division": division, "kind": c["kind"], "term": c["term"]}, "quote_draft_memory", user)
+        had = await db.quote_draft_memory.find_one(key, {"_id": 0})
+        if had:
+            same = had.get("value") == c["value"]
+            await db.quote_draft_memory.update_one(key, {"$set": {
+                "value": c["value"], "label": c["label"], "count": (int(had.get("count") or 0) + 1) if same else 1,
+                "by_user": user.get("id"), "by": user.get("name", ""), "updated_at": now}})
+        else:
+            if await db.quote_draft_memory.count_documents(
+                    tenancy.scope({}, "quote_draft_memory", user)) >= quote_draft.MEMORY_LIMIT:
+                break
+            await db.quote_draft_memory.insert_one(tenancy.stamp({
+                "id": new_id(), "division": division, **c, "count": 1, "by_user": user.get("id"),
+                "by": user.get("name", ""), "created_at": now, "updated_at": now}, "quote_draft_memory", user))
+        kept.append({k: c[k] for k in ("kind", "term", "label")})
+    return kept
+
+
+async def _quote_draft_run(request: Request, user: dict, text: str, division_in: str, language: str,
+                           photo: Optional[tuple] = None) -> dict:
+    """One draft read (typed / spoken notes, or a photo of the requirement), logged with its cost."""
+    if await _quote_draft_used_today(user) >= quote_draft.DAILY_LIMIT:
+        raise HTTPException(status_code=429, detail=(
+            f"You've made {quote_draft.DAILY_LIMIT} drafts today, which is the daily limit. It resets at midnight."))
+    division = quote_draft.division_of(division_in)
+    ctx = quote_draft.context_for(division, (await _quote_settings(user)).get("typologies") or [],
+                                  await _picklists(user))
+    prices_openings = division == "D&W" and await _quote_draft_prices_openings(user)
+    source = "photo" if photo else "notes"
+    question = (text[:500] or "(photo)") if photo else text[:500]
+    try:
+        out = await quote_draft.draft(text, division, ctx, _ask_caller(request), language=language.strip(),
+                                      dw_pricing=prices_openings, photo=photo,
+                                      memory=await _quote_draft_memory(user, division))
+    except po_reader.ReadError as e:
+        await _ask_log(user, {"kind": "quote_draft", "division": division, "source": source, "question": question,
+                              "ok": False, "error": str(e)[:200]})
+        raise HTTPException(status_code=503, detail=str(e))
+    await _ask_log(user, {"kind": "quote_draft", "division": division, "source": source, "question": question,
+                          "ok": True, "lines": len(out["lines"]), "tokens_in": out["tokens_in"],
+                          "tokens_out": out["tokens_out"], "model": out["model"],
+                          "learned": sum(1 for ln in out["lines"] if ln.get("learned")),
+                          "cost_inr": quote_draft.cost_inr(out["model"], out["tokens_in"], out["tokens_out"])})
+    for k in ("tokens_in", "tokens_out", "model"):
+        out.pop(k, None)
+    return out
+
+
+@api.post("/quote-drafts/read")
+async def quote_draft_read(payload: QuoteDraftRead, request: Request, user: dict = Depends(get_current_user)):
+    """Typed or spoken notes → a quotation draft: the AI writes the lines (no prices; it is shown no price, cost or
+    cash), the CRM matches them to its own stock, finishes and typologies as the person (the product picker's own
+    API), starting from the words the team taught it, and prices them from MRP / price breaks. Nothing is saved: the
+    rep checks it and calls /quote-drafts/create."""
+    await _require_permission("quotes", "create", user)
+    text = payload.text.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Type or say what the customer wants")
+    return await _quote_draft_run(request, user, text, payload.division, payload.language)
+
+
+@api.post("/quote-drafts/read-photo")
+async def quote_draft_read_photo(request: Request, file: UploadFile = File(...), division: str = Form("Furniture"),
+                                 text: str = Form(""), language: str = Form(""),
+                                 user: dict = Depends(get_current_user)):
+    """A photo or scan of a measurement sheet or handwritten list → a quotation draft (step 2). The picture goes to the
+    AI once (QUOTE_DRAFT_PHOTO_MODEL, Sonnet) and is not stored anywhere; photos are shrunk and re-encoded first,
+    which drops the camera's location. Same matching, pricing and daily limit as typed notes."""
+    await _require_permission("quotes", "create", user)
+    if len(text) > 4000 or len(division) > 40 or len(language) > 12:
+        raise HTTPException(status_code=400, detail="The notes are too long")
+    raw = await file.read(quote_draft.PHOTO_MAX_BYTES + 1)
+    if not raw:
+        raise HTTPException(status_code=400, detail="The photo is empty.")
+    if len(raw) > quote_draft.PHOTO_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="That photo is over 10 MB. Take it again at a lower size.")
+    kind = _sniff_document(raw)
+    if kind not in quote_draft.PHOTO_TYPES:
+        raise HTTPException(status_code=415, detail="Send a photo (JPG, PNG or WebP) or a scanned PDF.")
+    if kind != "application/pdf":
+        try:
+            raw, kind = await asyncio.to_thread(po_reader.shrink_photo, raw), "image/jpeg"
+        except po_reader.ReadError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+    return await _quote_draft_run(request, user, text.strip(), division, language, photo=(raw, kind))
+
+
+@api.get("/quote-drafts/memory")
+async def quote_draft_memory_list(division: str = "", user: dict = Depends(get_current_user)):
+    """The words the drafts have learned from reps' swaps (names and codes only, no prices)."""
+    await _require_permission("quotes", "create", user)
+    q = {"division": quote_draft.division_of(division)} if division.strip() else {}
+    rows = await db.quote_draft_memory.find(tenancy.scope(q, "quote_draft_memory", user),
+                                            {"_id": 0, "tenant_id": 0, "by_user": 0}) \
+        .sort("updated_at", -1).to_list(quote_draft.MEMORY_LIMIT)
+    return {"rows": rows, "can_remove": user.get("role") == "admin"}
+
+
+@api.delete("/quote-drafts/memory/{row_id}")
+async def quote_draft_memory_remove(row_id: str, user: dict = Depends(require_admin)):
+    """Forget one learned word (administrators only)."""
+    res = await db.quote_draft_memory.delete_one(tenancy.scope({"id": row_id}, "quote_draft_memory", user))
+    if not res.deleted_count:
+        raise HTTPException(status_code=404, detail="Not found")
+    return {"ok": True}
+
+
+@api.post("/quote-drafts/create")
+async def quote_draft_create(payload: QuoteDraftCreate, request: Request, user: dict = Depends(get_current_user)):
+    """Saves a checked draft as a quotation through the screens' own POST /quotes and POST /quote-lines, as the
+    person (Role, stock limit, specification lists and price breaks all apply there). D&W openings are priced from a
+    vendor price list only for people who may use price lists, decided here, not by the draft."""
+    await _require_permission("quotes", "create", user)
+    d = dict(payload.draft or {})
+    division = quote_draft.division_of(d.get("division"))
+    d["division"] = division
+    d["dw_pricing"] = division == "D&W" and await _quote_draft_prices_openings(user)
+    caller = _ask_caller(request)
+    out = await quote_draft.create(d, caller, _ist_today())
+    if out.get("ok"):
+        how = "a photo of the requirement" if d.get("from_photo") else "typed or spoken notes"
+        await record_activity("quote", out["quote_id"], "drafted", user,
+                              after={"lines": out["lines_added"], "division": division},
+                              note=f"Drafted from {how}; checked by the rep before saving")
+        try:
+            out["learned"] = await _quote_draft_learn(user, d, caller)
+        except Exception as e:  # learning must never be what stops a saved quotation
+            logger.warning(f"quote draft learning failed: {e}")
+            out["learned"] = []
+    await _ask_log(user, {"kind": "quote_draft_create", "division": division, "ok": bool(out.get("ok")),
+                          "record_id": str(out.get("quote_id") or "")[:80], "error": str(out.get("error") or "")[:200],
+                          "lines_failed": len(out.get("lines_failed") or [])})
+    return out
 
 
 @api.get("/voice/status")
