@@ -9,6 +9,7 @@ import StagePath from "@/components/StagePath";
 import ApprovalBar from "@/components/ApprovalBar";
 import ActivityTimeline from "@/components/ActivityTimeline";
 import WhatsAppComposer, { QuoteShareLinks } from "@/components/WhatsAppComposer";
+import SendBrochureButton from "@/components/SendBrochureButton";
 import AttachmentPanel from "@/components/AttachmentPanel";
 import PdfPreviewModal from "@/components/PdfPreviewModal";
 import { RecordList, Timeline, GROUPS } from "@/components/ContextRecords";
@@ -193,6 +194,9 @@ export default function QuotePage() {
     <>
       <button type="button" className="lx-btn" onClick={() => setComposing(true)} data-testid="quote-whatsapp"><MessageCircle size={14} /> WhatsApp</button>
       <button type="button" className="lx-btn" onClick={() => setExporting(q.version || 1)} data-testid="quote-page-pdf"><FileDown size={14} /> Preview / Export</button>
+      <SendBrochureButton division={q.division} testid="quote-send-brochure"
+                          customer={q.customer_id ? { id: q.customer_id, name: q.customer, phone: q.phone } : undefined}
+                          recipient={q.customer_id ? undefined : { recipient_name: q.customer || "", recipient_phone: q.phone || "" }} />
       {canEdit && <button type="button" className="lx-btn" onClick={() => setChangingOwner(true)} data-testid="quote-page-change-owner"><UserRound size={14} /> Change owner</button>}
       {canEdit && !sale && data?.primary && !data.primary.is_primary && data.primary.open_on_lead > 1 && (
         <button type="button" className="lx-btn" disabled={busy} onClick={makePrimary} data-testid="quote-page-make-primary"

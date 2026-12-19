@@ -11,6 +11,7 @@ import AttachmentPanel from "@/components/AttachmentPanel";
 import PersonProfilePanel from "@/components/PersonProfilePanel";
 import { waNumber } from "@/components/products/productText";
 import { useAuth } from "@/context/AuthContext";
+import SendBrochureButton from "@/components/SendBrochureButton";
 import api from "@/lib/api";
 import { toast } from "sonner";
 import { fmtDate, fmtDateTime, inrFull } from "@/lib/format";
@@ -119,6 +120,7 @@ export default function ArchitectPage() {
     <>
       {a.phone && <a href={telHref(a.phone, a.phone_country_code)} className="lx-btn" data-testid="arch-call"><Phone size={14} /> Call</a>}
       {wa && <a href={`https://wa.me/${wa}`} target="_blank" rel="noreferrer" className="lx-btn" data-testid="arch-whatsapp"><MessageCircle size={14} /> WhatsApp</a>}
+      <SendBrochureButton architect={{ id: a.id, name: a.name }} testid="arch-send-brochure" />
       {canDo("architects", "edit") && <Link to={`/architects?edit=${a.id}`} className="lx-btn" data-testid="arch-page-edit"><Pencil size={14} /> Edit</Link>}
       {canDo("meetplan", "create") && <button type="button" className="lx-btn" onClick={() => nav(`/meets?new=1&architect_id=${a.id}`)} data-testid="arch-page-meet"><CalendarPlus size={14} /> New meeting</button>}
     </>

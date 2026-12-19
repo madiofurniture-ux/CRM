@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
+import { Link } from "react-router-dom";
 import { Copy, Link2, Mail, MessageCircle, X, Ban, Eye, Download } from "lucide-react";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, fmtRelativeDateTime } from "@/lib/format";
@@ -9,6 +10,7 @@ import SearchSelect from "@/components/SearchSelect";
 import { downloadFile } from "@/lib/pdf";
 import { divisionBrandName } from "@/lib/brand";
 import { useTenantConfig } from "@/context/TenantConfigContext";
+import { preferredWhatsAppMode, setPreferredWhatsAppMode, whatsappHref as waHref } from "@/lib/whatsapp";
 
 export const EXPIRY_OPTIONS = [[7, "7 days"], [30, "30 days"], [90, "90 days"], [365, "1 year"], [0, "No expiry"]];
 
@@ -16,10 +18,25 @@ export const EXPIRY_OPTIONS = [[7, "7 days"], [30, "30 days"], [90, "90 days"], 
 export const shareUrl = (token) => `${window.location.origin}/c/${token}`;
 
 const digits = (p) => String(p || "").replace(/\D/g, "");
-export function whatsappHref(phone, text) {
+/** WhatsApp link for a share: a chat with the person's number when there is one, else WhatsApp's own "pick a chat"
+ * screen. Follows the WhatsApp Web / app choice the person made in the WhatsApp composer (lib/whatsapp.js). */
+export function whatsappHref(phone, text, mode = preferredWhatsAppMode()) {
   let d = digits(phone);
   if (d.length === 10) d = `91${d}`;
-  return `https://wa.me/${d}?text=${encodeURIComponent(text)}`;
+  if (d) return waHref(d, text, mode);
+  const t = encodeURIComponent(text || "");
+  return mode === "web" ? `https://web.whatsapp.com/send?text=${t}` : `https://wa.me/?text=${t}`;
+}
+
+/** The newest current catalogue of `kind` (e.g. "Brochure") meant for customers and architects: one for all
+ * divisions first (the company brochure), then one for `division`. */
+export function pickCatalogue(rows, kind, division = "") {
+  const fits = (rows || []).filter((c) => c.audience === "external" && c.status !== "Archived"
+                                          && String(c.kind || "").toLowerCase() === String(kind || "").toLowerCase());
+  const newest = (a, b) => String(b.created_at || "").localeCompare(String(a.created_at || ""));
+  const all = fits.filter((c) => !c.division || c.division === "All").sort(newest);
+  const mine = fits.filter((c) => division && c.division === division).sort(newest);
+  return all[0] || mine[0] || fits.sort(newest)[0] || null;
 }
 export const shareMessage = (share, company) =>
   `Hello${share.recipient_name ? ` ${share.recipient_name}` : ""}, here is the ${share.catalogue_title}` +
@@ -65,11 +82,20 @@ function ShareActions({ share, company: fallback }) {
     catch { window.prompt("Copy this link", shareUrl(share.token)); }
   };
   const msg = shareMessage(share, company);
+  const [mode, setMode] = useState(preferredWhatsAppMode);
+  const pickMode = (m) => { setMode(m); setPreferredWhatsAppMode(m); };
   return (
-    <div className="flex flex-wrap gap-1.5">
+    <div className="flex flex-wrap items-center gap-1.5">
       <button type="button" className="lx-btn inline-flex items-center gap-1" onClick={copy} data-testid={`share-copy-${share.id}`}><Copy size={13} /> Copy link</button>
-      <a className="lx-btn inline-flex items-center gap-1 text-[var(--color-success)]" href={whatsappHref(share.recipient_phone, msg)}
-         target="_blank" rel="noreferrer"><MessageCircle size={13} /> WhatsApp</a>
+      <a className="lx-btn inline-flex items-center gap-1 text-[var(--color-success)]" href={whatsappHref(share.recipient_phone, msg, mode)}
+         target="_blank" rel="noreferrer" data-testid={`share-whatsapp-${share.id}`}><MessageCircle size={13} /> WhatsApp</a>
+      <div className="inline-flex rounded-md border border-[var(--color-border)] overflow-hidden text-xs" role="radiogroup" aria-label="Open in">
+        {[["web", "Web"], ["app", "App"]].map(([m, label]) => (
+          <button key={m} type="button" role="radio" aria-checked={mode === m} onClick={() => pickMode(m)}
+                  className={`px-2 py-1 ${mode === m ? "bg-[var(--color-primary)] text-white" : "hover:bg-[var(--color-surface-muted)]"}`}
+                  data-testid={`share-wa-mode-${m}`}>{label}</button>
+        ))}
+      </div>
       <a className="lx-btn inline-flex items-center gap-1"
          href={`mailto:${share.recipient_email || ""}?subject=${encodeURIComponent(share.catalogue_title)}&body=${encodeURIComponent(msg)}`}>
         <Mail size={13} /> Email</a>
@@ -128,16 +154,21 @@ export function SharedLinks({ rows, onChanged, showCatalogue = false, testid = "
 
 /** Share a catalogue outside the company. Pass `catalogue`, or leave it out
  * to pick one (the customer page). `customer` pre-selects the recipient. */
-export default function ShareDialog({ catalogue: given, customer, onClose, onShared }) {
+/** `architect` ({id, name}) or `recipient` ({recipient_name, recipient_phone, recipient_email}) pre-fill the person
+ * instead. `preferKind` (e.g. "Brochure") picks the newest catalogue of that type for customers and architects,
+ * preferring one for all divisions, then `division`'s; the person can still pick another. */
+export default function ShareDialog({ catalogue: given, customer, architect, recipient, preferKind, division, title, onClose, onShared }) {
   const { tenant } = useAuth();
   const company = tenant?.display_name || tenant?.name || "";
   const [catalogues, setCatalogues] = useState([]);
   const [catId, setCatId] = useState(given?.id || "");
-  const [kind, setKind] = useState("customer");
+  const [kind, setKind] = useState(architect ? "architect" : !customer && recipient ? "other" : "customer");
   const [customerId, setCustomerId] = useState(customer?.id || "");
   const [architects, setArchitects] = useState([]);
-  const [architectId, setArchitectId] = useState("");
-  const [other, setOther] = useState({ recipient_name: "", recipient_phone: "", recipient_email: "" });
+  const [architectId, setArchitectId] = useState(architect?.id || "");
+  const [other, setOther] = useState({ recipient_name: recipient?.recipient_name || "", recipient_phone: recipient?.recipient_phone || "",
+                                       recipient_email: recipient?.recipient_email || "" });
+  const [loaded, setLoaded] = useState(!!given);
   const [days, setDays] = useState(30);
   const [followLatest, setFollowLatest] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -150,11 +181,16 @@ export default function ShareDialog({ catalogue: given, customer, onClose, onSha
     api.get(`/catalogues/${catalogue.id}/shares`, { skipCache: true }).then(({ data }) => setExisting(data || [])).catch(() => {});
   };
   useEffect(() => {
-    if (!given) api.get("/catalogues?status=Current").then(({ data }) => setCatalogues((data || []).filter((c) => c.audience === "external"))).catch(() => {});
-  }, [given]);
+    if (given) return;
+    api.get("/catalogues?status=Current").then(({ data }) => {
+      const rows = (data || []).filter((c) => c.audience === "external");
+      setCatalogues(rows);
+      if (preferKind) setCatId((cur) => cur || pickCatalogue(rows, preferKind, division)?.id || "");
+    }).catch(() => {}).finally(() => setLoaded(true));
+  }, [given, preferKind, division]);
   useEffect(() => {
-    if (kind === "architect" && !architects.length) api.get("/architects").then(({ data }) => setArchitects(data || [])).catch(() => {});
-  }, [kind, architects.length]);
+    if (kind === "architect" && !architect && !architects.length) api.get("/architects").then(({ data }) => setArchitects(data || [])).catch(() => {});
+  }, [kind, architects.length, architect]);
   useEffect(loadExisting, [catalogue?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const archOptions = useMemo(() => architects.map((a) => ({ id: a.id, label: a.name, sub: [a.firm, a.phone].filter(Boolean).join(" · ") })), [architects]);
@@ -182,7 +218,7 @@ export default function ShareDialog({ catalogue: given, customer, onClose, onSha
     <div className="fixed inset-0 z-50 bg-black/40 flex items-start sm:items-center justify-center p-3" role="dialog" aria-modal="true" aria-labelledby="share-title">
       <div className="bg-[var(--color-surface)] rounded-xl shadow-2xl w-full max-w-xl max-h-[92vh] overflow-y-auto" data-testid="catalogue-share-dialog">
         <div className="flex items-center justify-between px-5 py-3 border-b border-[var(--color-border)]">
-          <h2 id="share-title" className="font-semibold flex items-center gap-2"><Link2 size={16} /> Share {catalogue ? `“${catalogue.title}”` : "a catalogue"}</h2>
+          <h2 id="share-title" className="font-semibold flex items-center gap-2"><Link2 size={16} /> {title || <>Share {catalogue ? `“${catalogue.title}”` : "a catalogue"}</>}</h2>
           <button type="button" onClick={onClose} aria-label="Close"><X size={18} /></button>
         </div>
 
@@ -204,8 +240,31 @@ export default function ShareDialog({ catalogue: given, customer, onClose, onSha
                   <option value="">Pick a catalogue…</option>
                   {catalogues.map((c) => <option key={c.id} value={c.id}>{c.title} · {c.division} · v{c.version}</option>)}
                 </select>
-                {!catalogues.length && <span className="text-xs text-[var(--color-text-muted)]">No catalogues are marked for customers and architects yet.</span>}
+                {loaded && !preferKind && !catalogues.length && <span className="text-xs text-[var(--color-text-muted)]">No catalogues are marked for customers and architects yet.</span>}
+                {loaded && preferKind && catalogues.length > 0 && !pickCatalogue(catalogues, preferKind, division) && (
+                  <span className="block text-xs text-[var(--color-text-muted)]" data-testid="share-no-kind">
+                    No {String(preferKind).toLowerCase()} is published for customers yet. An admin adds it once in{" "}
+                    <Link to="/catalogues" className="text-[var(--color-primary)] hover:underline">Catalogues</Link>{" "}
+                    (Upload a file, type {preferKind}, for customers &amp; architects).
+                  </span>
+                )}
               </label>
+            )}
+            {loaded && !given && preferKind && !catalogues.length && (
+              <div className="text-xs text-[var(--color-text-muted)]" data-testid="share-no-kind">
+                An admin adds the {String(preferKind).toLowerCase()} once in{" "}
+                <Link to="/catalogues" className="text-[var(--color-primary)] hover:underline">Catalogues</Link>{" "}
+                (Upload a file, type {preferKind}, for customers &amp; architects), then it can be sent from here.
+              </div>
+            )}
+            {catalogue && (
+              <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--color-text-muted)]">
+                <span>{[catalogue.kind, catalogue.division, catalogue.version && `v${catalogue.version}`].filter(Boolean).join(" · ")}</span>
+                <button type="button" className="lx-btn !py-0.5 !px-2 text-xs inline-flex items-center gap-1" onClick={() => openCatalogueFile(catalogue)}
+                        data-testid="share-open-file"><Eye size={12} /> Open</button>
+                <button type="button" className="lx-btn !py-0.5 !px-2 text-xs inline-flex items-center gap-1" onClick={() => openCatalogueFile(catalogue, true)}
+                        data-testid="share-download-file"><Download size={12} /> Download</button>
+              </div>
             )}
             <div className="space-y-1.5">
               <div className="text-sm font-medium">Share with</div>
@@ -219,7 +278,8 @@ export default function ShareDialog({ catalogue: given, customer, onClose, onSha
                 ? <div className="text-sm">{customer.name}{customer.phone ? ` · ${customer.phone}` : ""}</div>
                 : <CustomerProjectPicker customerId={customerId} withProject={false} allowNewProject={false} testid="share-cust"
                                          onChange={({ customer: c }) => setCustomerId(c?.id || "")} />)}
-              {kind === "architect" && (
+              {kind === "architect" && architect && <div className="text-sm" data-testid="share-architect-fixed">{architect.name}</div>}
+              {kind === "architect" && !architect && (
                 <SearchSelect options={archOptions} value={architectId} onChange={(id) => setArchitectId(id || "")}
                               placeholder="Search architects…" testId="share-architect" />
               )}
