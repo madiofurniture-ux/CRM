@@ -60,6 +60,24 @@ name, title, division, type, version and dates, plus Open / Download and an
 inline preview for PDFs and images. No staff names, notes or ids reach it
 (`catalogues.public_view`).
 
+## Send brochure (quotations, architects, Architect Studio)
+
+A **Send brochure** button on a quotation's page, an architect's page and the
+Architect Studio header opens the same share dialog with MADIO's brochure
+already picked: the newest current catalogue of type *Brochure* meant for
+customers & architects, one for all divisions first, then the quotation's own
+division. The person is filled in (the quotation's customer, or its name and
+phone when there is no customer card; the architect on an architect's page).
+Staff can still pick another catalogue, and can Open or Download the file to
+send the PDF itself. WhatsApp follows the Web / app choice from the WhatsApp
+composer; with no phone it opens WhatsApp's own chat picker. The button shows
+only with the `documents` view grant. The brochure itself is published once
+by an admin in Catalogues (Upload a file, type Brochure, for customers &
+architects, division All), so it sits in SharePoint like every other
+catalogue and a new edition is a *Publish new version* that every sent link
+follows. Code: `components/SendBrochureButton.jsx`, `pickCatalogue` in
+`components/CatalogueShare.jsx`; tests `components/SendBrochure.test.jsx`.
+
 ## API
 
 Staff routes ride the existing `documents` permission (view to open and

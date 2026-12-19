@@ -271,6 +271,8 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   login) that follow the latest version, expire, can be stopped, count views.
   `backend/catalogues.py`, `catalogues` + `catalogue_shares`, rides the
   `documents` permission and `quotes` page grant. See `docs/CATALOGUES.md`.
+  Send brochure (`components/SendBrochureButton.jsx`) on quotation / architect pages and Architect Studio: the share
+  dialog with the newest external *Brochure* catalogue pre-picked (`pickCatalogue`) and the person filled in.
 - Brochure rebrand (`docs/BROCHURE_REBRAND.md`, Catalogues → Rebrand a partner brochure, `/catalogues/rebrand`, `pages/BrochureRebrand.jsx`):
   a partner's finished PDF (MAP: Aarka Paints / Heuristic Formulations) edited in place by `backend/brochure_rebrand.py` (their name reworded
   in the brochure's own font, contacts / logos / links / metadata out, the division logo and contact lines in; covers drawn in the browser,
