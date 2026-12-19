@@ -708,6 +708,10 @@ class InventoryBase(BaseModel):
     depth_mm: Optional[float] = None
     dimension_unit: Optional[str] = "mm"  # "mm" | "in" — display/entry unit only
     material_finish: Optional[str] = ""
+    # Colour and finish for the Stock filters (docs/STOCK_COLOUR_FINISH.md): free text with the company's own words
+    # offered; an item without them is filtered by the colour / finish words in its material and name.
+    colour: Optional[str] = Field("", max_length=60)
+    finish: Optional[str] = Field("", max_length=60)
     # The size as printed on the showroom price tag ("L-8.9*W-3.2*H-1.7", "141 x 52 x 77 cm"): free text, because a
     # sofa set or a recliner is not three numbers. The *_mm fields above stay the measured size.
     dimensions: Optional[str] = Field("", max_length=160)

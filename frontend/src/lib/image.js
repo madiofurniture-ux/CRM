@@ -8,41 +8,88 @@
  * perfectly legible at roughly 60–120 KB.
  */
 export function shrinkImage(file, maxPx = 900, quality = 0.72) {
-  return new Promise((resolve, reject) => {
-    if (!file) return reject(new Error("No file"));
-    if (!/^image\//.test(file.type)) return reject(new Error("Not an image"));
+  if (!file) return Promise.reject(new Error("No file"));
+  if (!looksLikeImage(file)) return Promise.reject(new Error("Not an image"));
+  return decodePicture(file).then(({ source, width, height, release }) => {
+    try {
+      let w = width;
+      let h = height;
+      if (!w || !h) throw new Error("Could not decode that image");
+      if (w > maxPx || h > maxPx) {
+        const scale = maxPx / Math.max(w, h);
+        w = Math.round(w * scale);
+        h = Math.round(h * scale);
+      }
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("Could not decode that image");
+      // white matte: JPEG has no alpha, and PNGs with transparency would
+      // otherwise composite onto black.
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(source, 0, 0, w, h);
+      let out = canvas.toDataURL("image/jpeg", quality);
+      // Very large originals can still land big; step down once more.
+      if (out.length > 400_000) out = canvas.toDataURL("image/jpeg", 0.55);
+      if (!/^data:image\/jpeg/.test(out)) throw new Error("Could not decode that image");
+      return out;
+    } finally { release(); }
+  });
+}
 
+/** Picture file names the phone may hand over with no type at all (some Android galleries and file apps do). */
+const PICTURE_NAME = /\.(jpe?g|jfif|png|webp|gif|bmp|heic|heif|avif)$/i;
+
+/** A file that is a picture: by its type, or (when the phone sent no type) by its name. */
+export function looksLikeImage(file) {
+  if (!file) return false;
+  if (/^image\//.test(file.type || "")) return true;
+  return !file.type && PICTURE_NAME.test(file.name || "");
+}
+
+/**
+ * Decode a picture for drawing. createImageBitmap reads the file straight into a bitmap (and turns a phone photo
+ * upright); it needs no 10 MB data URL in memory, which is what made big camera photos fail on lower-end phones.
+ * Older browsers fall back to an <img> over an object URL, then over a data URL.
+ */
+function decodePicture(file) {
+  if (typeof createImageBitmap === "function") {
+    return createImageBitmap(file, { imageOrientation: "from-image" })
+      .then((bmp) => ({ source: bmp, width: bmp.width, height: bmp.height, release: () => bmp.close?.() }))
+      .catch(() => decodeWithImg(file));
+  }
+  return decodeWithImg(file);
+}
+
+function decodeWithImg(file) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    let url = "";
+    const release = () => { if (url) { try { URL.revokeObjectURL(url); } catch { /* already gone */ } url = ""; } };
+    img.onerror = () => { release(); reject(new Error("Could not decode that image")); };
+    img.onload = () => resolve({ source: img, width: img.naturalWidth || img.width, height: img.naturalHeight || img.height, release });
+    if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+      try { url = URL.createObjectURL(file); img.src = url; return; } catch { url = ""; }
+    }
     const reader = new FileReader();
     reader.onerror = () => reject(new Error("Could not read that file"));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error("Could not decode that image"));
-      img.onload = () => {
-        let { width: w, height: h } = img;
-        if (w > maxPx || h > maxPx) {
-          const scale = maxPx / Math.max(w, h);
-          w = Math.round(w * scale);
-          h = Math.round(h * scale);
-        }
-        const canvas = document.createElement("canvas");
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext("2d");
-        // white matte: JPEG has no alpha, and PNGs with transparency would
-        // otherwise composite onto black.
-        ctx.fillStyle = "#fff";
-        ctx.fillRect(0, 0, w, h);
-        ctx.drawImage(img, 0, 0, w, h);
-
-        let out = canvas.toDataURL("image/jpeg", quality);
-        // Very large originals can still land big; step down once more.
-        if (out.length > 400_000) out = canvas.toDataURL("image/jpeg", 0.55);
-        resolve(out);
-      };
-      img.src = reader.result;
-    };
+    reader.onload = () => { img.src = reader.result; };
     reader.readAsDataURL(file);
   });
+}
+
+/**
+ * shrinkImage, then once more at a smaller size if the phone ran out of room for the first try (a 50-megapixel
+ * camera photo on a low-memory phone). Used for the stock picture on a new item.
+ */
+export async function shrinkPhoto(file, maxPx = 1800, quality = 0.9) {
+  try { return await shrinkImage(file, maxPx, quality); }
+  catch (e) {
+    if (!looksLikeImage(file)) throw e;
+    return shrinkImage(file, Math.min(1200, maxPx), 0.82);
+  }
 }
 
 /** Rough decoded size of a data URL, for showing the user what they're storing. */
@@ -84,8 +131,8 @@ export class UnreadablePhotoError extends Error {
  * than send a file the server would refuse.
  */
 export async function shrinkForUpload(file, { maxPx = 1600, quality = 0.85, skipBelowBytes = 600_000, timeoutMs = 20_000 } = {}) {
-  if (!file || !/^image\//.test(file.type || "")) return file;
-  const serverReads = SERVER_READS.test(file.type);
+  if (!looksLikeImage(file)) return file;
+  const serverReads = SERVER_READS.test(file.type || "") || (!file.type && /\.(jpe?g|jfif|png|webp)$/i.test(file.name || ""));
   if (serverReads && file.size && file.size <= skipBelowBytes) return file;
   let out;
   try {

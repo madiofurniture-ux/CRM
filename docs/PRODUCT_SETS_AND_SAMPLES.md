@@ -35,6 +35,23 @@ Salesforce models bundles and record types.
 - Screens: Stock → Product Sets (`/product-sets`), record page `/product-sets/:id` (Pieces with their stock,
   Details, History; Orders related list). Rides the Stock (`inventory`) grant.
 
+## Sets billed one piece per line
+
+A vendor often bills a 3+2 sofa as two lines (the 3-seater, the 2-seater), so loading the PO, the invoice or the
+vendor's document makes two stock items. That is right: each piece is counted once and can be sold alone. The set is
+made over them:
+
+- **Receive goods**: when two or more lines become new items, tick "These new items are pieces of one set" (and name
+  it). After receiving, the set is made over the new items, each piece's share worked out from what arrived
+  (1 three-seater + 2 one-seaters = 1 and 2; `lib/setDraft.js`).
+- **Add from vendor document**: the done screen offers "These are pieces of one set: make the set" (the set form,
+  filled in).
+- **Inventory list**: tick the pieces (2 to 12) → **Make a set**. The set form opens with the pieces and a name from
+  what their names share ("Aria 3 seater" + "Aria 2 seater" → "Aria set").
+- A piece that belongs to a set says "In set SET-0003" on its card.
+- Salesforce CPQ (product bundles with options) and Dynamics 365 (product bundles / kits) do the same: the
+  components stay their own products, the bundle is sold as one line.
+
 ## Samples (`samples`, `sample_checkouts`, `backend/samples.py`)
 
 - One object, record types: **fabric** (collection, colour, code, composition, grade, rub count), **leather**

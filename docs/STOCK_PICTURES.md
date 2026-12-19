@@ -84,3 +84,20 @@ Name each photo after the item's SKU, for example `SOFA-12.jpg`.
   larger.
 - The item's other pictures are kept, and so is every picture that was added by hand.
 - The result reports: added, sharpened, kept, unmatched.
+
+## Adding a new item (Dec 2026 sweep)
+
+- The Stock form and phone Quick add take **several pictures before the item is saved**: take photos one after
+  another, or pick several from the gallery. The first is the main picture (it goes with the item as `image_url`);
+  the rest are added to its gallery right after it is saved (`POST /inventory/{id}/pictures`). If those fail, the item
+  is still saved and the person is told to add them from the item.
+- Photos are read on the phone with `createImageBitmap` (no 10 MB data copy in memory), falling back to an image
+  element; a photo the first try can't read is tried again smaller (`shrinkPhoto`). A file the phone sends with no
+  type (some Android galleries) is known as a picture by its name (`looksLikeImage`).
+- Phone text boxes are 16 px, so an iPhone doesn't zoom the form when a box is tapped.
+
+## Pictures from the stock list
+
+A stock card with no picture shows **Add photo** to anyone who may edit stock: tap, take the photo, and it becomes
+the main picture without opening the item (`components/stock/QuickPhoto.jsx`). Walk the showroom and fill the
+gaps.

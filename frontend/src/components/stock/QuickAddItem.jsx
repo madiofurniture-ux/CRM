@@ -2,8 +2,10 @@ import { useEffect, useMemo, useState } from "react";
 import { Camera, Images, Minus, Plus, X, Package } from "lucide-react";
 import { toast } from "sonner";
 import api from "@/lib/api";
-import { shrinkImage } from "@/lib/image";
+import { shrinkPhoto } from "@/lib/image";
+import { suggestions } from "@/lib/stockLooks";
 import CategoryPicker from "@/components/stock/CategoryPicker";
+import { MAX_NEW_PICTURES, uploadExtraPictures } from "@/components/stock/NewItemPictures";
 
 // Quick add (docs/STOCK_QUICK_ADD.md): a short form for adding a stock item standing in front of it with a phone.
 // Photo first, then name, division, category, MRP, quantity and place; the code is given on save (docs/STOCK_SKU.md).
@@ -32,7 +34,7 @@ export function sameNamed(rows, name, limit = 3) {
   return (rows || []).filter((r) => !r.virtual && nameKey(r.name) === k).slice(0, limit);
 }
 
-const blank = (prefs) => ({ name: "", model_no: "", mrp: "", qty: 1, image_url: "", ...prefs });
+const blank = (prefs) => ({ name: "", model_no: "", mrp: "", qty: 1, pictures: [], colour: "", ...prefs });
 
 export default function QuickAddItem({ divisions = [], divisionLabel = "Division", floors = [], rows = [],
                                        onClose, onSaved, onMoreFields }) {
@@ -53,17 +55,27 @@ export default function QuickAddItem({ divisions = [], divisionLabel = "Division
   }, [form.division, added]);
 
   const dupes = useMemo(() => sameNamed(rows, form.name), [rows, form.name]);
+  const colourOptions = useMemo(() => suggestions(rows, "colour"), [rows]);
 
-  const pick = async (file) => {
-    if (!file) return;
+  // Several photos in a row (front, side, back, a close-up of the fabric), or several from the gallery. The first is
+  // the main picture; the rest go to the item's gallery once it is saved.
+  const pick = async (fileList) => {
+    const files = Array.from(fileList || []).slice(0, Math.max(MAX_NEW_PICTURES - form.pictures.length, 0));
+    if (!files.length) return;
     setReading(true);
-    try {
-      // The same size the full form sends; the server cleans it up (upright, trimmed, ≤1000 px).
-      set({ image_url: await shrinkImage(file, 1800, 0.9) });
-    } catch {
-      toast.error(`${file.name || "That photo"} can't be read here. Set the camera to "Most Compatible" (JPEG) or pick another photo.`);
-    } finally { setReading(false); }
+    const got = [];
+    for (const file of files) {
+      try {
+        // The same size the full form sends; the server cleans it up (upright, trimmed, ≤1000 px).
+        got.push(await shrinkPhoto(file, 1800, 0.9));
+      } catch {
+        toast.error(`${file.name || "That photo"} can't be read here. Set the camera to "Most Compatible" (JPEG) or pick another photo.`);
+      }
+    }
+    setReading(false);
+    if (got.length) setForm((f) => ({ ...f, pictures: [...f.pictures, ...got].slice(0, MAX_NEW_PICTURES) }));
   };
+  const removePicture = (i) => setForm((f) => ({ ...f, pictures: f.pictures.filter((_, j) => j !== i) }));
 
   const problem = () => {
     if (!form.name.trim()) return "Give the item a name";
@@ -80,13 +92,16 @@ export default function QuickAddItem({ divisions = [], divisionLabel = "Division
     const payload = {
       name: form.name.trim(), model_no: form.model_no.trim(), division: form.division, category: form.category,
       location: form.location, mrp: form.mrp === "" ? 0 : Number(form.mrp), qty: Number(form.qty),
-      image_url: form.image_url, status: "In Stock",
+      image_url: form.pictures[0] || "", status: "In Stock",
+      ...(form.colour.trim() ? { colour: form.colour.trim() } : {}),
     };
     setSaving(true);
     try {
       const { data } = await api.post("/inventory", payload);
       saveQuickAddPrefs({ division: form.division, category: form.category, location: form.location });
       toast.success(data?.sku ? `Added as ${data.sku}` : "Item added");
+      const missed = await uploadExtraPictures(data?.id, form.pictures);
+      if (missed) toast.error(`${missed} more picture${missed === 1 ? "" : "s"} didn't upload. Open the item to add ${missed === 1 ? "it" : "them"} again.`);
       onSaved?.(data);
       if (another) {
         setForm((f) => blank({ division: f.division, category: f.category, location: f.location }));
@@ -118,22 +133,40 @@ export default function QuickAddItem({ divisions = [], divisionLabel = "Division
         </div>
 
         <div className="p-5 space-y-4">
-          <div className="flex items-center gap-3">
-            {form.image_url
-              ? <img src={form.image_url} alt="" className="w-24 h-24 object-cover rounded-lg border border-[var(--border)]" data-testid="qa-preview" />
-              : <div className="w-24 h-24 rounded-lg border border-dashed border-[var(--border)] flex items-center justify-center text-[var(--ink-3)]"><Package size={22} /></div>}
-            <div className="flex flex-col gap-2 flex-1">
-              <label className="btn-primary cursor-pointer justify-center py-3">
-                <Camera size={16} /> {reading ? "Reading…" : form.image_url ? "Retake photo" : "Take photo"}
-                <input type="file" accept="image/*" capture="environment" className="hidden" data-testid="qa-camera"
-                       onChange={(e) => { pick(e.target.files?.[0]); e.target.value = ""; }} />
-              </label>
-              <label className="btn-ghost cursor-pointer justify-center py-2 text-sm">
-                <Images size={15} /> From gallery
-                <input type="file" accept="image/*" className="hidden" data-testid="qa-gallery"
-                       onChange={(e) => { pick(e.target.files?.[0]); e.target.value = ""; }} />
-              </label>
+          <div>
+            <div className="flex items-center gap-3">
+              {form.pictures[0]
+                ? <img src={form.pictures[0]} alt="" className="w-24 h-24 object-cover rounded-lg border border-[var(--border)]" data-testid="qa-preview" />
+                : <div className="w-24 h-24 rounded-lg border border-dashed border-[var(--border)] flex items-center justify-center text-[var(--ink-3)]"><Package size={22} /></div>}
+              <div className="flex flex-col gap-2 flex-1">
+                {form.pictures.length < MAX_NEW_PICTURES && (
+                  <>
+                    <label className="btn-primary cursor-pointer justify-center py-3">
+                      <Camera size={16} /> {reading ? "Reading…" : form.pictures.length ? "Take another photo" : "Take photo"}
+                      <input type="file" accept="image/*" capture="environment" className="hidden" data-testid="qa-camera"
+                             onChange={(e) => { pick(e.target.files); e.target.value = ""; }} />
+                    </label>
+                    <label className="btn-ghost cursor-pointer justify-center py-2 text-sm">
+                      <Images size={15} /> From gallery (several)
+                      <input type="file" accept="image/*" multiple className="hidden" data-testid="qa-gallery"
+                             onChange={(e) => { pick(e.target.files); e.target.value = ""; }} />
+                    </label>
+                  </>
+                )}
+              </div>
             </div>
+            {form.pictures.length > 0 && (
+              <div className="flex flex-wrap gap-2 mt-2" data-testid="qa-pictures">
+                {form.pictures.map((src, i) => (
+                  <div key={i} className="relative w-14 h-14 rounded-md overflow-hidden border border-[var(--border)]">
+                    <img src={src} alt="" className="w-full h-full object-cover" />
+                    <button type="button" onClick={() => removePicture(i)} aria-label={`Remove picture ${i + 1}`}
+                            data-testid={`qa-remove-${i}`} className="absolute top-0 right-0 bg-white/90 rounded-bl p-0.5"><X size={12} /></button>
+                  </div>
+                ))}
+                <span className="text-[11px] text-[var(--ink-3)] self-end">{form.pictures.length} of {MAX_NEW_PICTURES} · the first is the main one</span>
+              </div>
+            )}
           </div>
 
           <div>
@@ -199,6 +232,13 @@ export default function QuickAddItem({ divisions = [], divisionLabel = "Division
               <input id="qa-model" value={form.model_no} onChange={(e) => set({ model_no: e.target.value })} className={box}
                      autoComplete="off" data-testid="qa-model" />
             </div>
+          </div>
+
+          <div>
+            <label className={label} htmlFor="qa-colour">Colour (optional)</label>
+            <input id="qa-colour" value={form.colour} onChange={(e) => set({ colour: e.target.value })} className={box}
+                   list="qa-colour-list" maxLength={60} autoComplete="off" placeholder="e.g. Grey" data-testid="qa-colour" />
+            <datalist id="qa-colour-list">{colourOptions.slice(0, 60).map((c) => <option key={c} value={c} />)}</datalist>
           </div>
         </div>
 

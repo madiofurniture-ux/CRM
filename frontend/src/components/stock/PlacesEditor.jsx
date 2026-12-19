@@ -24,7 +24,7 @@ export default function PlacesEditor({ location, qty, places, options, onChange 
   const set = (i, patch) => onChange(list.map((p, j) => (j === i ? { ...p, ...patch } : p)));
   const names = [...new Set([...(options || []), ...list.map((p) => p.location).filter(Boolean)])];
   return (
-    <div className="col-span-2 rounded-lg border border-[var(--border)] p-3" data-testid="places-editor">
+    <div className="sm:col-span-2 rounded-lg border border-[var(--border)] p-3" data-testid="places-editor">
       <div className="flex items-center justify-between gap-2">
         <div>
           <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)]">Not all in one place?</div>
