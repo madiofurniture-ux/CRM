@@ -29,3 +29,18 @@ describe("shrinkForUpload", () => {
     await expect(shrinkForUpload(big, { timeoutMs: 50 })).rejects.toThrow(/IMG_2\.HEIC.*Most Compatible/);
   });
 });
+
+describe("pictures phones send without a type", () => {
+  it("are known by their name", () => {
+    const { looksLikeImage } = require("./image");
+    expect(looksLikeImage(new File(["x"], "IMG_20261219.jpg", { type: "" }))).toBe(true);
+    expect(looksLikeImage(new File(["x"], "IMG_1.HEIC", { type: "" }))).toBe(true);
+    expect(looksLikeImage(new File(["x"], "list.pdf", { type: "" }))).toBe(false);
+    expect(looksLikeImage(new File(["x"], "a.png", { type: "image/png" }))).toBe(true);
+    expect(looksLikeImage(null)).toBe(false);
+  });
+  it("a JPG with no type that the browser can't read in time still goes to the server", async () => {
+    const f = new File(["x".repeat(700_000)], "IMG_9.jpg", { type: "" });
+    expect(await shrinkForUpload(f, { timeoutMs: 50 })).toBe(f);
+  });
+});

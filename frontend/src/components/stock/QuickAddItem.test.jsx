@@ -3,11 +3,11 @@ import { createRoot } from "react-dom/client";
 import QuickAddItem, { sameNamed, nameKey, readQuickAddPrefs } from "./QuickAddItem";
 import api from "@/lib/api";
 import { toast } from "sonner";
-import { shrinkImage } from "@/lib/image";
+import { shrinkPhoto } from "@/lib/image";
 
 jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn(), post: jest.fn() } }));
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
-jest.mock("@/lib/image", () => ({ shrinkImage: jest.fn() }));
+jest.mock("@/lib/image", () => ({ shrinkPhoto: jest.fn(), dataUrlToFile: jest.fn((u, n) => new File(["x"], n, { type: "image/jpeg" })) }));
 jest.mock("@/components/stock/CategoryPicker", () => ({ __esModule: true,
   default: ({ value, onChange, testId }) => (
     <select value={value} onChange={(e) => onChange(e.target.value)} data-testid={testId}>
@@ -100,7 +100,7 @@ test("Save closes the sheet; a name is needed and nothing is sent without one", 
 });
 
 test("a photo from the camera is made small and shown before saving", async () => {
-  shrinkImage.mockResolvedValue("data:image/jpeg;base64,AAA");
+  shrinkPhoto.mockResolvedValue("data:image/jpeg;base64,AAA");
   api.post.mockResolvedValue({ data: { id: "n1", sku: "MF-0645" } });
   await mount();
   const input = $("[data-testid=qa-camera]");
@@ -108,11 +108,33 @@ test("a photo from the camera is made small and shown before saving", async () =
   const file = new File(["x"], "sofa.jpg", { type: "image/jpeg" });
   Object.defineProperty(input, "files", { value: [file] });
   await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
-  expect(shrinkImage).toHaveBeenCalledWith(file, 1800, 0.9);
+  expect(shrinkPhoto).toHaveBeenCalledWith(file, 1800, 0.9);
   expect($("[data-testid=qa-preview]").getAttribute("src")).toBe("data:image/jpeg;base64,AAA");
   await type("[data-testid=qa-name]", "Sofa");
   await act(async () => { $("[data-testid=qa-save]").click(); });
   expect(api.post.mock.calls[0][1].image_url).toBe("data:image/jpeg;base64,AAA");
+  expect(api.post).toHaveBeenCalledTimes(1);           // one picture: nothing more to upload
+});
+
+test("several photos: the first is the main picture, the rest go to the item's gallery after it is saved", async () => {
+  shrinkPhoto.mockResolvedValueOnce("data:image/jpeg;base64,ONE").mockResolvedValueOnce("data:image/jpeg;base64,TWO")
+    .mockResolvedValueOnce("data:image/jpeg;base64,THREE");
+  api.post.mockResolvedValue({ data: { id: "n1", sku: "MF-0645" } });
+  await mount();
+  const gallery = $("[data-testid=qa-gallery]");
+  expect(gallery.hasAttribute("multiple")).toBe(true);
+  const files = [new File(["a"], "a.jpg", { type: "image/jpeg" }), new File(["b"], "b.jpg", { type: "image/jpeg" }),
+                 new File(["c"], "c.jpg", { type: "image/jpeg" })];
+  Object.defineProperty(gallery, "files", { value: files });
+  await act(async () => { gallery.dispatchEvent(new Event("change", { bubbles: true })); });
+  expect(document.querySelectorAll("[data-testid=qa-pictures] img").length).toBe(3);
+  await act(async () => { $("[data-testid=qa-remove-1]").click(); });          // drop the second one
+  await type("[data-testid=qa-name]", "Sofa");
+  await act(async () => { $("[data-testid=qa-save]").click(); });
+  expect(api.post.mock.calls[0][0]).toBe("/inventory");
+  expect(api.post.mock.calls[0][1].image_url).toBe("data:image/jpeg;base64,ONE");
+  expect(api.post.mock.calls[1][0]).toBe("/inventory/n1/pictures");
+  expect(api.post.mock.calls[1][1].getAll("files").length).toBe(1);
 });
 
 test("warns when an item with the same name is already in stock", async () => {

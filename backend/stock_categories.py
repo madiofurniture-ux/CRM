@@ -281,3 +281,55 @@ def add(saved: dict, division, name: str, in_use: Iterable[str]) -> tuple:
 def all_names(saved: dict) -> list:
     """Every category on any division's list: each is a category the company chose, so a save may use it."""
     return merged(*(saved or {}).values())
+
+
+def manage_rows(saved: dict, division, items: Iterable[dict]) -> dict:
+    """What a division's category manager shows: every category on its list or carried by its stock, with how many of
+    the division's items carry it (spellings that differ only in case count together, under the list's spelling), and
+    how many of its items have none. `items` are the division's items ({category})."""
+    key = division_key(division) or "furniture"
+    own = (saved or {}).get(key)
+    listed = list(own) if own is not None else starter(division or "Furniture")   # what the form offers today
+    counts: dict = {}
+    spell: dict = {}
+    none = 0
+    for it in items:
+        c = clean_name(it.get("category"))
+        if not c:
+            none += 1
+            continue
+        k = c.lower()
+        counts[k] = counts.get(k, 0) + 1
+        spell.setdefault(k, c)
+    for v in listed:
+        spell[v.lower()] = v                       # the list's spelling wins
+    rows = [{"name": spell[k], "items": counts.get(k, 0), "on_list": any(v.lower() == k for v in listed)}
+            for k in spell]
+    rows.sort(key=lambda r: r["name"].lower())
+    return {"division": key, "rows": rows, "no_category": none}
+
+
+def rename(saved: dict, division, old: str, new: str, in_use: Iterable[str]) -> tuple:
+    """(by_division after `old` is renamed to `new` on the division's list, the spelling kept for `new`). Renaming onto
+    a category that is already there merges the two. The list starts from what the division offers today."""
+    key = division_key(division) or "furniture"
+    saved = {k: list(v) for k, v in (saved or {}).items()}
+    current = saved.get(key)
+    if current is None:
+        current = merged(starter(division or "Furniture"), in_use)
+    new = clean_name(new)
+    spelling = next((v for v in [*current, *STANDARD] if v.lower() == new.lower()), new)
+    kept = [v for v in current if v.lower() != clean_name(old).lower()]
+    saved[key] = merged(kept, [spelling])
+    return saved, spelling
+
+
+def remove(saved: dict, division, name: str, in_use: Iterable[str]) -> dict:
+    """by_division without `name` on the division's list (the caller checks no item carries it)."""
+    key = division_key(division) or "furniture"
+    saved = {k: list(v) for k, v in (saved or {}).items()}
+    current = saved.get(key)
+    if current is None:
+        current = merged(starter(division or "Furniture"), in_use)
+    saved[key] = [v for v in current if v.lower() != clean_name(name).lower()]
+    return saved

@@ -8067,7 +8067,7 @@ async def purchase_order_receive_plan(po_id: str, user: dict = Depends(get_curre
         if see_cost:
             row["landing_cost"] = landing
         out.append(row)
-    return {"po_id": po_id, "po_no": po.get("po_no", ""), "status": po.get("status", ""),
+    return {"po_id": po_id, "po_no": po.get("po_no", ""), "status": po.get("status", ""), "division": po.get("division") or "",
             "billing_pct": po.get("billing_pct") or 100 if see_cost else None, "markup": markup,
             "spread_total": lc.po_spread_pool(po) if see_cost else None,
             "cost_split": (po.get("cost_split") or "value") if see_cost else None,
@@ -8123,8 +8123,11 @@ async def _stock_item_from_po(po: dict, line: dict, spec: dict, user: dict, land
     sug = po_reader.item_from_line(line.get("description", ""))
     sug.pop("category_hint", None)
     payload = {**sug, **{k: spec.get(k) for k in ("sku", "name", "model_no", "category", "mrp", "location",
-                                                  "material_finish", "dimensions")
+                                                  "material_finish", "dimensions", "colour", "finish")
                          if spec.get(k) not in (None, "")}}
+    for k in ("colour", "finish"):                       # an order-sheet line names them (docs/ORDER_SHEETS.md)
+        if not str(payload.get(k) or "").strip() and str(line.get(k) or "").strip():
+            payload[k] = str(line[k]).strip()[:60]
     for k in ("material_finish", "dimensions"):          # cleared on the screen: don't fall back to what was read
         if k in spec and not str(spec.get(k) or "").strip():
             payload[k] = ""
@@ -8505,6 +8508,8 @@ class StockDocLine(BaseModel):
     mrp_auto: bool = False               # MRP = landing price x the multiplier, worked out on the server
     material_finish: Optional[str] = Field(None, max_length=120)
     dimensions: Optional[str] = Field(None, max_length=160)
+    colour: Optional[str] = Field(None, max_length=60)
+    finish: Optional[str] = Field(None, max_length=60)
     batch: str = Field("", max_length=40)   # the maker's batch / lot (material receipts)
 
 
@@ -8688,6 +8693,9 @@ async def _stock_doc_apply(payload: StockDocApply, user: dict, *, move_extra: di
                     spec["material_finish"] = ln.material_finish
                 if ln.dimensions is not None:
                     spec["dimensions"] = ln.dimensions
+                for k in ("colour", "finish"):
+                    if getattr(ln, k, None):
+                        spec[k] = getattr(ln, k)
                 item = await _stock_item_from_po(po_like, lines[idx], spec, user, units[idx])
                 sku = item["sku"]
                 created.append({"id": item["id"], "sku": sku, "name": item.get("name", "")})
@@ -12639,8 +12647,8 @@ async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", categor
     category, vendor, colour = (str(x or "").strip()[:60] for x in (category, vendor, colour))
     floor = lc.normalize_location(str(floor or "").strip()[:60])
     division = quotation_templates.division_key(division) if str(division or "").strip() else ""
-    fields = ["name", "sku", "model_no", "tally_name", "category", "material_finish", "vendor_code"] + \
-        (["vendor"] if see_vendor else [])
+    fields = ["name", "sku", "model_no", "tally_name", "category", "material_finish", "colour", "finish",
+              "vendor_code"] + (["vendor"] if see_vendor else [])
     if exact:                                   # live stock for lines already on a document
         query, limit = {"sku": {"$in": exact}}, len(exact)
     else:
@@ -12651,7 +12659,7 @@ async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", categor
             clauses.append({"vendor_code": {"$regex": f"^{re.escape(vendor)}$", "$options": "i"}})
         if colour:
             clauses.append({"$or": [{f: {"$regex": re.escape(colour), "$options": "i"}}
-                                    for f in ("material_finish", "name")]})
+                                    for f in ("colour", "material_finish", "name")]})
         if in_stock:
             clauses.append({"qty": {"$gt": 0}})
         if floor:
@@ -12863,7 +12871,7 @@ async def inventory_lookup_facets(division: str = "", user: dict = Depends(get_c
     cats, vendors, colours, floors, places = set(), {}, set(), set(), {}
     async for i in db.inventory.find(tenancy.scope(inv_query, "inventory", user),
                                      {"_id": 0, "category": 1, "vendor_code": 1, "vendor": 1, "material_finish": 1,
-                                      "location": 1, "places": 1}):
+                                      "colour": 1, "location": 1, "places": 1}):
         for loc in [lc.normalize_location(i.get("location") or ""),
                     *(lc.normalize_location(p.get("location") or "") for p in i.get("places") or [])]:
             if loc == "Ground Floor" or re.fullmatch(r"\d+(st|nd|rd|th) Floor", loc):
@@ -12876,7 +12884,9 @@ async def inventory_lookup_facets(division: str = "", user: dict = Depends(get_c
         code = (i.get("vendor_code") or "").strip()
         if code:
             vendors.setdefault(code, (i.get("vendor") or "").strip() if see_vendor else "")
-        if (i.get("material_finish") or "").strip():
+        if (i.get("colour") or "").strip():            # the item's own colour, else its material text as before
+            colours.add(i["colour"].strip())
+        elif (i.get("material_finish") or "").strip():
             colours.add(i["material_finish"].strip())
     virt_query = {"status": {"$ne": "Archived"}, **({"division": {"$regex": f"^{re.escape(division)}$",
                  "$options": "i"}} if division else {})}
@@ -19305,6 +19315,87 @@ async def stock_category_add(payload: StockCategoryAdd, user: dict = Depends(get
     key = stock_categories.division_key(payload.division) or "furniture"
     return {"name": spelling, "added": added, "division": key,
             "values": stock_categories.for_division(saved, payload.division or "Furniture", in_use)}
+
+
+class StockCategoryRename(BaseModel):
+    division: str = Field("", max_length=60)
+    name: str = Field(..., max_length=80)
+    to: str = Field(..., max_length=80)
+
+
+class StockCategoryRemove(BaseModel):
+    division: str = Field("", max_length=60)
+    name: str = Field(..., max_length=80)
+
+
+async def _division_stock(user: dict, division: str) -> list:
+    """The company's stock items in one division ({id, category}); a blank division on an item counts as Furniture."""
+    key = stock_categories.division_key(division) or "furniture"
+    rows = await db.inventory.find(tenancy.scope({}, "inventory", user),
+                                   {"_id": 0, "id": 1, "category": 1, "division": 1}).to_list(50000)
+    return [r for r in rows if (stock_categories.division_key(r.get("division")) or "furniture") == key]
+
+
+async def _save_stock_category_lists(saved: dict, user: dict) -> None:
+    await db.settings.update_one(
+        tenancy.scope({"key": "stock_categories"}, "settings", user),
+        {"$set": tenancy.stamp({"key": "stock_categories", "by_division": saved, "updated_at": now_iso()},
+                               "settings", user)}, upsert=True)
+
+
+@api.get("/stock-categories/manage")
+async def stock_categories_manage(division: str = "Furniture", user: dict = Depends(get_current_user)):
+    """A division's categories with how many items carry each, for Inventory → Categories (rename, merge, remove)."""
+    await _require_permission("inventory", "edit", user)
+    saved, items = await asyncio.gather(_stock_category_lists(user), _division_stock(user, division))
+    return stock_categories.manage_rows(saved, division or "Furniture", items)
+
+
+@api.post("/stock-categories/rename")
+async def stock_category_rename(payload: StockCategoryRename, user: dict = Depends(get_current_user)):
+    """Rename a category in one division, moving its items with it; renaming onto another category merges the two
+    (a typo like "Sofaa" into "Sofas"). Salesforce changes a picklist value's label and, with "replace", the records;
+    Dynamics 365 renames the category record its items point to. Both move the items, and so does this."""
+    await _require_permission("inventory", "edit", user)
+    old, new = stock_categories.clean_name(payload.name), stock_categories.clean_name(payload.to)
+    if not old:
+        raise HTTPException(status_code=400, detail="Choose the category to rename.")
+    if not new or not re.search(r"[A-Za-z\u0900-\u0DFF]", new):
+        raise HTTPException(status_code=400, detail="Type the new name, like Sofas or Dining Chairs.")
+    async with _tenant_turn(_STOCK_CATEGORY_LOCKS, user):
+        saved, items = await asyncio.gather(_stock_category_lists(user), _division_stock(user, payload.division))
+        in_use = stock_categories.merged(r.get("category") for r in items)
+        saved, spelling = stock_categories.rename(saved, payload.division or "Furniture", old, new, in_use)
+        ids = [r["id"] for r in items if stock_categories.clean_name(r.get("category")).lower() == old.lower()
+               and stock_categories.clean_name(r.get("category")) != spelling]
+        if ids:
+            await db.inventory.update_many(tenancy.scope({"id": {"$in": ids}}, "inventory", user),
+                                           {"$set": {"category": spelling, "updated_at": now_iso()}})
+        await _save_stock_category_lists(saved, user)
+    await _audit("stock_category_renamed", user,
+                 f"{old} → {spelling} ({payload.division or 'Furniture'}): {len(ids)} item(s) moved")
+    return {"name": spelling, "moved": len(ids),
+            **stock_categories.manage_rows(saved, payload.division or "Furniture",
+                                           [{**r, "category": spelling} if r["id"] in set(ids) else r for r in items])}
+
+
+@api.post("/stock-categories/remove")
+async def stock_category_remove(payload: StockCategoryRemove, user: dict = Depends(get_current_user)):
+    """Take a category off a division's list. Only one no item carries: move its items first (rename it onto another
+    category), so no item is left pointing at a category that isn't offered."""
+    await _require_permission("inventory", "edit", user)
+    name = stock_categories.clean_name(payload.name)
+    async with _tenant_turn(_STOCK_CATEGORY_LOCKS, user):
+        saved, items = await asyncio.gather(_stock_category_lists(user), _division_stock(user, payload.division))
+        using = sum(1 for r in items if stock_categories.clean_name(r.get("category")).lower() == name.lower())
+        if using:
+            raise HTTPException(status_code=409, detail=f"{using} item{'s' if using != 1 else ''} still "
+                                f"{'use' if using != 1 else 'uses'} {name}. Rename it into another category first.")
+        in_use = stock_categories.merged(r.get("category") for r in items)
+        saved = stock_categories.remove(saved, payload.division or "Furniture", name, in_use)
+        await _save_stock_category_lists(saved, user)
+    await _audit("stock_category_removed", user, f"{name} ({payload.division or 'Furniture'})")
+    return stock_categories.manage_rows(saved, payload.division or "Furniture", items)
 
 
 # ---------- Stock statuses: one list, older words tidied (docs/INVENTORY_REVAMP_PLAN.md step 3) ----------

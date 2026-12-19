@@ -75,3 +75,20 @@ the item takes it at once.
   categories, Sales product families) lets the person filling the item create a category from its lookup. We follow
   Dynamics, kept per division; the admin still tidies names in Inventory → Fix categories. Categories carry no prices, so
   landing price and cash parts are not touched.
+
+## Managing categories
+
+Inventory → **Categories** (anyone who may edit stock): one division at a time, every category on its list or carried
+by its stock, with how many items carry each.
+
+- **Rename**: the category and its items move together, in that division only. Renaming onto a category that already
+  exists **merges** them (a typo like "Sofaa" into "Sofas", a double like "Sofa" and "Sofas"). `POST
+  /stock-categories/rename` {division, name, to}; audited (`stock_category_renamed`, with how many items moved).
+- **Add** a category to the division's list (same as "+ New category" on the stock form).
+- **Remove** a category from the list: only one no item carries (`POST /stock-categories/remove`, 409 otherwise:
+  rename it into another first), so no item points at a category that isn't offered.
+- The foot of the dialog counts the division's items with no category; the "No category" filter finds them.
+- `GET /stock-categories/manage?division=` lists the rows. Items with no division count as Furniture here.
+- Salesforce: renaming a picklist value can replace it on the records; Dynamics 365: renaming the category record
+  renames it everywhere its items point. Both move the items, and so does this. The admin's Fix categories (wrong or
+  missing categories, with suggestions) stays as it is.
