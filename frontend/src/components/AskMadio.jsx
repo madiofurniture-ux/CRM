@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Link, useLocation } from "react-router-dom";
 import { Sparkles, X, Mic, Square, Send, Check, Ban, ExternalLink, AlertTriangle } from "lucide-react";
 import api, { formatApiError } from "@/lib/api";
@@ -28,6 +29,11 @@ const LABEL = { name: "Name", phone: "Phone", source: "Source", reference: "Refe
   sku: "SKU", qty: "Quantity", mrp: "MRP (₹)", unit: "Unit", hsn: "HSN", gst_pct: "GST %", lost_reason: "Lost reason",
   status: "Status", done: "Done", linked_entity_name: "For" };
 
+// Other buttons (the phone bottom bar's Ask MADIO tab) open this same panel through one window event,
+// so there is only ever one panel, with one conversation, whichever button was tapped.
+export const ASK_MADIO_OPEN = "ask-madio:open";
+export const openAskMadio = () => { if (typeof window !== "undefined") window.dispatchEvent(new Event(ASK_MADIO_OPEN)); };
+
 export default function AskMadio({ className = "lx-icon-btn" }) {
   const { user } = useAuth();
   const { pathname } = useLocation();
@@ -48,12 +54,29 @@ export default function AskMadio({ className = "lx-icon-btn" }) {
   const supported = !!speechApi();
 
   useEffect(() => {
+    const show = () => setOpen(true);
+    window.addEventListener(ASK_MADIO_OPEN, show);
+    return () => window.removeEventListener(ASK_MADIO_OPEN, show);
+  }, []);
+  useEffect(() => {
     if (!open) return undefined;
     api.get("/assistant/ask/status", { skipCache: true }).then(({ data }) => setStatus(data)).catch(() => setStatus({ ai: null }));
     const onKey = (e) => { if (e.key === "Escape") setOpen(false); };
     document.addEventListener("keydown", onKey);
     setTimeout(() => box.current?.focus?.(), 50);
     return () => document.removeEventListener("keydown", onKey);
+  }, [open]);
+  // On phones the keyboard covers the bottom of the screen, so size the panel to the part
+  // that is still visible (iPhone Safari reports it through visualViewport).
+  const [view, setView] = useState(null);
+  useEffect(() => {
+    const vv = typeof window !== "undefined" ? window.visualViewport : null;
+    if (!open || !vv) return undefined;
+    const fit = () => setView({ height: vv.height, top: vv.offsetTop });
+    fit();
+    vv.addEventListener("resize", fit);
+    vv.addEventListener("scroll", fit);
+    return () => { vv.removeEventListener("resize", fit); vv.removeEventListener("scroll", fit); };
   }, [open]);
   useEffect(() => { end.current?.scrollIntoView?.({ behavior: "smooth", block: "end" }); }, [messages, busy]);
   useEffect(() => () => { try { rec.current?.abort(); } catch { /* already stopped */ } }, []);
@@ -75,7 +98,9 @@ export default function AskMadio({ className = "lx-icon-btn" }) {
       push({ from: "bot", text: data.reply, cards: data.cards || [],
         actions: (data.actions || []).map((a) => ({ ...a, state: "open", edit: { ...a.fields } })) });
     } catch (e) {
-      push({ from: "bot", local: true, text: `Sorry, I couldn't answer that: ${formatApiError(e.response?.data?.detail) || "the server did not answer"}. Try again in a moment.` });
+      const why = e.response ? (e.response.data?.detail ? formatApiError(e.response.data.detail) : `the server had a problem (${e.response.status})`)
+        : "the server didn't answer, it may be waking up";
+      push({ from: "bot", local: true, text: `Sorry, I couldn't answer that: ${String(why).replace(/\.+$/, "")}. Try again in a minute.` });
     } finally { setBusy(false); }
   };
 
@@ -97,34 +122,66 @@ export default function AskMadio({ className = "lx-icon-btn" }) {
   const editField = (msgId, key, field, value) => setMessages((all) => all.map((m) => (m.id !== msgId ? m : {
     ...m, actions: m.actions.map((a) => (a.key === key ? { ...a, edit: { ...a.edit, [field]: value } } : a)) })));
 
+  // Phones (iPhone Safari above all) often keep words as "partial" and never mark them final,
+  // and sometimes never fire onend at all, which left the mic stuck on "Listening…".
+  // So: keep the last partial words, stop after a quiet spell, and finish ourselves if the
+  // browser never says it has ended.
+  const sendRef = useRef(null);
+  sendRef.current = send;
+  const finishRef = useRef(null);
   const listen = () => {
     const Rec = speechApi();
     if (!Rec || busy) return;
     setMicError("");
-    const r = new Rec();
+    let r;
+    try { r = new Rec(); } catch { setMicError("Couldn't start the microphone. You can type, or use your keyboard's mic."); return; }
     r.lang = lang;
     r.continuous = false;
     r.interimResults = true;
-    let heard = "";
-    r.onresult = (e) => {
-      let finals = "", partial = "";
-      for (let i = e.resultIndex; i < e.results.length; i += 1) {
-        const piece = e.results[i][0]?.transcript || "";
-        if (e.results[i].isFinal) finals += piece; else partial += piece;
-      }
-      if (finals) { heard = `${heard} ${finals}`.trim(); setInput(heard); setInterim(""); } else setInterim(partial);
-    };
-    r.onerror = (e) => {
+    let heard = "", partial = "", done = false, failed = false, quiet = null, cap = null;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(quiet); clearTimeout(cap);
+      try { r.abort(); } catch { /* already stopped */ }
       setListening(false);
       setInterim("");
-      if (e.error === "not-allowed" || e.error === "service-not-allowed") setMicError("The microphone is blocked. Allow it for this site in the browser, then try again.");
-      else if (e.error !== "no-speech" && e.error !== "aborted") setMicError(`Voice typing stopped (${e.error}). You can type instead.`);
+      const said = `${heard} ${partial}`.trim();
+      if (said) sendRef.current?.(said);
+      else if (!failed) setMicError("I didn't catch anything. Try again, or tap the box and use your keyboard's mic.");
     };
-    r.onend = () => { setListening(false); setInterim(""); if (heard) send(heard); };
+    const wait = (ms) => { clearTimeout(quiet); quiet = setTimeout(() => { try { r.stop(); } catch { /* ignore */ } setTimeout(finish, 1500); }, ms); };
+    r.onresult = (e) => {
+      let finals = "", part = "";
+      for (let i = e.resultIndex; i < e.results.length; i += 1) {
+        const piece = e.results[i][0]?.transcript || "";
+        if (e.results[i].isFinal) finals += piece; else part += piece;
+      }
+      if (finals) { heard = `${heard} ${finals}`.trim(); partial = ""; } else partial = part.trim();
+      setInput(`${heard} ${partial}`.trim());
+      setInterim(partial);
+      wait(2500);
+    };
+    r.onerror = (e) => {
+      failed = e.error !== "no-speech" && e.error !== "aborted";
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") setMicError("The microphone is blocked. Allow it for this site in the browser, then try again.");
+      else if (e.error === "language-not-supported") setMicError("This phone can't do voice typing in that language here. Pick English, or use your keyboard's mic.");
+      else if (failed) setMicError(`Voice typing stopped (${e.error}). You can type, or use your keyboard's mic.`);
+      finish();
+    };
+    r.onend = finish;
     rec.current = r;
-    try { r.start(); setListening(true); } catch { setMicError("Couldn't start the microphone."); }
+    finishRef.current = finish;
+    try { r.start(); setListening(true); } catch { setMicError("Couldn't start the microphone. You can type, or use your keyboard's mic."); return; }
+    wait(8000);
+    cap = setTimeout(() => { try { r.stop(); } catch { /* ignore */ } setTimeout(finish, 1500); }, 30000);
   };
-  const stop = () => { try { rec.current?.stop(); } catch { /* already stopped */ } setListening(false); };
+  const stop = () => {
+    try { rec.current?.stop(); } catch { /* already stopped */ }
+    const finish = finishRef.current;
+    setTimeout(() => finish?.(), 1500);
+  };
+  useEffect(() => () => { try { rec.current?.abort(); } catch { /* ignore */ } }, []);
 
   const off = status && status.ai === false;
   const suggestions = status?.suggestions || [];
@@ -135,19 +192,21 @@ export default function AskMadio({ className = "lx-icon-btn" }) {
               onClick={() => setOpen(true)} data-testid="ask-madio-btn">
         <Sparkles size={18} />
       </button>
-      {open && (
-        <div className="fixed inset-0 z-[70]" data-testid="ask-madio">
+      {open && createPortal(
+        // Rendered on the page body: inside the sticky header it was stuck under the phone's
+        // bottom tab bar and other bars, which hid the box you type in.
+        <div className="fixed inset-x-0 top-0 h-[100dvh] z-[1000]" style={view ? { height: view.height, top: view.top } : undefined} data-testid="ask-madio">
           <div className="absolute inset-0 bg-black/30" onClick={() => setOpen(false)} aria-hidden="true" />
           <aside role="dialog" aria-label="Ask MADIO" aria-modal="true"
                  className="absolute right-0 top-0 h-full w-full sm:w-[420px] bg-[var(--color-surface)] text-[var(--color-text)] shadow-2xl flex flex-col border-l border-[var(--color-border)]">
-            <header className="flex items-center gap-2 px-4 py-3 border-b border-[var(--color-border)]">
+            <header className="flex items-center gap-2 px-4 py-3 border-b border-[var(--color-border)]" style={{ paddingTop: "max(0.75rem, env(safe-area-inset-top))" }}>
               <span className="w-8 h-8 rounded-full bg-[var(--color-primary-soft)] text-[var(--color-primary-hover)] grid place-items-center"><Sparkles size={16} /></span>
               <div className="flex-1 min-w-0">
                 <div className="font-semibold text-sm">Ask MADIO</div>
                 <div className="text-xs text-[var(--color-text-muted)] truncate">Ask, add or update by typing or talking</div>
               </div>
               <select value={lang} onChange={(e) => chooseLang(e.target.value)} aria-label="Voice language"
-                      className="text-xs border border-[var(--color-border)] rounded-md px-1.5 py-1 bg-[var(--color-surface)]" data-testid="ask-madio-lang">
+                      className="text-base sm:text-xs border border-[var(--color-border)] rounded-md px-1.5 py-1 bg-[var(--color-surface)]" data-testid="ask-madio-lang">
                 {LANGUAGES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
               </select>
               <button type="button" onClick={() => setOpen(false)} aria-label="Close" className="w-9 h-9 grid place-items-center rounded-md hover:bg-[var(--color-surface-muted)]"><X size={18} /></button>
@@ -195,14 +254,14 @@ export default function AskMadio({ className = "lx-icon-btn" }) {
               <div ref={end} />
             </div>
 
-            <footer className="border-t border-[var(--color-border)] p-3 space-y-2">
+            <footer className="border-t border-[var(--color-border)] p-3 space-y-2" style={{ paddingBottom: "max(0.75rem, env(safe-area-inset-bottom))" }}>
               {micError && <div className="text-xs text-red-600">{micError}</div>}
               {listening && <div className="text-xs text-[var(--color-text-muted)]">Listening… {interim}</div>}
               <form className="flex items-end gap-2" onSubmit={(e) => { e.preventDefault(); send(); }}>
                 <textarea ref={box} rows={1} value={input} onChange={(e) => setInput(e.target.value)} disabled={off}
                           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
                           placeholder={off ? "Ask MADIO is off" : "Type a question or an update…"}
-                          className="flex-1 resize-none rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-sm max-h-32 focus:outline-none focus:border-[var(--color-primary)]"
+                          className="flex-1 resize-none rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-base sm:text-sm max-h-32 focus:outline-none focus:border-[var(--color-primary)]"
                           data-testid="ask-madio-input" />
                 {supported && (
                   <button type="button" onClick={listening ? stop : listen} disabled={busy || off} aria-label={listening ? "Stop listening" : "Speak"}
@@ -221,7 +280,8 @@ export default function AskMadio({ className = "lx-icon-btn" }) {
               </p>
             </footer>
           </aside>
-        </div>
+        </div>,
+        document.body,
       )}
     </>
   );

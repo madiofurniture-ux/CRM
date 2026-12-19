@@ -32,15 +32,15 @@ afterEach(() => {
 
 test("Leads ties its follow-ups, the call log and WhatsApp together, with the current screen highlighted", async () => {
   await mount("leads");
-  expect(labels()).toEqual(["Leads", "Follow-ups", "Call Log", "WhatsApp", "Campaigns"]);
+  expect(labels()).toEqual(["Leads", "Follow-ups", "Call Log", "WhatsApp", "Campaigns", "Email"]);
   const lit = [...host.querySelectorAll("a")].filter((a) => a.className.includes("bg-white"));
   expect(lit.map((a) => a.textContent)).toEqual(["Leads"]);
 });
 
-test("Quotes carries the two boards, the follow-ups and the builder", async () => {
+test("Quotes carries the two boards, the forecast, the follow-ups and the builder", async () => {
   mockPath = "/pipeline";
   await mount("quotes");
-  expect(labels()).toEqual(["Quotes", "Deals board", "Quotation board", "Follow-ups", "Quote Builder"]);
+  expect(labels()).toEqual(["Quotes", "Deals board", "Forecast", "Quotation board", "Follow-ups", "Quote Builder"]);
   expect([...host.querySelectorAll("a")].find((a) => a.className.includes("bg-white")).textContent).toBe("Quotation board");
   act(() => root.unmount());
   host.remove();
@@ -62,7 +62,7 @@ test("vendor brochures show only to people who may see landing prices", async ()
 test("a screen the person has no grant for is left out, and one screen alone draws no strip", async () => {
   mockAuth = { ...mockAuth, canAccess: (p) => !["calls", "whatsapp"].includes(p) };
   await mount("leads");
-  expect(labels()).toEqual(["Leads", "Follow-ups"]);
+  expect(labels()).toEqual(["Leads", "Follow-ups", "Email"]);
   act(() => root.unmount());
   host.remove();
   mockAuth = { ...mockAuth, canAccess: (p) => p === "customers" };

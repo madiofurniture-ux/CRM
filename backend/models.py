@@ -885,6 +885,10 @@ class PurchaseLineItem(LineItem):
     materials: Optional[List[Dict[str, Any]]] = None
     sheet_id: Optional[str] = ""
     sheet_row_id: Optional[str] = ""
+    # Unit conversion set at Receive goods (docs/PURCHASE_RECEIPT.md): stock units per ordered unit, and the stock
+    # unit. Kept through PO edits so a later receipt converts the same way.
+    per_unit: Optional[float] = None
+    stock_unit: Optional[str] = ""
 
 
 class PurchaseExtraCost(BaseModel):
@@ -2642,11 +2646,24 @@ class RoleBase(BaseModel):
     # Screen ticks (backend/screens.py): menu screen id -> True (open) / False (closed). Not ticked = as before.
     # A permission set keeps only True. docs/ROLE_ACCESS.md "Screens on a Role".
     screens: Dict[str, bool] = Field(default_factory=dict)
+    # Phone tabs (Salesforce-style): up to four menu page ids shown as the bottom bar on phones for people with this
+    # Role, in order. Empty = picked from what the Role opens (frontend lib/navModel.js quickItems). Role only.
+    mobile_tabs: List[str] = Field(default_factory=list)
 
     @field_validator("kind", mode="before")
     @classmethod
     def _known_kind(cls, v):
         return v if v in ("role", "permission_set") else "role"
+
+    @field_validator("mobile_tabs", mode="before")
+    @classmethod
+    def _clean_mobile_tabs(cls, v):
+        out = []
+        for x in (v if isinstance(v, list) else []):
+            x = str(x or "").strip().lower()
+            if x and len(x) <= 40 and all(c.isalnum() or c == "-" for c in x) and x not in out:
+                out.append(x)
+        return out[:4]
 
 
 class RoleCreate(RoleBase):
@@ -2656,6 +2673,9 @@ class RoleCreate(RoleBase):
 class Role(RoleBase):
     id: str
     created_at: str
+    # The company's Promoter Role (permissions.PROMOTER_FLAG): set by the server alone, never from a form (RoleCreate
+    # has no such field), shown so the screens can mark it and offer its two switches.
+    promoter: bool = False
 
 
 # ------- Saved views (per-user or shared filter presets on a list page) -------

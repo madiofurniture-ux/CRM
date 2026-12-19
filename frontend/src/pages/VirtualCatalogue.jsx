@@ -730,7 +730,9 @@ function ReviewImport({ imp, onBack, onClose, onDone, onDiscard }) {
           images: r.pics.map((i) => (i < r.base ? i : r.images[i])),
         })),
       }, { timeout: 120000 });
-      toast.success(`${data.created} added${data.updated ? `, ${data.updated} updated` : ""} in the Virtual Catalogue`);
+      const renamed = (data.renamed || []).length;
+      toast.success(`${data.created} added${data.updated ? `, ${data.updated} updated` : ""} in the Virtual Catalogue`
+        + (renamed ? `. ${renamed} had the same name as another, so ${renamed === 1 ? "it was" : "they were"} numbered: ${data.renamed.join(", ")}` : ""));
       onDone();
     } catch (err) {
       toast.error(bad(err, "Couldn't add the products"));

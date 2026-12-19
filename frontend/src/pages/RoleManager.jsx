@@ -9,13 +9,15 @@ import { ALL_PAGES } from "@/lib/nav";
 import { GATED_MODULES, SPECIAL_LABELS, rolesOnly, permissionSetsOnly, specialAccess, setUntil, setEnded, todayIndia,
   copyAccessFrom } from "@/lib/access";
 import AccessTabs from "@/components/AccessTabs";
+import PromoterAccess, { usePromoterInfo } from "@/components/PromoterAccess";
 import { toast } from "sonner";
 import { Shield, Trash2, X, Plus } from "lucide-react";
 
 const COLORS = ["#C85A32", "#4A5D4E", "#D48B30", "#B24040", "#1A1D1A", "#5C7AA1"];
 
 export default function RoleManager() {
-  const { user: me, tenant, roles: allRoles } = useAuth();
+  const { user: me, tenant, roles: allRoles, refreshRoles } = useAuth();
+  const [promoter, reloadPromoter] = usePromoterInfo();
   // Roles are each person's base access (one each); permission sets add to it (lib/access.js).
   const roles = rolesOnly(allRoles);
   const sets = permissionSetsOnly(allRoles);
@@ -134,6 +136,24 @@ export default function RoleManager() {
     }
   };
 
+  // A person with no working Role opens nothing (permissions.has_valid_role): say so on their card.
+  const noRole = (u) => u.role !== "admin" && !roles.some((r) => r.id === u.role_id && r.active !== false);
+  const promoterId = promoter?.role?.active ? promoter.role.id : "";
+  const afterPromoterChange = () => { reloadPromoter(); refreshRoles?.(); load(); };
+  const makePromoter = async (u) => {
+    const on = promoter.role;
+    const extra = [on.landing_prices && "landing prices", on.cash && "cash amounts"].filter(Boolean).join(" and ");
+    if (!window.confirm(`Put ${u.name} on the ${on.name} role? It replaces their current Role and opens every module, `
+      + `company-wide${extra ? `, with ${extra}` : ""}.`)) return;
+    try {
+      await api.post("/admin/access/assign", { user_ids: [u.id], role_id: on.id });
+      toast.success(`${u.name} is now on the ${on.name} role`);
+      afterPromoterChange();
+    } catch (e) {
+      toast.error(formatApiError(e.response?.data?.detail) || "Couldn't change their Role");
+    }
+  };
+
   const remove = async (u) => {
     if (u.id === me.id) { toast.error("Can't delete yourself"); return; }
     if (!window.confirm(`Delete user "${u.name}"?`)) return;
@@ -148,6 +168,7 @@ export default function RoleManager() {
       <div className="p-6" data-testid="roles-page">
         <AccessTabs active="users" />
         <SignInSecurity />
+        <PromoterAccess info={promoter} onChange={afterPromoterChange} />
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {users.map((u) => (
             <div key={u.id} className="bg-[var(--surface)] border border-blue-100/80 rounded-2xl p-5" data-testid={`user-${u.id}`}>
@@ -183,6 +204,11 @@ export default function RoleManager() {
                   )}
                   {u.google_linked && (
                     <span className="text-[10px] uppercase tracking-wider font-bold text-[var(--moss)]" title="Has signed in with Google">Google</span>
+                  )}
+                  {noRole(u) && (
+                    <span className="text-[10px] uppercase tracking-wider font-bold text-white bg-[var(--danger)] px-1.5 py-0.5 rounded"
+                          title="No working Role, so every module is closed to this person. Edit them and pick a Role."
+                          data-testid={`no-role-${u.id}`}>No Role: opens nothing</span>
                   )}
                   {u.shared_login && (
                     <span className="text-[10px] uppercase tracking-wider font-bold text-[var(--warn)]" title="A role login shared by several people — not listed as a staff member">Shared login</span>
@@ -220,6 +246,11 @@ export default function RoleManager() {
               </div>
               <div className="mt-4 pt-3 border-t border-[var(--border-light)] flex gap-2">
                 <button onClick={() => openEdit(u)} className="btn-ghost text-xs flex-1" data-testid={`edit-${u.id}`}>Edit</button>
+                {promoterId && u.role !== "admin" && u.role_id !== promoterId && u.active !== false && (
+                  <button onClick={() => makePromoter(u)} className="btn-ghost text-xs" data-testid={`make-promoter-${u.id}`}>
+                    Make promoter
+                  </button>
+                )}
                 <button onClick={() => remove(u)} className="p-2 rounded-lg hover:bg-[var(--danger-soft)] text-[var(--danger)]"><Trash2 size={14} /></button>
               </div>
             </div>

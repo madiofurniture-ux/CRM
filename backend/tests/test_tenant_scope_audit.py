@@ -100,6 +100,12 @@ REVIEWED = {
     # every later read and write goes through tenancy.scope with that row's tenant_id.
     ("server.py", "_portal_link", "studio_partner_links", "find_one"): "unguessable portal token names its company",
     ("server.py", "_portal_client", "studio_client_links", "find_one"): "unguessable portal token names its company",
+    # Website enquiries (docs/WEB_ENQUIRIES.md): the form's private address is the sign-in; its key row names its company.
+    ("server.py", "public_web_enquiry", "settings", "find_one"): "unguessable website-form key names its company",
+    ("server.py", "_maybe_run_email_campaigns", "email_campaigns", "find"): "scheduler: every campaign found is then sent as its own tenant_id",
+    # Brevo event webhook (docs/EMAIL_CAMPAIGNS.md): one Brevo account per server, so a Brevo campaign id belongs to one
+    # company; the row found carries its tenant_id, and every write after it is scoped by that tenant_id.
+    ("server.py", "email_brevo_events", "email_campaign_recipients", "find_one"): "Brevo campaign ids are unique to the server's one Brevo account; writes scoped by the row's tenant_id",
     ("server.py", "_maybe_run_wa_broadcasts", "whatsapp_broadcasts", "find"): "scheduler: every row found is then sent as its own tenant_id",
     ("server.py", "_feedback_by_token", "feedback_requests", "find_one"): "unguessable feedback token names its company",
     ("server.py", "run_payment_reminders", "settings", "find"): "scheduler: which companies switched automatic reminders on; each then runs inside its own tenant",

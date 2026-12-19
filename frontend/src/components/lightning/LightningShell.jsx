@@ -17,6 +17,7 @@ import MenuLayoutSwitch from "@/components/MenuLayoutSwitch";
 import SkinSwitch from "@/components/SkinSwitch";
 import MobileTabBar, { showsTabBar } from "@/components/modern/MobileTabBar";
 import PageJumper from "@/components/nav/PageJumper";
+import { myRegulars, splitEveryday } from "@/lib/menuUse";
 
 // Same reversible module gating as the sidebar shell (lib/navModel.js ITEM_FLAG, from featureFlags.js).
 const APP_KEY = "madio.app";
@@ -203,7 +204,12 @@ function AppTabs({ items, currentId }) {
   }, []);
   useEffect(() => { setMoreOpen(false); }, [currentId]);
 
-  const { shown, extra } = useMemo(() => splitTabs(items, widths, avail, currentId), [items, widths, avail, currentId]);
+  // Rarely used tabs always sit under More (lib/menuUse.js); the everyday ones get the row, as many as fit.
+  const { shown, extra } = useMemo(() => {
+    const { main, more } = splitEveryday(items, { regulars: myRegulars(), currentId });
+    const fit = splitTabs(main, widths, avail, currentId);
+    return { shown: fit.shown, extra: [...fit.extra, ...more] };
+  }, [items, widths, avail, currentId]);
   return (
     <div ref={wrap} className="flex-1 min-w-0 flex items-stretch relative" data-testid="lx-app-tabs">
       <div className="flex items-stretch min-w-0 overflow-hidden">
@@ -246,6 +252,8 @@ function AppTabs({ items, currentId }) {
  * On a phone it fills the screen; the search box doesn't grab focus there, so the keyboard doesn't cover the menu. */
 function AppLauncher({ apps, sections, currentId, onClose, onApp, onItem }) {
   const [q, setQ] = useState("");
+  const [moreOpen, setMoreOpen] = useState([]);                // sections whose rarely used pages are shown
+  const regulars = useMemo(() => myRegulars(), []);
   useEffect(() => {
     const onKey = (e) => e.key === "Escape" && onClose();
     document.addEventListener("keydown", onKey);
@@ -298,7 +306,11 @@ function AppLauncher({ apps, sections, currentId, onClose, onApp, onItem }) {
           </section>
         ) : (
           <div className="p-4 sm:p-5 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-            {sections.map(({ app: a, items }) => (
+            {sections.map(({ app: a, items }) => {
+              // Everyday pages first; the rest behind "+ n more" (search above still finds every page).
+              const { main, more } = splitEveryday(items, { regulars, currentId });
+              const open = moreOpen.includes(a.id);
+              return (
               <section key={a.id} data-testid={`launcher-section-${a.id}`}>
                 <button type="button" onClick={() => onApp(a)} data-testid={`app-${a.id}`}
                         className="w-full flex items-center gap-2 mb-1.5 text-left group">
@@ -308,9 +320,19 @@ function AppLauncher({ apps, sections, currentId, onClose, onApp, onItem }) {
                     <span className="block text-[11px] text-[var(--color-text-muted)] truncate">{a.blurb}</span>
                   </span>
                 </button>
-                <div className="grid grid-cols-2 sm:grid-cols-1 gap-0.5">{items.map(pageButton)}</div>
+                <div className="grid grid-cols-2 sm:grid-cols-1 gap-0.5">
+                  {(open ? items : main).map(pageButton)}
+                  {more.length > 0 && (
+                    <button type="button" aria-expanded={open} data-testid={`launcher-more-${a.id}`}
+                            onClick={() => setMoreOpen((c) => (open ? c.filter((x) => x !== a.id) : [...c, a.id]))}
+                            className="px-2 py-2 sm:py-1.5 rounded text-xs text-left text-[var(--color-text-muted)] hover:bg-[var(--color-surface-muted)] hover:text-[var(--color-text)]">
+                      {open ? "Fewer" : `+ ${more.length} more`}
+                    </button>
+                  )}
+                </div>
               </section>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

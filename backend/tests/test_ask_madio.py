@@ -252,3 +252,22 @@ def test_the_log_is_for_the_admin(api):
     assert client.get("/api/assistant/log", headers=ADMIN).json()["rows"] == []
     st = client.get("/api/assistant/ask/status", headers=STAFF).json()
     assert st["ai"] is True and st["used_today"] == 0
+
+
+def test_an_unexpected_failure_answers_plainly_not_500(api, monkeypatch):
+    client, db = api
+
+    async def boom(*a, **k):
+        raise ModuleNotFoundError("No module named 'httpx'")
+    monkeypatch.setattr(am, "ask", boom)
+    r = client.post("/api/assistant/ask", json={"message": "find Madan"}, headers=STAFF)
+    assert r.status_code == 200, r.text
+    assert "hit a problem on our server" in r.json()["reply"]
+    log = run(db.assistant_log.find({}, {"_id": 0}).to_list(10))
+    assert log[0]["ok"] is False and "ModuleNotFoundError" in log[0]["error"]
+
+
+def test_production_installs_what_the_assistant_imports():
+    import pathlib
+    req = (pathlib.Path(__file__).resolve().parents[1] / "requirements-prod.txt").read_text().lower()
+    assert any(line.split("#")[0].strip().startswith("httpx") for line in req.splitlines())

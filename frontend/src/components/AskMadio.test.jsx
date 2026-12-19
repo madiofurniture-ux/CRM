@@ -9,7 +9,7 @@ jest.mock("@/context/AuthContext", () => ({ useAuth: () => ({ user: { id: "u1", 
 
 global.IS_REACT_ACT_ENVIRONMENT = true;
 let host, root;
-const q = (id) => host.querySelector(`[data-testid="${id}"]`);
+const q = (id) => document.body.querySelector(`[data-testid="${id}"]`);
 const click = async (el) => { await act(async () => { el.dispatchEvent(new MouseEvent("click", { bubbles: true })); }); };
 const type = async (el, value) => {
   const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
@@ -50,4 +50,59 @@ test("a cancelled card is never saved", async () => {
   await click(q("ask-action-cancel"));
   expect(api.post).toHaveBeenCalledTimes(1);
   expect(q("ask-action")).toBeNull();
+});
+
+test("iPhone-style voice: words that never turn final and no end event still get asked", async () => {
+  jest.useFakeTimers();
+  let made;
+  window.webkitSpeechRecognition = function Rec() { made = this; this.start = jest.fn(); this.stop = jest.fn(); this.abort = jest.fn(); };
+  api.post.mockResolvedValue({ data: { reply: "Mr Madan needs a 3-seater sofa.", cards: [], actions: [] } });
+  try {
+    await click(q("ask-madio-btn"));
+    await click(q("ask-madio-mic"));
+    expect(made.start).toHaveBeenCalled();
+    await act(async () => { made.onresult({ resultIndex: 0, results: [Object.assign([{ transcript: "needs of Mr Madan" }], { isFinal: false })] }); });
+    expect(q("ask-madio-input").value).toBe("needs of Mr Madan");
+    await click(q("ask-madio-mic"));                        // press stop; this browser never fires onend
+    await act(async () => { jest.advanceTimersByTime(1600); });
+    expect(api.post).toHaveBeenCalledWith("/assistant/ask", expect.objectContaining({ message: "needs of Mr Madan" }));
+    expect(q("ask-madio-mic").getAttribute("aria-label")).toBe("Speak");
+  } finally {
+    delete window.webkitSpeechRecognition;
+    jest.useRealTimers();
+  }
+});
+
+test("voice that hears nothing stops by itself instead of listening forever", async () => {
+  jest.useFakeTimers();
+  let made;
+  window.webkitSpeechRecognition = function Rec() { made = this; this.start = jest.fn(); this.stop = jest.fn(); this.abort = jest.fn(); };
+  try {
+    await click(q("ask-madio-btn"));
+    await click(q("ask-madio-mic"));
+    await act(async () => { jest.advanceTimersByTime(10000); });
+    expect(made.stop).toHaveBeenCalled();
+    expect(q("ask-madio-mic").getAttribute("aria-label")).toBe("Speak");
+    expect(document.body.textContent).toContain("didn't catch anything");
+    expect(api.post).not.toHaveBeenCalled();
+  } finally {
+    delete window.webkitSpeechRecognition;
+    jest.useRealTimers();
+  }
+});
+
+test("the panel opens on the page body so phone tab bars and headers can't cover it", async () => {
+  await click(q("ask-madio-btn"));
+  const panel = document.querySelector('[data-testid="ask-madio"]');
+  expect(panel).not.toBeNull();
+  expect(host.contains(panel)).toBe(false);
+  expect(panel.parentElement).toBe(document.body);
+});
+
+test("the phone bar's Ask tab opens this same panel", async () => {
+  const { openAskMadio } = require("./AskMadio");
+  expect(q("ask-madio")).toBeNull();
+  await act(async () => { openAskMadio(); });
+  expect(q("ask-madio")).not.toBeNull();
+  expect(document.body.querySelectorAll('[data-testid="ask-madio"]').length).toBe(1);
 });

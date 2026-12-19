@@ -59,6 +59,9 @@ export const ACCOUNT_TYPE_SPECIAL = {
 };
 
 export const isPermissionSet = (r) => r?.kind === "permission_set";
+// permissions.is_promoter_role: the company's Promoter Role (flagged by the server alone), the one Role whose
+// landing-price and cash ticks count. They are switches an administrator flips on People & access.
+export const isPromoterRole = (r) => !!r && !isPermissionSet(r) && r.promoter === true;
 export const rolesOnly = (roles) => (roles || []).filter((r) => !isPermissionSet(r));
 export const permissionSetsOnly = (roles) => (roles || []).filter(isPermissionSet);
 
@@ -98,15 +101,17 @@ export function copyAccessFrom(from, roles) {
   const guarded = new Set(GUARDED_SPECIAL);
   const sets = (from?.permission_set_ids || []).map((id) => (roles || []).find((r) => r.id === id)).filter(Boolean);
   const skipped = sets.filter((s) => (s.special || []).some((k) => guarded.has(k)));
+  // The Promoter Role can show landing prices and cash too: it is given by name ("Make promoter"), never copied.
+  const promoterRole = (roles || []).find((r) => r.id === from?.role_id && isPromoterRole(r));
   return {
     fields: {
-      role_id: from?.role_id || "",
+      role_id: promoterRole ? "" : (from?.role_id || ""),
       team_id: from?.team_id || "",
       all_divisions: !!from?.all_divisions,
       permission_set_ids: sets.filter((s) => !skipped.includes(s)).map((s) => s.id),
       permission_set_until: {},
     },
-    skipped: skipped.map((s) => s.name || s.id),
+    skipped: [...(promoterRole ? [promoterRole.name || "Promoter"] : []), ...skipped.map((s) => s.name || s.id)],
   };
 }
 
@@ -139,8 +144,9 @@ export function specialAccess(user, roles) {
   const out = new Set(ACCOUNT_TYPE_SPECIAL[user.role] || []);
   if (user.can_view_cost) out.add(CATALOGUE_FROM_COST);
   for (const g of grantsFor(user, roles)) {
-    (g.special || []).forEach((k) => { if (isPermissionSet(g) || !GUARDED_SPECIAL.includes(k)) out.add(k); });
-    if (!isPermissionSet(g) && (g.special || []).includes("view_cost")) out.add(CATALOGUE_FROM_COST);
+    const guardedOk = isPermissionSet(g) || isPromoterRole(g);
+    (g.special || []).forEach((k) => { if (guardedOk || !GUARDED_SPECIAL.includes(k)) out.add(k); });
+    if (!guardedOk && (g.special || []).includes("view_cost")) out.add(CATALOGUE_FROM_COST);
   }
   return [...out];
 }

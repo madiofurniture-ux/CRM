@@ -80,6 +80,7 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   Consent and follow-ups (`docs/WHATSAPP.md` "Consent", "Follow-ups"): `whatsapp_consents` (START adds, STOP removes;
   optional `whatsapp_consent.marketing_needs_optin`), every Marketing send goes through `_wa_marketing_block`; the Flows
   step `whatsapp_template` (`_wa_flow_template`) sends an approved template after a wait.
+- Email campaigns (`docs/EMAIL_CAMPAIGNS.md`, `backend/email_campaigns.py` rules, `backend/brevo_client.py`, `pages/EmailCampaigns.jsx` `/email/campaigns`): admin + promoters only; architects/designers/builders (customers/leads behind admin switch `email_marketing.allow_customers`); Brevo marketing campaigns in daily-cap parts from the dispatch loop; `email_campaign_recipients`, `email_optouts`; typed words about landing price/cost/margin/cash refused; off until `BREVO_API_KEY` + `BREVO_SENDER_EMAIL`.
 - Ask MADIO (`docs/ASK_MADIO.md`, `backend/ask_madio.py`, `components/AskMadio.jsx`): header assistant on every screen; reads only through the app's own API as the caller (in-process), strips cost/landing/margin/cash for non-promoters before the AI, proposes records and saves only on the person's Confirm via the screen's own POST/PUT; never deletes; logs to `assistant_log`. Default model Haiku 5.5 (`ASSISTANT_AI_MODEL`); optional free local model via `ASSISTANT_LOCAL_URL` (Ollama).
 - Quotation drafts (`docs/QUOTE_DRAFTS.md`, `backend/quote_draft.py`, `components/QuoteDraftDialog.jsx`): "Draft from notes" on a lead and the Quotations list; typed or spoken notes → AI lines (names only, never prices/cost) → matched and priced through the app's own APIs as the rep (`_ask_caller`); saved only on Create via `POST /quotes` + `/quote-lines`; D&W price-list pricing only for cost + vendor-orders viewers; `QUOTE_DRAFT_AI_MODEL` (Haiku), `QUOTE_DRAFT_DAILY_LIMIT`. Step 2: photo of a sheet via `POST /quote-drafts/read-photo` on `QUOTE_DRAFT_PHOTO_MODEL` (Sonnet), never stored. Step 3: swaps on Create are learned in `quote_draft_memory` (validated real choices only; `GET /quote-drafts/memory`, admin-only `DELETE`).
 - Activity timeline (`docs/ACTIVITY_TIMELINE.md`): one `ActivityTimeline` on leads, quotations (Activity tab) and projects:
@@ -456,6 +457,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   Master Data → Quotations), one counter per prefix (`quote_no:<PREFIX>`).
 - Quote versions (`docs/QUOTATIONS.md` "Versions and saved PDFs"): `?version=N` on the PDF / Excel routes; Revise keeps the outgoing
   version's PDF and conversion keeps the final one in Documents (`_keep_quote_pdf`, `quote_version` / `quote_pdf`); `POST /quotes/{id}/final-pdf`.
+- Copy a quotation (`docs/QUOTATIONS.md` "Copying a quotation"): `POST /quotes/{id}/copy` (`quote_copy`, optional `customer_id`)
+  makes a new quotation via `_QUOTE_CRUD["create"]` with the current version's lines; history (order, approval, log, cash
+  split, team credit) never copies; stock checked first; `copied_from_id` / `copied_from_no` shown on the record page.
 - Payroll reads attendance like the muster (`docs/ATTENDANCE.md` "Attendance and salary", `api_hr._attendance_breakdown`): kiosk
   correction, else Attendance check-in vs shift, else leave (LOP unpaid), holiday / weekly off paid, else LOP; monthly = payable days,
   daily = worked days.

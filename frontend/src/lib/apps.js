@@ -29,7 +29,7 @@ export const APPS = [
 export const OBJECT_COLOR = {
   dashboard: "#5867E8", pulse: "#0B827C", analytics: "#5867E8", "sales-tracker": "#5867E8", alerts: "#E4A201", reports: "#5867E8",
   executive: "#5867E8", "record-chain": "#5867E8", "sales-dashboard": "#0B827C", "sales-charts": "#5867E8",
-  leads: "#F88962", followups: "#E4A201", calls: "#4BC076", pipeline: "#FCB95B", deals: "#FCB95B", quotes: "#FCB95B",
+  leads: "#F88962", followups: "#E4A201", calls: "#4BC076", pipeline: "#FCB95B", deals: "#FCB95B", forecast: "#FCB95B", quotes: "#FCB95B",
   "quote-builder": "#FCB95B", catalogues: "#9050E9", "virtual-catalogue": "#9050E9", "architect-studio": "#9050E9", "vendor-brochures": "#A86B32", "quote-followups": "#E4A201", "store-walk": "#FCB95B", sales: "#3BA755", "delivery-challans": "#3BA755", visitors: "#F88962",
   customers: "#7F8DE1", architects: "#7F8DE1", contacts: "#7F8DE1", meetplan: "#EB7092", tasks: "#4BC076", "daily-planner": "#4BC076", "work-schedule": "#4BC076",
   projects: "#3BA755", dwsurvey: "#2E6E73", service: "#F2CF5B", feedback: "#E4A201", outstanding: "#BA0517",
@@ -41,7 +41,7 @@ export const OBJECT_COLOR = {
   roles: "#706E6B", workflows: "#706E6B", flows: "#706E6B", forms: "#706E6B", "data-centre": "#706E6B", "audit-trail": "#706E6B",
   "go-live": "#706E6B",
   "data-check": "#706E6B", "recycle-bin": "#706E6B", "start-here": "#0B827C", "accounts-home": "#2E6E73", greetings: "#706E6B",
-  whatsapp: "#25D366", "whatsapp-campaigns": "#25D366",
+  whatsapp: "#25D366", "whatsapp-campaigns": "#25D366", "email-campaigns": "#0B6BCB",
 };
 
 export const NAV_BY_ID = Object.fromEntries(NAV.map((n) => [n.id, n]));
@@ -54,8 +54,8 @@ export const TAB_GROUPS = {
   dashboard: ["start-here"],
   "daily-planner": ["tasks", "meetplan", "work-schedule"],
   // WhatsApp joined Leads' strip (revamp, Dec 2026): it is where leads are worked.
-  leads: ["followups", "calls", "whatsapp", "whatsapp-campaigns"],
-  quotes: ["deals", "pipeline", "quote-followups", "quote-builder"],
+  leads: ["followups", "calls", "whatsapp", "whatsapp-campaigns", "email-campaigns"],
+  quotes: ["deals", "forecast", "pipeline", "quote-followups", "quote-builder"],
   // Contacts (docs/CONTACTS.md step 2b) is the one place for people; the Customers and Architects lists (export,
   // column filters, custom fields) stay one click away on its strip.
   contacts: ["customers", "architects"],
@@ -112,6 +112,7 @@ export const PAGE_KEYWORDS = {
   cashbook: "wallet cash bank", expenses: "money request reimbursement advance", petty: "cash petty",
   outstanding: "receivable dues owed collection", "accounts-home": "accounts finance", pnl: "profit loss margin",
   "finance-payments": "payment receipt split", tally: "tally sync voucher",
+  "email-campaigns": "email mail newsletter brevo architect designer builder campaign",
   "bill-matching": "match reconcile three way duplicate bill payment receipt unbilled",
   "doc-inbox": "document inbox whatsapp bill invoice challan payment proof screenshot upload read scan ocr", roles: "users staff access permission",
   workflows: "stages process approval", flows: "automation trigger", "data-centre": "master data import settings",

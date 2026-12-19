@@ -201,3 +201,82 @@ def test_a_bad_line_saves_nothing(api):
                            json={"lines": lines}).status_code == 400, lines
     assert asyncio.run(db.inventory.count_documents({})) == before
     assert asyncio.run(db.stock_movements.count_documents({})) == 0
+
+
+# ── topping up existing stock: average landing cost, the multiplier, unit conversion ────────
+def _plain_issued_po(client, lines):
+    r = client.post("/api/purchase-orders", headers=ADMIN, json={"vendor_id": "v1", "status": "Issued",
+                                                                 "line_items": lines})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_a_top_up_averages_the_landing_cost_and_can_reprice(api):
+    client, db = api
+    po = _plain_issued_po(client, [{"description": "Old sofa LX-9", "qty": 2, "rate": 1600, "tax_pct": 18}])
+    r = client.post(f"/api/purchase-orders/{po['id']}/receive", headers=ADMIN,
+                    json={"lines": [{"index": 0, "qty": 2, "item_id": "i1"}], "markup": 2.5})
+    assert r.status_code == 200, r.text
+    item = asyncio.run(db.inventory.find_one({"id": "i1"}))
+    assert (item["qty"], item["cost"], item["mrp"]) == (4, 1300, 2600)      # (2 × 1000 + 2 × 1600) / 4; MRP kept
+    assert r.json()["repriced_items"] == []
+    po2 = _plain_issued_po(client, [{"description": "Old sofa LX-9", "qty": 4, "rate": 1300, "tax_pct": 18}])
+    r = client.post(f"/api/purchase-orders/{po2['id']}/receive", headers=ADMIN, json={
+        "lines": [{"index": 0, "qty": 4, "item_id": "i1"}], "markup": 2.5, "reprice_existing": True})
+    item = asyncio.run(db.inventory.find_one({"id": "i1"}))
+    assert (item["qty"], item["cost"], item["mrp"]) == (8, 1300, 3300)      # 1,300 × 2.5 = 3,250 → ₹3,300
+    assert r.json()["repriced_items"] == [{"sku": "MF-0010", "mrp_before": 2600, "mrp": 3300, "cost": 1300}]
+    move = asyncio.run(db.stock_movements.find_one({"purchase_order_id": po2["id"], "type": "Receipt"}))
+    assert move["unit_cost"] == 1300
+
+
+def test_ordered_in_boxes_stocked_in_pieces(api):
+    client, db = api
+    po = _plain_issued_po(client, [{"description": "Dining chair CH-77 walnut", "qty": 3, "unit": "box",
+                                    "rate": 12000, "tax_pct": 18}])
+    bad = client.post(f"/api/purchase-orders/{po['id']}/receive", headers=ADMIN,
+                      json={"lines": [{"index": 0, "qty": 1, "per_unit": 0, "new_item": {"sku": "CH-1", "name": "Chair"}}]})
+    assert bad.status_code == 400
+    r = client.post(f"/api/purchase-orders/{po['id']}/receive", headers=ADMIN, json={
+        "lines": [{"index": 0, "qty": 2, "per_unit": 4, "stock_unit": "pcs",
+                   "new_item": {"sku": "CH-1", "name": "Dining chair CH-77", "mrp": 0}}], "markup": 2})
+    assert r.status_code == 200, r.text
+    item = asyncio.run(db.inventory.find_one({"sku": "CH-1"}))
+    assert (item["qty"], item["unit"], item["cost"]) == (8, "pcs", 3000)    # 2 boxes × 4; ₹12,000 a box / 4
+    stored = asyncio.run(db.purchase_orders.find_one({"id": po["id"]}))
+    assert stored["received_qty"] == [2] and stored["line_items"][0]["per_unit"] == 4
+    plan = client.get(f"/api/purchase-orders/{po['id']}/receive-plan", headers=ADMIN).json()["lines"][0]
+    assert (plan["remaining"], plan["per_unit"], plan["stock_unit"]) == (1, 4, "pcs")
+    # An ordinary edit of the PO resends its lines: the conversion stays on them.
+    stored.pop("_id", None)
+    edit = client.put(f"/api/purchase-orders/{po['id']}", headers=ADMIN,
+                      json={"line_items": stored["line_items"], "remarks": "Deliver by the side gate"})
+    assert edit.status_code == 200, edit.text
+    kept = asyncio.run(db.purchase_orders.find_one({"id": po["id"]}))["line_items"][0]
+    assert (kept["per_unit"], kept["stock_unit"]) == (4, "pcs")
+    client.post(f"/api/purchase-orders/{po['id']}/receive", headers=ADMIN, json={"lines": [{"index": 0, "qty": 1}]})
+    item = asyncio.run(db.inventory.find_one({"sku": "CH-1"}))
+    assert (item["qty"], item["cost"]) == (12, 3000)                         # the last box: 4 more pieces
+
+
+def test_a_converted_line_fills_its_order_line_in_stock_units(api):
+    _client, db = api
+    asyncio.run(db.sales_order_items.insert_one({"id": "soi1", "tenant_id": T, "sale_id": "sale-x", "qty": 8,
+                                                 "received_qty": 0, "actual_unit_cost": 0}))
+    po = {"id": "po-x", "line_items": [{"description": "Chair", "qty": 2, "rate": 12000, "per_unit": 4,
+                                        "sales_order_item_id": "soi1"}]}
+    boss = {"id": "a1", "tenant_id": T, "role": "admin", "name": "Boss"}
+    out = asyncio.run(server._fulfilment_on_receipt(po, [(0, 1, 0.0)], "", boss))
+    assert (out[0]["received_qty"], out[0]["actual_unit_cost"]) == (4, 3000)   # 1 box = 4 chairs at ₹3,000 each
+
+
+def test_plan_matches_by_name_in_the_pos_division(api):
+    client, db = api
+    asyncio.run(db.inventory.insert_one({"id": "m1", "tenant_id": T, "sku": "MAP-1", "name": "Wall Texture Base 20kg",
+                                         "qty": 5, "division": "MAP", "unit": "CONT"}))
+    po = _plain_issued_po(client, [{"description": "Wall Texture Base 20kg", "qty": 10, "rate": 900, "tax_pct": 18}])
+    plan = client.get(f"/api/purchase-orders/{po['id']}/receive-plan", headers=ADMIN).json()
+    assert plan["lines"][0]["match"] is None                                 # a Furniture PO: not MAP's material
+    asyncio.run(db.purchase_orders.update_one({"id": po["id"]}, {"$set": {"division": "MAP"}}))
+    plan = client.get(f"/api/purchase-orders/{po['id']}/receive-plan", headers=ADMIN).json()
+    assert plan["lines"][0]["match"]["id"] == "m1" and plan["lines"][0]["match"]["unit"] == "CONT"

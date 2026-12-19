@@ -60,3 +60,11 @@ test("an invoice already loaded can't be saved again", async () => {
   expect($("[data-testid=mi-duplicate]").textContent).toContain("MR-2611-001");
   expect($("[data-testid=mi-save]").disabled).toBe(true);
 });
+
+test("an invoice against an issued PO can mark the PO received", async () => {
+  await open({ ...PLAN, po: { id: "po1", po_no: "AF/26-27/77", status: "Issued" } });
+  expect($("[data-testid=mi-po-complete]").checked).toBe(true);
+  api.post.mockResolvedValueOnce({ data: { receipt_no: "MR-2611-001", invoice_no: "AC/26-27/9" } });
+  await act(async () => { $("[data-testid=mi-save]").click(); });
+  expect(api.post.mock.calls[1][1]).toMatchObject({ po_id: "po1", po_complete: true });
+});

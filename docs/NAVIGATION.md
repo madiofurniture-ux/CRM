@@ -201,3 +201,51 @@ by the admin. Here the order comes from measured use; each person's own Recent l
 fixed 24 px page margin; on a phone they now use 16 px (24 px from 640 px up), as the newer pages already do. The sales
 ageing tiles on Outstanding show two to a row on phones (four on laptops), and the size boxes on the stock item form
 two to a row on phones.
+
+## Everyday pages and More (Dec 2026)
+
+Jags asked to make the menus easier because many pages are rarely used. Each menu section now lists the pages the team
+uses every day; the rest sit one tap away under **More (n)** in that same section (left menu), under **+ n more** in the
+App Launcher, and in the **More** list of the top tabs. The menu search ("/") still finds every page, and no access
+changes: roles decide which pages someone may open, this only decides which of those are listed first.
+
+- The everyday list is `EVERYDAY` in `frontend/src/lib/menuUse.js`.
+- Each person's own habits count too: a page they open on 3 or more days in 30 joins their everyday list in that
+  browser (kept in localStorage `madio.nav.use`; `recordVisit` notes each page they open).
+- The page you are on is always listed. A section whose pages are all rarely used shows them all.
+- Which sections have More opened is remembered per browser (`madio.nav.more`).
+
+How others do it:
+- **Salesforce Lightning:** the admin sets each app's navigation items per profile; each person can add or reorder
+  their own with "Personalize your nav bar"; everything else lives in the App Launcher ("View All"). On the phone a
+  few bottom tabs per profile, the rest under Menu.
+- **Dynamics 365:** each app module's site map shows only the areas for that role, plus "Recent" and "Pinned" lists.
+- **MADIO:** roles already trim the list (like Salesforce profiles / Dynamics security roles); instead of asking an admin
+  to curate nav items, the menu learns each person's regular pages from use, and search covers the rest.
+
+## Phone tabs per role (Dec 2026)
+
+On phones and portrait tablets the bottom bar holds four tabs and Menu (everything else, with search).
+- An admin can pick a Role's four tabs on **Roles & Permissions → Phone tabs** (`role.mobile_tabs`, cleaned to up to
+  four page ids on the server). A tab the person can't open is skipped.
+- Left blank, the tabs come from the set that fits what the person opens (`TAB_SETS` in `lib/navModel.js`):
+  owners (admin) Home, Approvals, Quotes, Outstanding; sales Home, Leads, Store walk, Quotes; accounts Home,
+  Outstanding, Invoices, Payments; stock Home, Stock, Goods in, Transfers; delivery Home, Orders, Challans, Service.
+
+How others do it: Salesforce mobile lets the admin set the navigation items per profile, with "More"/Menu for the
+rest; Dynamics 365 mobile follows the app's site map per security role. Here the admin's pick is optional because a
+sensible set is chosen from the Role's access.
+
+## Ask MADIO in the phone bottom bar (Dec 2026)
+
+On phones and portrait tablets the bottom bar now reads: two role tabs, **Ask** (sparkle), the other two role tabs, Menu.
+- The Ask tab opens the same full-screen Ask MADIO panel as the sparkle button in the top bar (`openAskMadio()` sends one
+  window event that the top bar's AskMadio listens for), so there is one panel and one conversation, never two.
+- The panel keeps its iPhone behaviour from #218: full screen above the tabs, sized to the part not covered by the keyboard.
+- Screens with their own bottom action bar (store walk, quote builder, virtual catalogue) still hide the whole bar.
+
+How others do it:
+- **Salesforce mobile:** the Agentforce (Einstein) assistant is one tap away from every screen, opening as a full-screen
+  chat; the bottom navigation keeps four items plus Menu.
+- **Dynamics 365 Sales mobile:** Copilot opens as a full-height side pane from the app bar on any record or list.
+- MADIO follows both: a fixed one-tap entry on phones and the same panel everywhere.

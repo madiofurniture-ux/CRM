@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { ChevronDown, LayoutDashboard, Plus, Search } from "lucide-react";
+import { ChevronDown, LayoutDashboard, MoreHorizontal, Plus, Search } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { navItemForPath } from "@/lib/apps";
 import { FOLDED_BY_DEFAULT, buildSections, makeVisible, sectionOf } from "@/lib/navModel";
 import MenuSearch from "@/components/nav/MenuSearch";
 import { openPageJumper } from "@/lib/menuSearch";
+import { myRegulars, splitEveryday } from "@/lib/menuUse";
 
 // v2: the sections were reordered by daily use; weekly ones (reports, people, setup) start folded.
 const OPEN_KEY = "madio.nav.closed.v2";
@@ -16,6 +17,10 @@ const readClosed = () => {
   } catch { return [...FOLDED_BY_DEFAULT]; }
 };
 const writeClosed = (v) => { try { window.localStorage.setItem(OPEN_KEY, JSON.stringify(v)); } catch { /* a per-browser convenience only */ } };
+// Sections whose "More" list the person opened (rarely used pages; lib/menuUse.js decides which).
+const MORE_KEY = "madio.nav.more";
+const readMore = () => { try { const v = JSON.parse(window.localStorage.getItem(MORE_KEY) || "[]"); return Array.isArray(v) ? v : []; } catch { return []; } };
+const writeMore = (v) => { try { window.localStorage.setItem(MORE_KEY, JSON.stringify(v)); } catch { /* a per-browser convenience only */ } };
 
 /** Grouped left navigation. `collapsed` shows icons only (labels become tooltips); a group can be folded, the group of the
  * page you are on never stays folded. Only pages the person may open are listed (same rule as every other shell). */
@@ -27,8 +32,13 @@ export default function ModernSidebar({ collapsed = false, onNavigate, brand }) 
   const sections = useMemo(() => buildSections(makeVisible({ user, canAccess, canOpen, canSeeCost })), [user, canAccess, canOpen, canSeeCost]);
   const current = navItemForPath(pathname);
   const currentSection = current ? sectionOf(current) : "";
+  const [moreOpen, setMoreOpen] = useState(readMore);
+  // Re-read the person's own regular pages as they move around (recordVisit notes each page they open).
+  const regulars = useMemo(() => myRegulars(), [pathname]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { writeClosed(closed); }, [closed]);
+  useEffect(() => { writeMore(moreOpen); }, [moreOpen]);
+  const toggleMore = (id) => setMoreOpen((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...c, id]));
   const canQuickAdd = Boolean(canDo?.("leads", "create"));          // the same right the Leads page needs to add one
   const toggle = (id) => setClosed((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...c, id]));
 
@@ -57,6 +67,9 @@ export default function ModernSidebar({ collapsed = false, onNavigate, brand }) 
         {sections.map((section) => {
           const folded = !collapsed && closed.includes(section.id) && section.id !== currentSection;
           const panel = `nav-${section.id}`;
+          // Everyday pages first; the rest wait under "More" (still found by the search above).
+          const { main, more } = splitEveryday(section.items, { regulars, currentId: current?.id });
+          const showMore = more.length > 0 && moreOpen.includes(section.id);
           return (
             <div key={section.id} className="pb-1">
               {collapsed ? <div className="mx-3 my-2 border-t border-[var(--color-border)] first:hidden" role="presentation" /> : (
@@ -71,7 +84,7 @@ export default function ModernSidebar({ collapsed = false, onNavigate, brand }) 
                 </button>
               )}
               <ul id={panel} hidden={folded} className="space-y-0.5">
-                {section.items.map((item) => {
+                {(showMore ? section.items : main).map((item) => {
                   const Icon = item.icon || LayoutDashboard;
                   const active = current?.id === item.id;
                   return (
@@ -88,6 +101,15 @@ export default function ModernSidebar({ collapsed = false, onNavigate, brand }) 
                     </li>
                   );
                 })}
+                {more.length > 0 && !collapsed && (
+                  <li>
+                    <button type="button" onClick={() => toggleMore(section.id)} aria-expanded={showMore} data-testid={`modern-nav-more-${section.id}`}
+                            className="touch-target w-full flex items-center gap-3 rounded-[var(--radius-md)] px-3 min-h-[36px] text-xs font-medium text-[var(--color-text-muted)] hover:bg-[var(--color-surface-muted)] hover:text-[var(--color-text)] text-left focus-visible:outline-2 focus-visible:outline-[var(--color-primary)]">
+                      <MoreHorizontal size={16} className="shrink-0" aria-hidden="true" />
+                      <span className="flex-1">{showMore ? "Fewer" : `More (${more.length})`}</span>
+                    </button>
+                  </li>
+                )}
               </ul>
             </div>
           );

@@ -2135,6 +2135,7 @@ ALL_MODULE_IDS = [
     "audit-trail", "data-health", "discussions", "record-chain", "data-check", "greetings",
     "whatsapp", "staff-import", "approvals",
     "promoter-meetings",   # docs/PROMOTER_MEETINGS.md: promoters only (admin / Partner analytics), not a Role grant
+    "email-campaigns",     # docs/EMAIL_CAMPAIGNS.md: admin and promoters only, not a Role grant
 ]
 
 # Entity/branding config layered onto a tenant doc — additive fields, not a
@@ -2156,7 +2157,7 @@ RETIRED_MODULE_IDS = {"requirements", "configurator"}
 MODULES_ADDED_AFTER_TRACKING = ("calls", "analytics", "expenses", "pnl", "flows", "go-live",
                                 "audit-trail", "data-health", "discussions", "record-chain", "forms",
                                 "data-check", "greetings", "whatsapp", "staff-import", "approvals",
-                                "promoter-meetings")
+                                "promoter-meetings", "email-campaigns")
 MODULES_BEFORE_SEEN_TRACKING = [m for m in ALL_MODULE_IDS if m not in MODULES_ADDED_AFTER_TRACKING]
 
 
@@ -8016,7 +8017,8 @@ async def purchase_order_receive_plan(po_id: str, user: dict = Depends(get_curre
     received = _po_received(po)
     units = lc.po_landing_units(po)
     items = await db.inventory.find(tenancy.scope({}, "inventory", user),
-                                    {"_id": 0, "id": 1, "sku": 1, "name": 1, "model_no": 1, "qty": 1}).to_list(50000)
+                                    {"_id": 0, "id": 1, "sku": 1, "name": 1, "model_no": 1, "qty": 1, "unit": 1,
+                                     "division": 1}).to_list(50000)
     by_sku = {str(i.get("sku") or "").lower(): i for i in items}
     by_model: dict = {}
     for i in items:
@@ -8024,6 +8026,9 @@ async def purchase_order_receive_plan(po_id: str, user: dict = Depends(get_curre
             by_model.setdefault(picmod.name_key(i["model_no"]), []).append(i)
     cats = (await _picklists(user)).get("inventory_categories", {}).get("values") or []
     division = po.get("division") or "Furniture"
+    # The same name in the PO's division (MAP materials have no model numbers: "White Plaster 25kg" is matched by name).
+    by_name = {picmod.name_key(i.get("name")): i for i in items
+               if i.get("name") and (i.get("division") or "Furniture") == division}
     markup = await _catalogue_markup(division, user)
     series, taken = await _division_sku_seed(division, user)
     see_cost = _can_see_cost_prices(user)
@@ -8045,15 +8050,20 @@ async def purchase_order_receive_plan(po_id: str, user: dict = Depends(get_curre
             taken.add(sku)
             series = sku
         match = (by_model.get(picmod.name_key(sug.get("model_no"))) or [None])[0] if sug.get("model_no") else None
+        if not match and not line.get("is_charge"):
+            match = by_name.get(picmod.name_key(sug.get("name"))) or by_name.get(picmod.name_key(line.get("description")))
+        per_unit = _po_per_unit(line.get("per_unit"))
         row = {"index": idx, "description": line.get("description", ""), "qty": lc.money(line.get("qty")),
                "is_charge": bool(line.get("is_charge")),
                "received": lc.money(received[idx]), "remaining": max(remaining, 0), "unit": line.get("unit") or "",
+               "per_unit": per_unit, "stock_unit": line.get("stock_unit") or (linked or {}).get("unit") or "",
                "thumb": line.get("thumb") or "", "picture_id": line.get("picture_id") or "",
                "linked": {"id": linked["id"], "sku": linked["sku"], "name": linked.get("name", ""),
-                          "qty": linked.get("qty", 0)} if linked else None,
-               "match": {"id": match["id"], "sku": match["sku"], "name": match.get("name", "")} if match else None,
+                          "qty": linked.get("qty", 0), "unit": linked.get("unit") or ""} if linked else None,
+               "match": {"id": match["id"], "sku": match["sku"], "name": match.get("name", ""),
+                         "unit": match.get("unit") or ""} if match else None,
                "new_item": {**sug, "sku": sku, "category": cat,
-                            "mrp": float(math.ceil(landing * markup / 100) * 100) if markup and landing else 0.0}}
+                            "mrp": _mrp_from_landing(landing / per_unit, markup) if markup and landing else 0.0}}
         if see_cost:
             row["landing_cost"] = landing
         out.append(row)
@@ -8061,7 +8071,8 @@ async def purchase_order_receive_plan(po_id: str, user: dict = Depends(get_curre
             "billing_pct": po.get("billing_pct") or 100 if see_cost else None, "markup": markup,
             "spread_total": lc.po_spread_pool(po) if see_cost else None,
             "cost_split": (po.get("cost_split") or "value") if see_cost else None,
-            "categories": cats, "lines": out, **(await _receive_sites(po, user))}
+            "categories": cats, "lines": out, "loaded_by_invoice": _po_material_lock(po),
+            **(await _receive_sites(po, user))}
 
 
 async def _receive_sites(po: dict, user: dict) -> dict:
@@ -8073,6 +8084,19 @@ async def _receive_sites(po: dict, user: dict) -> dict:
 
 
 STOCK_MARKUP_MIN, STOCK_MARKUP_MAX = 1.0, 20.0
+PER_UNIT_MAX = 100000.0
+
+
+def _po_per_unit(value) -> float:
+    """Stock units in one ordered unit ("1 box = 12 pcs", "1 tonne = 40 bags of 25 kg"): 1 when not set."""
+    v = lc.money(value)
+    return v if 0 < v <= PER_UNIT_MAX else 1.0
+
+
+def _po_material_lock(po: dict) -> str:
+    """The MAP material receipt(s) that loaded this PO's goods from the vendor's invoice ("" when none): the goods are
+    in stock already, so Receive goods on the PO would count them twice (docs/PURCHASE_RECEIPT.md)."""
+    return ", ".join(r.get("receipt_no") or "" for r in po.get("material_receipts") or [])
 
 
 def _mrp_from_landing(landing: float, markup: float) -> float:
@@ -8160,6 +8184,10 @@ async def purchase_order_receive(po_id: str, payload: dict, user: dict = Depends
         raise HTTPException(status_code=400, detail="Only an issued purchase order can be received")
     if po.get("approval") == "pending":
         raise HTTPException(status_code=400, detail="This purchase order is still pending approval")
+    if _po_material_lock(po):
+        raise HTTPException(status_code=409, detail=f"This PO's goods were loaded into stock from the vendor's invoice "
+                                                    f"({_po_material_lock(po)} in Materials). Receiving them here as "
+                                                    f"well would count them twice.")
 
     lines = [dict(ln) for ln in po.get("line_items") or []]
     received = _po_received(po)
@@ -8171,6 +8199,7 @@ async def purchase_order_receive(po_id: str, payload: dict, user: dict = Depends
     site = await _named_site(payload.get("site_id") or po.get("receive_site_id"), user, sites)
     warehouse = str(payload.get("warehouse") or (site["name"] if len(sites) > 1 else "Main"))
     typed_markup = _stock_markup(payload.get("markup"))
+    reprice = bool(payload.get("reprice_existing")) and typed_markup is not None
     # GRN (docs/HYBRID_FULFILMENT.md): the vendor's invoice number and, per line, the real unit price (cost viewers).
     vendor_invoice_no = str(payload.get("vendor_invoice_no") or "").strip()[:60]
     bill_date = _canon_date(payload.get("bill_date"), "bill_date") if payload.get("bill_date") else lc.today_iso()
@@ -8190,6 +8219,9 @@ async def purchase_order_receive(po_id: str, payload: dict, user: dict = Depends
                                 detail=f"Cannot receive {qty} on line {idx}: only {remaining} remaining")
         if lc.money(entry.get("actual_unit_cost")) < 0:
             raise HTTPException(status_code=400, detail=f"Line {idx + 1}: the actual cost can't be negative")
+        if entry.get("per_unit") not in (None, "") and not 0 < lc.money(entry.get("per_unit")) <= PER_UNIT_MAX:
+            raise HTTPException(status_code=400, detail=f"Line {idx + 1}: stock units per ordered unit must be "
+                                                        f"more than 0 and at most {PER_UNIT_MAX:g}")
         target = None
         if not line.get("sku") and entry.get("item_id"):
             target = await db.inventory.find_one(tenancy.scope({"id": str(entry["item_id"])}, "inventory", user),
@@ -8205,22 +8237,36 @@ async def purchase_order_receive(po_id: str, payload: dict, user: dict = Depends
     if len(new_skus) != len(set(new_skus)):
         raise HTTPException(status_code=400, detail="Two new items have the same code")
 
-    created = []
+    created, made_now = [], set()
     for idx, qty, entry, target in plan:
         line = lines[idx]
+        # Unit conversion: ordered in boxes / tonnes, stocked in pieces / bags. Kept on the line for later receipts.
+        if entry.get("per_unit") not in (None, ""):
+            line["per_unit"] = _po_per_unit(entry.get("per_unit"))
+        if str(entry.get("stock_unit") or "").strip():
+            line["stock_unit"] = str(entry["stock_unit"]).strip()[:12]
+        per_unit = _po_per_unit(line.get("per_unit"))
         if not line.get("sku"):
             if target:
                 line["sku"] = target["sku"]
             elif isinstance(entry.get("new_item"), dict):
-                item = await _stock_item_from_po(po, line, {**entry["new_item"], "markup": typed_markup}, user, units[idx])
+                item_line = {**line, "unit": line.get("stock_unit") or line.get("unit")}
+                item = await _stock_item_from_po(po, item_line, {**entry["new_item"], "markup": typed_markup}, user,
+                                                 round(units[idx] / per_unit, 2))
                 line["sku"] = item["sku"]
+                made_now.add(item["sku"])
                 created.append({"id": item["id"], "sku": item["sku"], "name": item.get("name", "")})
 
     existing_moves = await db.stock_movements.find(
         tenancy.scope({}, "stock_movements", user), {"movement_no": 1, "_id": 0}).to_list(5000)
-    received_now = []
+    received_now, repriced = [], []
+    running: dict = {}                    # sku -> (qty, cost) as this receipt tops it up, line after line
     for idx, qty, entry, target in plan:
         line = lines[idx]
+        per_unit = _po_per_unit(line.get("per_unit"))
+        stock_qty = round(qty * per_unit, 3)
+        stock_unit = line.get("stock_unit") or line.get("unit") or "pc"
+        landing_su = round(units[idx] / per_unit, 2) if units[idx] else 0.0
         actual = round(lc.money(entry.get("actual_unit_cost")), 2) if see_cost else 0.0
         if actual > 0:
             line["actual_unit_cost"] = ffl.weighted_cost(received[idx], line.get("actual_unit_cost") or line.get("rate"),
@@ -8236,20 +8282,23 @@ async def purchase_order_receive(po_id: str, payload: dict, user: dict = Depends
             "id": new_id(), "created_at": now_iso(),
             "movement_no": lc.next_movement_id(existing_moves),
             "date": lc.today_iso(), "type": "Receipt",
-            "product_id": line.get("sku") or "", "qty": qty, "unit": line.get("unit") or "pc",
-            "warehouse": warehouse, "to_warehouse": "", "site_id": site["id"],
-            "source_doc": po.get("po_no", ""), "reason": f"GRN against {po.get('po_no', '')}",
+            "product_id": line.get("sku") or "", "qty": stock_qty, "unit": stock_unit,
+            "warehouse": warehouse, "to_warehouse": "", "site_id": site["id"], "unit_cost": landing_su,
+            "source_doc": po.get("po_no", ""), "reason": f"GRN against {po.get('po_no', '')}"
+                                                        + (f" ({qty:g} × {per_unit:g})" if per_unit != 1 else ""),
             "by_user": user.get("name", ""),
             "purchase_order_id": po_id, "sale_id": po.get("sale_id", ""),
             "project_id": po.get("project_id", ""), "customer_id": po.get("customer_id", ""),
         }
+        await _receipt_landing_cost(line["sku"], stock_qty, landing_su, typed_markup if reprice else None,
+                                    line["sku"] in made_now, running, repriced, user)
         await _post_stock_move(move, user)
         existing_moves.append({"movement_no": move["movement_no"]})
         received[idx] += qty
         if for_order:
             # Received into a stock item but bought for this order: held for it at once, so it isn't free to sell.
-            await _post_stock_move({"type": "Reservation", "product_id": line["sku"], "qty": qty,
-                                    "unit": line.get("unit") or "pc", "warehouse": warehouse,
+            await _post_stock_move({"type": "Reservation", "product_id": line["sku"], "qty": stock_qty,
+                                    "unit": stock_unit, "warehouse": warehouse,
                                     "source_doc": po.get("po_no", ""), "ref_sale_id": po["sale_id"],
                                     "reason": f"Bought for the order on {po.get('po_no', '')}"}, user)
 
@@ -8271,7 +8320,38 @@ async def purchase_order_receive(po_id: str, payload: dict, user: dict = Depends
     if not see_cost:
         fulfilled = [{k: v for k, v in f.items() if k in ("sales_order_item_id", "received_qty")} for f in fulfilled]
     return {**redact_purchase_order(out, user), "created_items": created, "order_lines": fulfilled,
+            "repriced_items": repriced if see_cost else [{"sku": r["sku"], "mrp": r["mrp"]} for r in repriced],
             "vendor_bill": {"id": bill["id"], "vendor_invoice_no": bill["vendor_invoice_no"]} if bill else None}
+
+
+async def _receipt_landing_cost(sku: str, qty_in: float, landing: float, markup: Optional[float], new: bool,
+                                running: dict, repriced: list, user: dict) -> None:
+    """An item topped up by a receipt: its landing cost moves to the average of what was on hand and what came in
+    (as MAP material receipts do), so margins and stock value follow what the stock really cost. With a multiplier
+    typed and "re-price" ticked, its MRP becomes landing × multiplier (rounded up to the next hundred). A new item
+    made by this receipt already carries this landing cost and price."""
+    if new or not sku or qty_in <= 0 or landing <= 0:
+        return
+    owned = tenancy.scope({"sku": sku}, "inventory", user)
+    item = await db.inventory.find_one(owned, {"_id": 0, "id": 1, "sku": 1, "qty": 1, "cost": 1, "mrp": 1})
+    if not item:
+        return
+    have_qty, have_cost = running.get(sku, (item.get("qty"), item.get("cost")))
+    cost = material_stock.average_cost(have_qty, have_cost, qty_in, landing)
+    running[sku] = (lc.money(have_qty) + qty_in, cost)
+    upd = {"cost": cost, "updated_at": now_iso()}
+    mrp = lc.money(item.get("mrp"))
+    if markup:
+        new_mrp = _mrp_from_landing(cost, markup)
+        if new_mrp and abs(new_mrp - mrp) >= 0.5:
+            upd["mrp"] = new_mrp
+            repriced.append({"sku": sku, "mrp_before": mrp, "mrp": new_mrp, "cost": cost})
+            mrp = new_mrp
+    upd["margin"] = material_stock.margin_pct(mrp, cost)
+    await db.inventory.update_one(owned, {"$set": upd})
+    if "mrp" in upd:
+        await record_activity("inventory", item["id"], "update", user, before={"mrp": item.get("mrp")},
+                              after={"mrp": upd["mrp"]}, note=f"Re-priced on receipt: landing × {markup:g}")
 
 
 def _sniff_document(raw: bytes) -> str:
@@ -8651,6 +8731,7 @@ class MaterialReceiptApply(BaseModel):
     invoice_date: str = Field("", max_length=10)
     po_id: str = Field("", max_length=64)
     po_reference: str = Field("", max_length=40)
+    po_complete: bool = False                           # this invoice brings in the rest of the PO: mark it Received
     invoice_total: Optional[float] = None               # the total printed on the invoice (with GST and rounding)
     markup: Optional[float] = None
     warehouse: str = Field("Main", max_length=60)
@@ -8794,7 +8875,15 @@ async def material_receipt_save(payload: MaterialReceiptApply, user: dict = Depe
     po = None
     if payload.po_id:
         po = await db.purchase_orders.find_one(tenancy.scope({"id": payload.po_id}, "purchase_orders", user),
-                                               {"_id": 0, "id": 1, "po_no": 1, "project_id": 1})
+                                               {"_id": 0, "id": 1, "po_no": 1, "project_id": 1, "status": 1,
+                                                "received_qty": 1, "line_items": 1})
+        if po and po.get("status") not in ("Issued", "Received"):
+            raise HTTPException(status_code=400, detail=f"Purchase order {po.get('po_no')} is {po.get('status')}: "
+                                                        f"only an issued PO can be received.")
+        if po and any(lc.money(q) > 0 for q in po.get("received_qty") or []) and not po.get("material_receipts"):
+            raise HTTPException(status_code=409, detail=f"Some of purchase order {po.get('po_no')} was already "
+                                                        f"received with Receive goods. Load the rest there, or "
+                                                        f"save this invoice without the PO.")
     doc = None
     if payload.draft_id:
         doc = await db.documents.find_one(tenancy.scope({"id": payload.draft_id, "entity_type": "material_receipt",
@@ -8831,12 +8920,64 @@ async def material_receipt_save(payload: MaterialReceiptApply, user: dict = Depe
                "note": payload.note.strip(), "created_at": now_iso(), "created_by": user.get("name", "")}
         stamp_fy(rec, "material_receipts")
         await db.material_receipts.insert_one(tenancy.stamp(dict(rec), "material_receipts", user))
+        if po:
+            await _po_after_material_receipt(po, rec, payload.po_complete, user)
     if doc:
         await db.documents.update_one(tenancy.scope({"id": doc["id"]}, "documents", user),
                                       {"$set": {"entity_id": rid, "caption": f"Vendor invoice {invoice_no} ({rec['receipt_no']})"}})
     await _audit("material_receipt", user, f"{rec['receipt_no']}: invoice {invoice_no} from {vendor_name or '-'}, "
                                            f"{len(got['lines'])} lines, {len(got['created'])} new items")
     return _material_receipt_view(rec, _can_see_cost_prices(user))
+
+
+async def _po_after_material_receipt(po: dict, rec: dict, complete: bool, user: dict) -> None:
+    """A vendor invoice loaded against a PO in Materials: the PO remembers it, so Receive goods on the PO is refused
+    (the goods are in stock already) and the PO list shows where its goods went. With `complete`, the invoice brings
+    in the rest of the PO: every line counts as received, the PO is Received and its goods receipt closes, so the PO
+    stops showing as stock on its way."""
+    owned = tenancy.scope({"id": po["id"]}, "purchase_orders", user)
+    upd: dict = {"$push": {"material_receipts": {"id": rec["id"], "receipt_no": rec["receipt_no"],
+                                                 "invoice_no": rec["invoice_no"], "completes": bool(complete)}}}
+    if complete and po.get("status") == "Issued":
+        grn = await db.goods_receipts.find_one(tenancy.scope({"purchase_order_id": po["id"]}, "goods_receipts", user),
+                                               {"_id": 0, "status": 1})
+        upd["$set"] = {"status": "Received",
+                       "received_qty": [lc.money(ln.get("qty")) for ln in po.get("line_items") or []],
+                       "received_before": {"receipt_id": rec["id"], "received_qty": po.get("received_qty") or [],
+                                           "grn_status": (grn or {}).get("status", "")}}
+    await db.purchase_orders.update_one(owned, upd)
+    out = await db.purchase_orders.find_one(owned, {"_id": 0})
+    await record_activity("purchase_order", po["id"], "receive", user,
+                          note=f"Goods loaded from invoice {rec['invoice_no']} ({rec['receipt_no']})"
+                               + (", PO complete" if "$set" in upd else ""))
+    await _sync_grn(out, user)
+
+
+async def _po_after_material_undo(rec: dict, user: dict) -> None:
+    """Undoing a material receipt takes it off its PO; if it was the invoice that completed the PO, the PO goes back
+    to Issued with what was received before, and its goods receipt to where it was."""
+    owned = tenancy.scope({"id": rec["purchase_order_id"]}, "purchase_orders", user)
+    po = await db.purchase_orders.find_one(owned, {"_id": 0})
+    if not po:
+        return
+    upd: dict = {"$pull": {"material_receipts": {"id": rec["id"]}}}
+    before = po.get("received_before") or {}
+    reopened = before.get("receipt_id") == rec["id"] and po.get("status") == "Received"
+    if reopened:
+        upd["$set"] = {"status": "Issued", "received_qty": before.get("received_qty") or []}
+        upd["$unset"] = {"received_before": ""}
+        # No goods receipt before this invoice: the one made when it completed the PO goes back to Expected.
+        back_to = before.get("grn_status") or "Expected"
+        if back_to != "Received":
+            await db.goods_receipts.update_one(
+                tenancy.scope({"purchase_order_id": po["id"], "status": "Received"}, "goods_receipts", user),
+                {"$set": {"status": back_to, "updated_at": now_iso()},
+                 "$unset": {"received_at": "", "received_by": ""}})
+    await db.purchase_orders.update_one(owned, upd)
+    if reopened:
+        await _sync_grn(await db.purchase_orders.find_one(owned, {"_id": 0}), user)
+    await record_activity("purchase_order", po["id"], "update", user,
+                          note=f"Invoice {rec.get('invoice_no', '')} ({rec.get('receipt_no', '')}) undone")
 
 
 @api.get("/material-receipts")
@@ -8900,6 +9041,8 @@ async def material_receipt_undo(receipt_id: str, user: dict = Depends(get_curren
                     "updated_at": now_iso()}})
         await db.material_receipts.update_one(owned, {"$set": {"status": "Undone", "undone_at": now_iso(),
                                                                "undone_by": user.get("name", "")}})
+        if rec.get("purchase_order_id"):
+            await _po_after_material_undo(rec, user)
     await _audit("material_receipt_undo", user, f"{rec.get('receipt_no')}: invoice {rec.get('invoice_no')}")
     return {"ok": True, "id": receipt_id, "status": "Undone"}
 
@@ -18349,7 +18492,7 @@ async def _doc_inbox_settings(user: dict) -> dict:
 
 
 async def _doc_inbox_reads_today(user: dict) -> int:
-    return await db.doc_inbox.count_documents(tenancy.scope({"created_at": {"$gte": lc.today_iso()}}, "doc_inbox", user))
+    return await db.doc_inbox.count_documents(tenancy.scope({"created_at": {"$gte": _ist_day_start_utc()}}, "doc_inbox", user))
 
 
 async def _doc_inbox_suggest(reading: dict, user: dict) -> tuple:
@@ -20564,6 +20707,14 @@ def _ist_today():
     from datetime import datetime as _dt
     from zoneinfo import ZoneInfo
     return _dt.now(ZoneInfo("Asia/Kolkata")).date()
+
+
+def _ist_day_start_utc() -> str:
+    """Today's IST midnight as a UTC ISO timestamp, to compare with stored now_iso() values (UTC). Comparing those
+    with a bare IST date string misses everything saved between midnight and 5:30 AM IST."""
+    from datetime import datetime as _dt, time as _time, timezone as _tz
+    from zoneinfo import ZoneInfo
+    return _dt.combine(_ist_today(), _time(0), tzinfo=ZoneInfo("Asia/Kolkata")).astimezone(_tz.utc).isoformat()
 
 
 async def _navaki_phones(user: dict) -> set:
@@ -26153,8 +26304,16 @@ async def normalize_role(doc: dict, existing: dict | None, user: dict) -> None:
         doc["kind"] = perm.SET_KIND if doc.get("kind") == perm.SET_KIND else perm.ROLE_KIND
     if "special" in doc:
         doc["special"] = [k for k in perm.SPECIAL_ACCESS if k in (doc.get("special") or [])]
+        if perm.is_promoter_role(existing):
+            # The Promoter Role's landing-price and cash switches change only on People & access → Promoter access
+            # (PUT /admin/access/promoter/switches), so editing its modules here never flips them.
+            kept = set(perm.GUARDED_SPECIAL).intersection(existing.get("special") or [])
+            doc["special"] = [k for k in perm.SPECIAL_ACCESS
+                              if (k in doc["special"] and k not in perm.GUARDED_SPECIAL) or k in kept]
     if "screens" in doc:
         doc["screens"] = screens_mod.clean_screens(doc.get("screens"), perm.kind_of(doc if "kind" in doc else existing))
+    if perm.kind_of(doc if "kind" in doc else existing) == perm.SET_KIND and "mobile_tabs" in doc:
+        doc["mobile_tabs"] = []                    # phone tabs belong on the Role, like divisions
     if perm.kind_of(doc if "kind" in doc else existing) == perm.SET_KIND and doc.get("divisions"):
         raise HTTPException(status_code=400, detail="Divisions belong on the Role: a permission set only adds access.")
     if "divisions" in doc:
@@ -26310,7 +26469,7 @@ def _ask_caller(request: Request):
 
 
 async def _ask_used_today(user: dict) -> int:
-    start = _ist_today().isoformat()
+    start = _ist_today().isoformat()   # assistant_log "at" is stored as IST wall-clock time
     return await db.assistant_log.count_documents(
         tenancy.scope({"user_id": user.get("id"), "kind": "ask", "at": {"$gte": start}}, "assistant_log", user))
 
@@ -26353,6 +26512,13 @@ async def ask_madio_ask(payload: AskTurn, request: Request, user: dict = Depends
     except po_reader.ReadError as e:
         await _ask_log(user, {"kind": "ask", "question": question[:500], "ok": False, "error": str(e)[:200]})
         return {"reply": str(e), "cards": [], "actions": [], "ai": ask_madio.available()}
+    except Exception as e:  # never a bare 500: say what happened and keep the panel usable
+        logger.exception("Ask MADIO failed")
+        await _ask_log(user, {"kind": "ask", "question": question[:500], "ok": False,
+                              "error": f"{type(e).__name__}: {e}"[:200]})
+        return {"reply": "Ask MADIO hit a problem on our server and couldn't answer. It's been logged for a fix. "
+                         "Meanwhile you can search from the box at the top of the screen.",
+                "cards": [], "actions": [], "ai": ask_madio.available()}
     await _ask_log(user, {"kind": "ask", "question": question[:500], "ok": True, "tools": out["tools"][:20],
                           "proposed": [f"{a['op']} {a['entity']}" for a in out["actions"]],
                           "tokens_in": out["tokens_in"], "tokens_out": out["tokens_out"], "model": out["model"],
@@ -28158,7 +28324,15 @@ async def quote_context(quote_id: str, user: dict = Depends(get_current_user)):
                    "open_in_division": sum(1 for r in open_rows if lc.deal_key(r) == lc.deal_key(q)),
                    "division": q.get("division") or "", "primary_id": effective}
     insight = await _quote_insight(q, customer, sale, user)
-    return {**view, "sale": sale or None, "primary": primary, **insight,
+    copied_from = None
+    if q.get("copied_from_id"):
+        # The quotation this one was copied from: opened when the person may open it, else just its number.
+        try:
+            orig = await _quote_or_404(q["copied_from_id"], user)
+            copied_from = {"id": orig["id"], "quote_no": orig.get("quote_no", ""), "customer": orig.get("customer", "")}
+        except HTTPException:
+            copied_from = {"id": "", "quote_no": q.get("copied_from_no", ""), "customer": ""}
+    return {**view, "sale": sale or None, "primary": primary, **insight, "copied_from": copied_from,
             "customer": customer, "records": records, "deal": deal,
             "reference_link": reference_link, "trace": trace,
             "totals_by_kind": {k: len(v) for k, v in records.items()},
@@ -29213,6 +29387,122 @@ async def quote_revise(quote_id: str, user: dict = Depends(get_current_user)):
     out["derived_status"] = lc.quote_status(out)
     await record_activity("quote", quote_id, "revise", user,
                           before={"version": cur}, after={"version": new_version})
+    return out
+
+
+# ── Copy a quotation (docs/QUOTATIONS.md "Copying a quotation") ──
+# Salesforce's Clone with related and Dynamics 365's Copy quote: a new quotation that starts from an existing one, with
+# its own number, today's date and its own validity. Revise stays the way to change an offer already sent (same number,
+# next version). The copy takes the lines (pictures, specs, discounts, sizes) and the pricing set-up; it takes nothing
+# that belongs to the old deal's history: no order, payments, approval, follow-ups, shares, files or versions. It keeps a
+# "copied from" link back. Stock limits apply as on any new quotation, and only selling figures leave the route.
+QUOTE_COPY_KEEP = ("division", "mode", "remarks", "terms", "tax_pct", "discount", "transport", "extra", "print_layout",
+                   "template_id", "layout_config", "sections", "line_items")
+# Who it is for: kept for the same customer, taken from the other customer's card otherwise.
+QUOTE_COPY_CUSTOMER = ("customer_id", "contact_id", "customer", "phone", "reference", "reference_type", "reference_id",
+                       "architect_id", "architect_name", "gst_type", "gstin", "gst_legal_name", "place_of_supply",
+                       "is_igst")
+# The deal it sits in: kept only while the copy is another option for the same open deal (same customer, no order yet).
+QUOTE_COPY_DEAL = ("lead_id", "project_id")
+# Set by Save totals only (normalize_quote_template drops them from a create), so written straight after the copy is made.
+QUOTE_COPY_PRICING = ("discount_pct", "deal_price", "deal_price_basis")
+# A line's own bookkeeping that a copy starts afresh; the site links (a D&W opening, a finish selection) stay only in the
+# same deal, since another customer's or another order's openings are not these.
+QUOTE_COPY_LINE_DROP = ("_id", "tenant_id", "id", "quote_id", "version", "created_at", "updated_at", "origin_line_id",
+                        "hand_code")
+QUOTE_COPY_SITE_LINKS = ("opening_id", "finish_selection_id")
+
+
+async def _copy_target_customer(customer_id: str, user: dict) -> dict:
+    """The other customer a copy is for, from this company's customers (another company's id reads as not found)."""
+    cust = await db.customers.find_one(tenancy.scope({"id": customer_id}, "customers", user),
+                                       {"_id": 0, "id": 1, "name": 1, "phone": 1, "company": 1})
+    if not cust:
+        raise HTTPException(status_code=404, detail="That customer isn't here. Pick one from the list.")
+    return cust
+
+
+def _copy_quote_fields(src: dict, other_customer: dict | None, same_deal: bool) -> dict:
+    """What the new quotation is made with: the offer's shape, who it is for and (in the same deal) where it sits."""
+    base = {k: copy.deepcopy(src[k]) for k in QUOTE_COPY_KEEP if src.get(k) not in (None, "")}
+    if other_customer is None:
+        base.update({k: src[k] for k in QUOTE_COPY_CUSTOMER if src.get(k) not in (None, "")})
+        if same_deal:
+            base.update({k: src[k] for k in QUOTE_COPY_DEAL if src.get(k)})
+    else:
+        base.update({"customer_id": other_customer["id"],
+                     "customer": other_customer.get("name") or other_customer.get("company") or "",
+                     "phone": other_customer.get("phone") or ""})
+    base["date"] = lc.today_iso()
+    base.setdefault("customer", src.get("customer") or "")
+    return base
+
+
+def _copy_quote_line(line: dict, quote_id: str, same_deal: bool, created_at: str) -> dict:
+    out = {k: copy.deepcopy(v) for k, v in line.items() if k not in QUOTE_COPY_LINE_DROP}
+    if not same_deal:
+        for k in QUOTE_COPY_SITE_LINKS:
+            out.pop(k, None)
+    out.update({"id": new_id(), "quote_id": quote_id, "version": 1, "created_at": created_at})
+    return out
+
+
+@api.post("/quotes/{quote_id}/copy")
+async def quote_copy(quote_id: str, payload: dict | None = None, user: dict = Depends(get_current_user)):
+    """Start a new quotation from this one (docs/QUOTATIONS.md "Copying a quotation").
+
+    Body (optional): `customer_id` — make the copy for another customer; left out, it is for the same one. Needs the
+    quotation's view grant and the quotes create grant in its division. The copy is the caller's (Prepared by), dated
+    today, with the division's validity, stage back to the start, unapproved (its discount is checked again), and
+    `copied_from_id` / `copied_from_no` pointing back. Its stock lines are checked against what is free before anything
+    is written."""
+    src = await _quote_or_404(quote_id, user, "view")
+    await _require_permission("quotes", "create", user)
+    wanted = str((payload or {}).get("customer_id") or "").strip()
+    other = await _copy_target_customer(wanted, user) \
+        if wanted and wanted != str(src.get("customer_id") or "") else None
+    won = await _quote_sale(quote_id, user)
+    same_deal = other is None and not won           # another option on the same open deal
+
+    version = int(src.get("version") or 1)
+    lines = [l for l in await _quote_lines(quote_id, user) if int(l.get("version") or 1) == version]
+    if not src.get("sections"):
+        await _refuse_quote_over_stock(lines, [], src.get("division", ""), user)
+
+    made = await _QUOTE_CRUD["create"](QuoteCreate(**_copy_quote_fields(src, other, same_deal)), user=user)
+    new_qid = made["id"]
+    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+    start = _dt.now(_tz.utc)      # one microsecond apart, so the copy lists its lines in the same order
+    copies = [_copy_quote_line(l, new_qid, same_deal, (start + _td(microseconds=i)).isoformat())
+              for i, l in enumerate(lines)]
+    for c in copies:
+        tenancy.stamp(c, "quote_lines", user)
+    if copies:
+        await db.quote_lines.insert_many(copies)
+    costing = await _quote_costing(quote_id, user)
+    if costing.get("markup"):
+        await _save_costing(new_qid, user, {"markup": costing["markup"]})   # how its vendor rates are marked up
+    owned = tenancy.scope({"id": new_qid}, "quotes", user)
+    await db.quotes.update_one(owned, {"$set": {
+        **{k: src[k] for k in QUOTE_COPY_PRICING if src.get(k) not in (None, "")},
+        "priced_by_lines": bool(src.get("priced_by_lines") or copies),
+        "copied_from_id": quote_id, "copied_from_no": src.get("quote_no", ""),
+    }})
+    out = await _refresh_quote_totals(new_qid, user) or await db.quotes.find_one(owned, {"_id": 0})
+    await _sync_quote_opportunity(out, user)
+    src_no, new_no = src.get("quote_no", ""), out.get("quote_no", "")
+    who = f" for {out.get('customer')}" if other else ""
+    await record_activity("quote", new_qid, "copy", user, after={"copied_from_id": quote_id, "copied_from_no": src_no},
+                          note=f"Copied from {src_no}{who} ({len(copies)} line{'s' if len(copies) != 1 else ''})")
+    await record_activity("quote", quote_id, "copied_to", user, after={"copy_id": new_qid, "copy_no": new_no},
+                          note=f"Copied to {new_no}{who}")
+    for qid, text in ((new_qid, f"Copied from {src_no}{who}"), (quote_id, f"Copied to {new_no}{who}")):
+        # On each quotation's Activity timeline (log kind "copy"; not follow-up: operations.NOT_ACTIVITY_KINDS).
+        await db.quotes.update_one(tenancy.scope({"id": qid}, "quotes", user), {"$push": {"log": {
+            "at": now_iso(), "by": user.get("name", ""), "by_id": user.get("id", ""), "text": text, "kind": "copy"}}})
+    out = await db.quotes.find_one(owned, {"_id": 0})
+    out["derived_status"] = lc.quote_status(out)
+    out["copied_lines"] = len(copies)
     return out
 
 
@@ -32810,11 +33100,26 @@ async def commit_vendor_import(import_id: str, payload: dict, user: dict = Depen
                          "source_page": c.get("page"), "_match_id": (c.get("match") or {}).get("id"),
                          # The size is part of the specification: a new one comes with it.
                          "_given": set(row) | ({"dimensions"} if "features" in row else set())})
-    keys = [vcat.match_key(vendor["id"], p.get("vendor_item_code"), p["name"]) for p in prepared]
-    if len(set(keys)) != len(keys):
-        dup = prepared[next(i for i, k in enumerate(keys) if keys.index(k) != i)]
-        raise HTTPException(status_code=400, detail=f"“{dup['name']}” is in the list twice; give one a different "
-                                                    "name or vendor code")
+    # Two products read with the same name and no vendor code (a brochure's
+    # variants, or a name the reader cut short) are told apart, not refused:
+    # the later ones become "Name (2)", "Name (3)". The order follows the
+    # brochure, so re-importing it finds the same products again. Two rows
+    # with the same vendor code are still a real clash.
+    keys, renamed = [], []
+    for p in prepared:
+        key = vcat.match_key(vendor["id"], p.get("vendor_item_code"), p["name"])
+        if key in keys and not p.get("vendor_item_code"):
+            base, n = p["name"], 2
+            while key in keys:
+                suffix = f" ({n})"
+                p["name"] = base[:120 - len(suffix)].rstrip() + suffix
+                key = vcat.match_key(vendor["id"], "", p["name"])
+                n += 1
+            renamed.append(p["name"])
+        elif key in keys:
+            raise HTTPException(status_code=400, detail=f"Vendor code “{p['vendor_item_code']}” is in the list "
+                                                        "twice; give one a different vendor code")
+        keys.append(key)
     now = now_iso()
     created, updated = [], []
     by_id = {v["id"]: v for v in existing.values()}
@@ -32876,7 +33181,7 @@ async def commit_vendor_import(import_id: str, payload: dict, user: dict = Depen
                           note=f"Virtual catalogue: {len(created)} added, {len(updated)} updated from {imp.get('file_name', '')}")
     light = lambda d: _redact_virtual({k: v for k, v in d.items() if k != "images"}, user)  # noqa: E731
     await _auto_combos_soon(user)        # the self-building flat combos read the new products on the next look
-    return {"created": len(created), "updated": len(updated),
+    return {"created": len(created), "updated": len(updated), "renamed": renamed,
             "items": [light(d) for d in created] + [light(d) for d in updated]}
 
 
@@ -36596,6 +36901,784 @@ async def _maybe_run_wa_broadcasts() -> None:
         logger.exception("WhatsApp broadcast check failed")
 
 
+# ═════════════ Email campaigns to architects, designers and builders (email_campaigns.py, brevo_client.py) ═════════════
+# docs/EMAIL_CAMPAIGNS.md. Sent through Brevo's marketing campaigns, so Brevo adds the unsubscribe link and keeps its own
+# blocklist; the CRM keeps who got what, its own opt-out list and the daily limit. Off until BREVO_API_KEY and
+# BREVO_SENDER_EMAIL are set. Who may: admin and promoters (_is_promoter) prepare and send; settings are admin only.
+# Nothing priced leaves the CRM: the email is only what a promoter typed (email_campaigns.problems refuses words about
+# landing prices, costs, margins and cash) plus each person's first name.
+import email_campaigns as emc
+import brevo_client as brevo
+
+EMAIL_SETTINGS_KEY = "email_marketing"
+_EMAIL_RUNS: set = set()
+_EMAIL_TASKS: set = set()
+EMAIL_CAMPAIGN_LEAN = {"_id": 0}
+
+
+def _email_require(user: dict) -> None:
+    if not _is_promoter(user):
+        raise HTTPException(status_code=403, detail="Email campaigns are open to the admin and promoters only")
+
+
+async def _email_settings(user: dict) -> dict:
+    s = await _wa_setting(EMAIL_SETTINGS_KEY, user)
+    return {"daily_cap": int(s.get("daily_cap") or emc.DEFAULT_DAILY_CAP),
+            "allow_customers": bool(s.get("allow_customers")),
+            "footer_address": s.get("footer_address") or "",
+            "company": s.get("company") or "MADIO",
+            "brevo_folder_id": s.get("brevo_folder_id")}
+
+
+def _email_today() -> str:
+    return _ist_today().isoformat()
+
+
+async def _email_sent_today(user: dict) -> int:
+    """Emails handed to Brevo today (India time), test sends included, across this company."""
+    return await db.email_campaign_recipients.count_documents(
+        tenancy.scope({"sent_on": _email_today()}, "email_campaign_recipients", user)) + \
+        await db.email_test_sends.count_documents(tenancy.scope({"sent_on": _email_today()}, "email_test_sends", user))
+
+
+async def _email_optout_set(user: dict) -> set:
+    rows = await db.email_optouts.find(tenancy.scope({}, "email_optouts", user), {"_id": 0, "email": 1}).to_list(50000)
+    return {r["email"] for r in rows}
+
+
+async def _email_audience_rows(audience: dict, user: dict) -> dict:
+    a = emc.clean_audience(audience)
+    rows: dict = {}
+    fields = {"_id": 0, "id": 1, "name": 1, "firm": 1, "type": 1, "location": 1, "city": 1, "email": 1}
+    if "architects" in a["sources"]:
+        rows["architects"] = await db.architects.find(tenancy.scope({}, "architects", user), fields).to_list(20000)
+    if "customers" in a["sources"]:
+        q = {"division": {"$in": a["divisions"]}} if a["divisions"] else {}
+        rows["customers"] = await db.customers.find(tenancy.scope(q, "customers", user), fields).to_list(20000)
+    if "leads" in a["sources"]:
+        q: dict = {}
+        if a["divisions"]:
+            q["division"] = {"$in": a["divisions"]}
+        if a["lead_stages"]:
+            q["stage"] = {"$in": a["lead_stages"]}
+        rows["leads"] = await db.leads.find(tenancy.scope(q, "leads", user), fields).to_list(20000)
+    return rows
+
+
+async def _email_build_audience(audience: dict, user: dict) -> tuple:
+    settings = await _email_settings(user)
+    rows = await _email_audience_rows(audience, user)
+    return emc.shape_recipients(rows, audience, await _email_optout_set(user), settings["allow_customers"])
+
+
+# ── kit cards ──
+# A kit card shows one Published kit; its button opens the reader's own architect portal link (`studio_partner_links`)
+# at that kit, so Brevo's click report says which architect opened which kit. The picture comes from a public,
+# signed address on this server (mail apps load pictures without signing in), sized for email.
+EMAIL_PORTAL_LINK_DAYS = 90
+
+
+def _email_portal_base() -> str:
+    """The CRM's web address that architect portal links start with (PUBLIC_APP_URL), or ""."""
+    return price_tags.clean_link_base(os.environ.get("PUBLIC_APP_URL", ""))
+
+
+def _email_api_base() -> str:
+    """This server's own public address, for kit pictures in email: PUBLIC_API_URL, else Render's own."""
+    for key in ("PUBLIC_API_URL", "RENDER_EXTERNAL_URL"):
+        base = price_tags.clean_link_base(os.environ.get(key, ""))
+        if base.startswith("https://"):
+            return base
+    return ""
+
+
+def _email_kit_sig(tenant_id: str, kit_id: str) -> str:
+    msg = f"email-kit-picture:{tenant_id}:{kit_id}".encode()
+    return hmac.new(auth_mod._secret().encode(), msg, hashlib.sha256).hexdigest()[:32]
+
+
+def _email_kit_picture_url(tenant_id: str, kit_id: str) -> str:
+    base = _email_api_base()
+    if not base:
+        return ""
+    return f"{base}/api/public/email/kit-picture/{tenant_id}/{kit_id}/{_email_kit_sig(tenant_id, kit_id)}.jpg"
+
+
+async def _email_kit_cover(kit: dict, user: dict, *, images: bool = False) -> tuple:
+    """(price card without cost, the product shown on the card) for a kit's default pieces."""
+    slots = kit.get("slots") or []
+    prods = await _studio_products(skits.skus_of(slots), user, images=images)
+    try:
+        chosen = skits.choose(slots, {}, [])
+    except skits.KitError:
+        return None, None
+    card = skits.strip_cost(skits.price_card(kit, chosen, prods, await _kit_settings(user)))
+    first = None
+    for _, sku in chosen:
+        p = prods.get(sku)
+        if p and (sportal.pictures_of(p) or _studio_thumb(p, tenancy.tenant_of(user) or "")):
+            first = p
+            break
+    return card, first
+
+
+async def _email_kits(campaign: dict, user: dict, *, preview: bool = False) -> dict:
+    """kit id -> what its card may show, for each Published kit the campaign's cards name. In a preview the
+    picture is the small thumbnail (so it shows even before the server's public address is set)."""
+    ids = emc.kit_ids(campaign)
+    if not ids:
+        return {}
+    rows = await db.studio_kits.find(tenancy.scope({"id": {"$in": ids}, "status": "Published"}, "studio_kits", user),
+                                     {"_id": 0}).to_list(len(ids))
+    tid = tenancy.tenant_of(user) or ""
+    out = {}
+    for k in rows:
+        card, first = await _email_kit_cover(k, user)
+        pic = ""
+        if first:
+            pic = _studio_thumb(first, tid) if preview else _email_kit_picture_url(tid, k["id"])
+        out[k["id"]] = emc.email_kit(k, card, pic)
+    return out
+
+
+async def _email_problems(doc: dict, user: dict, kits: Optional[dict] = None) -> list:
+    if not emc.has_kits(doc):
+        return emc.problems(doc)
+    if kits is None:
+        kits = await _email_kits(doc, user)
+    return emc.problems(doc, kits, _email_portal_base())
+
+
+async def _email_portal_links(recipients: list, user: dict, *, make: bool) -> tuple:
+    """architect id -> portal address, and how many architects needed a new link. With `make`, a missing link
+    is made (90 days, the usual referral share) exactly as a staff member would make one on the architect's page."""
+    base = _email_portal_base()
+    ids = list(dict.fromkeys(r.get("ref_id") for r in recipients if r.get("source") == "architects" and r.get("ref_id")))
+    links = await db.studio_partner_links.find(tenancy.scope({"architect_id": {"$in": ids}, "revoked": False},
+                                                             "studio_partner_links", user), {"_id": 0}) \
+        .sort("created_at", -1).to_list(len(ids) * 5 + 10)
+    have: dict = {}
+    for row in links:
+        if row.get("architect_id") not in have and sportal.link_state(row) == "active":
+            have[row["architect_id"]] = f"{base}/sp/{row['token']}"
+    missing = [a for a in ids if a not in have]
+    if make and missing:
+        archs = await db.architects.find(tenancy.scope({"id": {"$in": missing}}, "architects", user),
+                                         {"_id": 0, "id": 1, "name": 1, "firm": 1}).to_list(len(missing))
+        for arch in archs:
+            row = {"id": new_id(), "token": sportal.new_token(sportal.ARCH_PREFIX), "architect_id": arch["id"],
+                   "architect_name": arch.get("name") or "", "architect_firm": arch.get("firm") or "",
+                   "share_pct": sportal.SHARE_DEFAULT, "note": "Made for an email campaign's kit cards",
+                   "expires_at": sportal.expires_at(EMAIL_PORTAL_LINK_DAYS), "revoked": False, "views": 0,
+                   "downloads": 0, "client_links": 0, "enquiries": 0, "created_by": user.get("name", ""),
+                   "created_by_id": user.get("id", ""), "created_at": now_iso()}
+            tenancy.stamp(row, "studio_partner_links", user)
+            await db.studio_partner_links.insert_one(dict(row))
+            await record_activity("architect", arch["id"], "share", user,
+                                  note=f"Architect portal link ({EMAIL_PORTAL_LINK_DAYS} days), for an email campaign")
+            have[arch["id"]] = f"{base}/sp/{row['token']}"
+    return have, len(missing)
+
+
+@api.get("/email/kits")
+async def email_kits_list(user: dict = Depends(get_current_user)):
+    """Published kits a kit card can show (names and facts only)."""
+    _email_require(user)
+    rows = await db.studio_kits.find(tenancy.scope({"status": "Published"}, "studio_kits", user),
+                                     {"_id": 0, "id": 1, "code": 1, "name": 1, "flat_type": 1, "range": 1, "slots": 1}) \
+        .sort([("flat_type", 1), ("name", 1)]).to_list(300)
+    return [{"id": k["id"], "code": k.get("code") or "", "name": k.get("name") or "", "flat_type": k.get("flat_type") or "",
+             "range": k.get("range") or "", "pieces": sum(int(s.get("qty") or 0) for s in k.get("slots") or [])}
+            for k in rows]
+
+
+_EMAIL_KIT_PICS: dict = {}
+
+
+@api.get("/public/email/kit-picture/{tenant_id}/{kit_id}/{sig}.jpg")
+async def email_kit_picture(tenant_id: str, kit_id: str, sig: str):
+    """A kit card's picture, for mail apps (no sign-in). The address is signed with the server's own key, so only
+    addresses this server wrote into an email work; it serves a Published kit's first product picture, 600 px wide."""
+    if not (re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tenant_id or "") and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", kit_id or "")
+            and hmac.compare_digest(str(sig or ""), _email_kit_sig(tenant_id, kit_id))):
+        raise HTTPException(status_code=404, detail="Not found")
+    viewer = _portal_viewer(tenant_id)
+    kit = await db.studio_kits.find_one({"tenant_id": tenant_id, "id": kit_id, "status": "Published"}, {"_id": 0})
+    if not kit:
+        raise HTTPException(status_code=404, detail="Not found")
+    _, first = await _email_kit_cover(kit, viewer, images=True)
+    pics = sportal.pictures_of(first or {})
+    src = pics[0] if pics else _studio_thumb(first or {}, tenant_id)
+    if not src:
+        raise HTTPException(status_code=404, detail="Not found")
+    key = (tenant_id, kit_id, len(src), hashlib.sha1(src[:2000].encode()).hexdigest())
+    if key not in _EMAIL_KIT_PICS:
+        try:
+            raw, _ = sportal.picture_bytes(src)
+            jpg = await asyncio.to_thread(emc_picture, raw)
+        except Exception:
+            raise HTTPException(status_code=404, detail="Not found")
+        if len(_EMAIL_KIT_PICS) > 200:
+            _EMAIL_KIT_PICS.clear()
+        _EMAIL_KIT_PICS[key] = jpg
+    return Response(content=_EMAIL_KIT_PICS[key], media_type="image/jpeg",
+                    headers={"Cache-Control": "public, max-age=86400"})
+
+
+def emc_picture(raw: bytes, width: int = 600) -> bytes:
+    """Any product picture -> a JPEG no wider than `width`, for email."""
+    from PIL import Image
+    im = Image.open(io.BytesIO(raw))
+    im = im.convert("RGB")
+    if im.width > width:
+        im = im.resize((width, max(1, round(im.height * width / im.width))), Image.LANCZOS)
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=82, optimize=True, progressive=True)
+    return buf.getvalue()
+
+
+def _email_campaign_doc(body: dict) -> dict:
+    return {"name": str(body.get("name") or "").strip()[:120] or "Untitled campaign",
+            "subject": str(body.get("subject") or "").strip()[:200],
+            "preview_text": str(body.get("preview_text") or "").strip()[:200],
+            "greeting": str(body.get("greeting") or "Dear").strip()[:30] or "Dear",
+            "show_greeting": bool(body.get("show_greeting", True)),
+            "blocks": emc.clean_blocks(body.get("blocks")),
+            "audience": emc.clean_audience(body.get("audience"))}
+
+
+async def _email_get(campaign_id: str, user: dict) -> dict:
+    doc = await db.email_campaigns.find_one(tenancy.scope({"id": campaign_id}, "email_campaigns", user),
+                                            EMAIL_CAMPAIGN_LEAN)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Campaign not found")
+    return doc
+
+
+@api.get("/email/status")
+async def email_status(user: dict = Depends(get_current_user)):
+    _email_require(user)
+    s = await _email_settings(user)
+    return {"connected": brevo.connected(), "sender": brevo.sender(), "reply_to": brevo.reply_to(),
+            "events_connected": bool(os.environ.get("BREVO_WEBHOOK_SECRET", "").strip()),
+            "daily_cap": s["daily_cap"], "sent_today": await _email_sent_today(user),
+            "allow_customers": s["allow_customers"], "footer_address": s["footer_address"], "company": s["company"],
+            "can_change_settings": user.get("role") == "admin"}
+
+
+@api.put("/email/settings")
+async def email_save_settings(body: dict, user: dict = Depends(require_admin)):
+    cap = int(body.get("daily_cap") or emc.DEFAULT_DAILY_CAP)
+    if not 1 <= cap <= 100000:
+        raise HTTPException(status_code=400, detail="The daily limit must be between 1 and 100,000")
+    current = await _wa_setting(EMAIL_SETTINGS_KEY, user)
+    doc = {"daily_cap": cap, "allow_customers": bool(body.get("allow_customers")),
+           "footer_address": str(body.get("footer_address") or "").strip()[:300],
+           "company": str(body.get("company") or "MADIO").strip()[:80] or "MADIO",
+           "brevo_folder_id": current.get("brevo_folder_id")}
+    await _wa_save_setting(EMAIL_SETTINGS_KEY, doc, user)
+    if bool(current.get("allow_customers")) != doc["allow_customers"]:
+        await record_activity("email_settings", EMAIL_SETTINGS_KEY, "customers_" + ("on" if doc["allow_customers"] else "off"),
+                              user, note="Marketing email to customers and leads")
+    return await email_status(user)
+
+
+@api.post("/email/audience")
+async def email_audience_preview(body: dict, user: dict = Depends(get_current_user)):
+    """How many people a campaign would reach, why others are left out, and a few names to check."""
+    _email_require(user)
+    recipients, skipped = await _email_build_audience(body.get("audience") or body, user)
+    out = {"count": len(recipients), "skipped": skipped,
+           "sample": [{k: r[k] for k in ("name", "firm", "email", "type")} for r in recipients[:8]]}
+    if body.get("kit_cards"):
+        have, missing = await _email_portal_links(recipients, user, make=False)
+        out["portal_links"] = {"have": len(have), "missing": missing}
+    return out
+
+
+@api.get("/email/campaigns")
+async def email_campaigns_list(user: dict = Depends(get_current_user)):
+    _email_require(user)
+    rows = await db.email_campaigns.find(tenancy.scope({}, "email_campaigns", user),
+                                         {"_id": 0, "blocks": 0}).sort("created_at", -1).to_list(500)
+    return rows
+
+
+@api.post("/email/campaigns")
+async def email_campaign_create(body: dict, user: dict = Depends(get_current_user)):
+    _email_require(user)
+    doc = {"id": new_id(), **_email_campaign_doc(body), "status": "draft", "counts": emc.summarize([]),
+           "parts": [], "created_at": now_iso(), "updated_at": now_iso(), "created_by": user.get("name", ""),
+           "created_by_id": user.get("id", "")}
+    tenancy.stamp(doc, "email_campaigns", user)
+    await db.email_campaigns.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+@api.get("/email/campaigns/{campaign_id}")
+async def email_campaign_get(campaign_id: str, user: dict = Depends(get_current_user)):
+    _email_require(user)
+    doc = await _email_get(campaign_id, user)
+    doc["problems"] = await _email_problems(doc, user) if doc["status"] == "draft" else []
+    if doc["status"] != "draft":
+        doc["recipients"] = await db.email_campaign_recipients.find(
+            tenancy.scope({"campaign_id": campaign_id}, "email_campaign_recipients", user),
+            {"_id": 0, "email": 1, "name": 1, "firm": 1, "status": 1, "part": 1, "type": 1, "updated_at": 1,
+             "error": 1}).sort("name", 1).to_list(20000)
+    return doc
+
+
+@api.put("/email/campaigns/{campaign_id}")
+async def email_campaign_update(campaign_id: str, body: dict, user: dict = Depends(get_current_user)):
+    _email_require(user)
+    doc = await _email_get(campaign_id, user)
+    if doc["status"] != "draft":
+        raise HTTPException(status_code=409, detail="A campaign that has started sending can't be changed")
+    changes = {**_email_campaign_doc({**doc, **body}), "updated_at": now_iso()}
+    await db.email_campaigns.update_one(tenancy.scope({"id": campaign_id}, "email_campaigns", user), {"$set": changes})
+    return await email_campaign_get(campaign_id, user)
+
+
+@api.delete("/email/campaigns/{campaign_id}")
+async def email_campaign_delete(campaign_id: str, user: dict = Depends(get_current_user)):
+    _email_require(user)
+    doc = await _email_get(campaign_id, user)
+    if doc["status"] != "draft":
+        raise HTTPException(status_code=409, detail="Only a draft can be deleted; a sent campaign stays as the record")
+    await db.email_campaigns.delete_one(tenancy.scope({"id": campaign_id}, "email_campaigns", user))
+    return {"deleted": True}
+
+
+@api.post("/email/campaigns/{campaign_id}/preview")
+async def email_campaign_preview(campaign_id: str, body: Optional[dict] = None, user: dict = Depends(get_current_user)):
+    _email_require(user)
+    doc = await _email_get(campaign_id, user)
+    s = await _email_settings(user)
+    name = str((body or {}).get("name") or "Priya")[:40]
+    kits = await _email_kits(doc, user, preview=True)
+    base = _email_portal_base()
+    return {"html": emc.render_html(doc, company=s["company"], footer_address=s["footer_address"],
+                                    preview_name=name, kits=kits, portal_link=f"{base}/sp/…" if base else ""),
+            "problems": await _email_problems(doc, user, kits)}
+
+
+@api.post("/email/campaigns/{campaign_id}/test")
+async def email_campaign_test(campaign_id: str, body: Optional[dict] = None, user: dict = Depends(get_current_user)):
+    """One copy to the person preparing it (their own CRM email, or an address they type)."""
+    _email_require(user)
+    doc = await _email_get(campaign_id, user)
+    if not brevo.connected():
+        raise HTTPException(status_code=400, detail="Brevo is not connected yet, so a test can't be sent")
+    kits = await _email_kits(doc, user)
+    issues = await _email_problems(doc, user, kits)
+    if issues:
+        raise HTTPException(status_code=400, detail=" ".join(issues))
+    me = await db.users.find_one({"id": user.get("id")}, {"_id": 0, "email": 1}) or {}
+    to = emc.normalize_email((body or {}).get("to") or me.get("email") or user.get("email") or "")
+    if not to:
+        raise HTTPException(status_code=400, detail="Type the address the test should go to")
+    s = await _email_settings(user)
+    if emc.remaining_today(s["daily_cap"], await _email_sent_today(user)) < 1:
+        raise HTTPException(status_code=429, detail="Today's email limit is used up; try again tomorrow")
+    html_body = emc.render_html(doc, company=s["company"], footer_address=s["footer_address"],
+                                preview_name=emc.first_name(user.get("name")) or "there", for_test=True, kits=kits)
+    ok, data = await asyncio.to_thread(brevo.send_single, to=to, subject="[Test] " + doc["subject"], html=html_body)
+    if not ok:
+        raise HTTPException(status_code=502, detail=data)
+    await db.email_test_sends.insert_one(tenancy.stamp(
+        {"id": new_id(), "campaign_id": campaign_id, "to": to, "sent_on": _email_today(), "at": now_iso(),
+         "by_user": user.get("name", "")}, "email_test_sends", user))
+    return {"sent_to": to}
+
+
+@api.post("/email/campaigns/{campaign_id}/send")
+async def email_campaign_send(campaign_id: str, body: dict, user: dict = Depends(get_current_user)):
+    """Start sending. Needs {"confirm": true}: the promoter's own yes on the confirm screen, which names the count."""
+    _email_require(user)
+    if body.get("confirm") is not True:
+        raise HTTPException(status_code=400, detail="Confirm the send first")
+    doc = await _email_get(campaign_id, user)
+    if doc["status"] != "draft":
+        raise HTTPException(status_code=409, detail="This campaign has already been sent or cancelled")
+    if not brevo.connected():
+        raise HTTPException(status_code=400, detail="Brevo is not connected yet, so nothing can be sent")
+    issues = await _email_problems(doc, user)
+    if issues:
+        raise HTTPException(status_code=400, detail=" ".join(issues))
+    recipients, skipped = await _email_build_audience(doc["audience"], user)
+    if not recipients:
+        raise HTTPException(status_code=400, detail="Nobody in this audience can be emailed")
+    expected = body.get("expected_count")
+    if expected is not None and int(expected) != len(recipients):
+        raise HTTPException(status_code=409, detail=f"The audience changed to {len(recipients)} people; check it again")
+    new_links = 0
+    if emc.has_kits(doc):
+        # Each architect's own portal link goes to Brevo with their contact; a missing one is made only on the
+        # promoter's yes on the confirm screen, which names how many.
+        links, new_links = await _email_portal_links(recipients, user, make=False)
+        if new_links and body.get("make_links") is not True:
+            raise HTTPException(status_code=409, detail=f"{new_links} of these architects don't have a portal link "
+                                                        "yet; confirm making them first")
+        if new_links:
+            links, _ = await _email_portal_links(recipients, user, make=True)
+        recipients = [{**r, "portal_url": links[r["ref_id"]]} for r in recipients if links.get(r.get("ref_id"))]
+        if not recipients:
+            raise HTTPException(status_code=400, detail="None of these architects has a portal link")
+    now = now_iso()
+    rows = [tenancy.stamp({"id": new_id(), "campaign_id": campaign_id, **r, "status": "queued", "part": 0,
+                           "created_at": now, "updated_at": now}, "email_campaign_recipients", user) for r in recipients]
+    await db.email_campaign_recipients.insert_many(rows)
+    counts = emc.summarize(rows)
+    res = await db.email_campaigns.update_one(
+        tenancy.scope({"id": campaign_id, "status": "draft"}, "email_campaigns", user),
+        {"$set": {"status": "sending", "counts": counts, "skipped": skipped, "send_requested_at": now,
+                  "send_requested_by": user.get("name", ""), "send_requested_by_id": user.get("id", ""),
+                  "updated_at": now}})
+    if not res.modified_count:
+        await db.email_campaign_recipients.delete_many(
+            tenancy.scope({"campaign_id": campaign_id}, "email_campaign_recipients", user))
+        raise HTTPException(status_code=409, detail="This campaign has already been sent or cancelled")
+    await record_activity("email_campaign", campaign_id, "send", user,
+                          note=f"{doc['name']}: {len(recipients)} people"
+                               + (f", {new_links} new portal links" if new_links else ""))
+    _email_start(tenancy.tenant_of(user), campaign_id)
+    return await email_campaign_get(campaign_id, user)
+
+
+@api.post("/email/campaigns/{campaign_id}/cancel")
+async def email_campaign_cancel(campaign_id: str, user: dict = Depends(get_current_user)):
+    """Stop the parts not yet handed to Brevo. A part Brevo already has can't be called back."""
+    _email_require(user)
+    doc = await _email_get(campaign_id, user)
+    if doc["status"] not in ("sending", "failed"):
+        raise HTTPException(status_code=409, detail="Only a campaign that is still sending can be stopped")
+    await db.email_campaign_recipients.update_many(
+        tenancy.scope({"campaign_id": campaign_id, "status": "queued"}, "email_campaign_recipients", user),
+        {"$set": {"status": "cancelled", "updated_at": now_iso()}})
+    await db.email_campaigns.update_one(tenancy.scope({"id": campaign_id}, "email_campaigns", user),
+                                        {"$set": {"status": "cancelled", "cancelled_by": user.get("name", ""),
+                                                  "updated_at": now_iso()}})
+    await _email_refresh_counts(tenancy.tenant_of(user), campaign_id)
+    await record_activity("email_campaign", campaign_id, "cancel", user, note=doc["name"])
+    return await email_campaign_get(campaign_id, user)
+
+
+@api.post("/email/campaigns/{campaign_id}/retry")
+async def email_campaign_retry(campaign_id: str, user: dict = Depends(get_current_user)):
+    """After a failed part (Brevo down, key wrong): send the people still queued."""
+    _email_require(user)
+    doc = await _email_get(campaign_id, user)
+    if doc["status"] != "failed":
+        raise HTTPException(status_code=409, detail="Only a failed campaign can be retried")
+    await db.email_campaigns.update_one(tenancy.scope({"id": campaign_id}, "email_campaigns", user),
+                                        {"$set": {"status": "sending", "last_error": "", "updated_at": now_iso()}})
+    _email_start(tenancy.tenant_of(user), campaign_id)
+    return await email_campaign_get(campaign_id, user)
+
+
+@api.post("/email/campaigns/{campaign_id}/refresh")
+async def email_campaign_refresh(campaign_id: str, user: dict = Depends(get_current_user)):
+    """Brevo's own totals for each part (opens, clicks), for when its events don't reach the CRM."""
+    _email_require(user)
+    doc = await _email_get(campaign_id, user)
+    totals = {"sent": 0, "delivered": 0, "opened": 0, "clicked": 0, "unsubscribed": 0, "bounced": 0, "complaints": 0}
+    errors = []
+    for p in doc.get("parts") or []:
+        if not p.get("brevo_campaign_id"):
+            continue
+        ok, data = await asyncio.to_thread(brevo.campaign_stats, p["brevo_campaign_id"])
+        if not ok:
+            errors.append(data)
+            continue
+        for k in totals:
+            totals[k] += int(data.get(k) or 0)
+    await db.email_campaigns.update_one(tenancy.scope({"id": campaign_id}, "email_campaigns", user),
+                                        {"$set": {"brevo_totals": totals, "brevo_totals_at": now_iso()}})
+    return {"brevo_totals": totals, "errors": errors[:3]}
+
+
+# ── opt-outs ──
+@api.get("/email/optouts")
+async def email_optouts_list(user: dict = Depends(get_current_user)):
+    _email_require(user)
+    return await db.email_optouts.find(tenancy.scope({}, "email_optouts", user), {"_id": 0}) \
+        .sort("created_at", -1).to_list(5000)
+
+
+async def _email_set_optout(email: str, user: dict, *, out: bool, source: str, reason: str = "") -> str:
+    e = emc.normalize_email(email)
+    if not e:
+        return ""
+    owned = tenancy.scope({"email": e}, "email_optouts", user)
+    if out:
+        existing = await db.email_optouts.find_one(owned, {"_id": 0, "id": 1})
+        await db.email_optouts.update_one(owned, {"$set": tenancy.stamp(
+            {"email": e, "source": source, "reason": reason[:200], "created_at": now_iso(),
+             "by_user": user.get("name", "")}, "email_optouts", user), "$setOnInsert": {"id": new_id()}}, upsert=True)
+        if not existing:
+            await record_activity("email_optout", e, "opt_out", user, note=f"{source}: {reason}"[:300])
+    elif (await db.email_optouts.delete_one(owned)).deleted_count:
+        await record_activity("email_optout", e, "opt_in", user, note=source)
+    return e
+
+
+@api.post("/email/optouts")
+async def email_optout_change(body: dict, user: dict = Depends(get_current_user)):
+    """{"email", "out": true|false}. Taking someone off the list here does not lift Brevo's own blocklist:
+    a person who unsubscribed in Brevo stays blocked there until they subscribe again themselves."""
+    _email_require(user)
+    e = await _email_set_optout(body.get("email", ""), user, out=bool(body.get("out", True)), source="manual",
+                                reason=str(body.get("reason") or ""))
+    if not e:
+        raise HTTPException(status_code=400, detail="That isn't an email address")
+    return {"email": e, "out": bool(body.get("out", True))}
+
+
+# ── Brevo's events (opened, clicked, bounced, unsubscribed) ──
+@api.post("/public/email/brevo-events/{secret}")
+async def email_brevo_events(secret: str, request: Request):
+    """Brevo's marketing webhook. The URL carries BREVO_WEBHOOK_SECRET; anything else is refused. Brevo can send
+    one event or a batch (a list). Only the recipient rows of campaigns this CRM sent are touched."""
+    expected = os.environ.get("BREVO_WEBHOOK_SECRET", "").strip()
+    if not expected or not hmac.compare_digest(secret, expected):
+        raise HTTPException(status_code=404, detail="Not found")
+    try:
+        payload = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Expected JSON")
+    events = payload if isinstance(payload, list) else [payload]
+    handled = 0
+    for ev in events[:1000]:
+        if not isinstance(ev, dict):
+            continue
+        email = emc.normalize_email(ev.get("email"))
+        camp = ev.get("camp_id")
+        if not email or camp in (None, ""):
+            continue
+        try:
+            camp = int(camp)
+        except (TypeError, ValueError):
+            continue
+        row = await db.email_campaign_recipients.find_one(  # tenant-safe: Brevo campaign ids are unique to the account
+            {"brevo_campaign_id": camp, "email": email}, {"_id": 0, "id": 1, "tenant_id": 1, "status": 1,
+                                                          "campaign_id": 1})
+        if not row or not row.get("tenant_id"):
+            continue
+        event = str(ev.get("event") or "")
+        new = emc.apply_event(row.get("status"), event)
+        entry = {"event": event[:30], "at": str(ev.get("date_event") or now_iso())[:40]}
+        if ev.get("URL"):
+            entry["url"] = str(ev["URL"])[:300]
+        upd: dict = {"$push": {"events": {"$each": [entry], "$slice": -20}}, "$set": {"updated_at": now_iso()}}
+        if new:
+            upd["$set"]["status"] = new
+        await db.email_campaign_recipients.update_one({"id": row["id"], "tenant_id": row["tenant_id"]}, upd)
+        if new in emc.OPT_OUT_EVENTS:
+            sys_user = {**_whatsapp_system_user(row["tenant_id"]), "id": "brevo-webhook", "name": "Brevo"}
+            await _email_set_optout(email, sys_user, out=True, source="brevo_" + new,
+                                    reason=str(ev.get("reason") or "")[:200])
+        await _email_refresh_counts(row["tenant_id"], row["campaign_id"])
+        handled += 1
+    return {"handled": handled}
+
+
+async def _email_refresh_counts(tenant_id: str, campaign_id: str) -> None:
+    rows = await db.email_campaign_recipients.find({"tenant_id": tenant_id, "campaign_id": campaign_id},
+                                                   {"_id": 0, "status": 1}).to_list(50000)
+    await db.email_campaigns.update_one({"id": campaign_id, "tenant_id": tenant_id},
+                                        {"$set": {"counts": emc.summarize(rows)}})
+
+
+# ── sending ──
+def _email_start(tenant_id: str, campaign_id: str) -> None:
+    if campaign_id in _EMAIL_RUNS:
+        return
+    task = asyncio.create_task(_email_run(tenant_id, campaign_id))
+    _EMAIL_TASKS.add(task)
+    task.add_done_callback(_EMAIL_TASKS.discard)
+
+
+async def _email_fail(tenant_id: str, campaign_id: str, reason: str) -> None:
+    await db.email_campaigns.update_one({"id": campaign_id, "tenant_id": tenant_id},
+                                        {"$set": {"status": "failed", "last_error": reason[:300],
+                                                  "updated_at": now_iso()}})
+
+
+async def _email_run(tenant_id: str, campaign_id: str) -> dict:
+    """Hand the next part of a campaign to Brevo: as many queued people as today's limit allows, as one Brevo list
+    and one Brevo campaign. The rest wait for tomorrow (the tick loop calls this again). Safe after a restart: a part
+    left half-made is either finished (Brevo has the campaign) or put back in the queue (it doesn't)."""
+    if campaign_id in _EMAIL_RUNS:
+        return {"busy": True}
+    _EMAIL_RUNS.add(campaign_id)
+    sys_user = {**_whatsapp_system_user(tenant_id), "id": "email-campaigns", "name": "Email campaigns"}
+    try:
+        camp = await db.email_campaigns.find_one({"id": campaign_id, "tenant_id": tenant_id}, {"_id": 0})
+        if not camp or camp.get("status") != "sending":
+            return {"skipped": True}
+        parts = camp.get("parts") or []
+        # A part this server didn't finish.
+        for p in parts:
+            if p.get("status") == "preparing" and not p.get("brevo_campaign_id"):
+                await db.email_campaign_recipients.update_many({"tenant_id": tenant_id, "campaign_id": campaign_id, "part": p["n"], "status": "sending"},
+                                                               {"$set": {"status": "queued", "part": 0}})
+                p["status"] = "dropped"
+            elif p.get("status") == "created":
+                ok, why = await asyncio.to_thread(brevo.send_now, p["brevo_campaign_id"])
+                if not ok and "sent" not in str(why).lower() and "process" not in str(why).lower():
+                    await db.email_campaigns.update_one({"id": campaign_id, "tenant_id": tenant_id},
+                                                        {"$set": {"parts": parts}})
+                    await _email_fail(tenant_id, campaign_id, why)
+                    return {"failed": why}
+                await _email_mark_part_sent(tenant_id, campaign_id, p)
+        parts = [p for p in parts if p.get("status") != "dropped"]
+        await db.email_campaigns.update_one({"id": campaign_id, "tenant_id": tenant_id}, {"$set": {"parts": parts}})
+
+        settings = await _email_settings(sys_user)
+        room = emc.remaining_today(settings["daily_cap"], await _email_sent_today(sys_user))
+        queued = await db.email_campaign_recipients.find({"tenant_id": tenant_id, "campaign_id": campaign_id, "status": "queued"}, {"_id": 0}) \
+            .sort("created_at", 1).to_list(max(room, 0) or 1)
+        if not queued:
+            await db.email_campaigns.update_one({"id": campaign_id, "tenant_id": tenant_id, "status": "sending"},
+                                                {"$set": {"status": "sent", "finished_at": now_iso(),
+                                                          "waiting_note": ""}})
+            await _email_refresh_counts(tenant_id, campaign_id)
+            return {"done": True}
+        if room < 1:
+            await db.email_campaigns.update_one(
+                {"id": campaign_id, "tenant_id": tenant_id},
+                {"$set": {"waiting_note": "Today's email limit is used up; the rest go out tomorrow"}})
+            return {"waiting": True}
+        # Don't hand Brevo anyone who opted out after the send was confirmed.
+        out = await _email_optout_set(sys_user)
+        batch = []
+        for r in queued[:room]:
+            if r["email"] in out:
+                await db.email_campaign_recipients.update_one({"id": r["id"], "tenant_id": tenant_id},
+                                                              {"$set": {"status": "skipped", "error": "opted out"}})
+            else:
+                batch.append(r)
+        if not batch:
+            return await _email_run_again(tenant_id, campaign_id)
+        n = max([p["n"] for p in parts] or [0]) + 1
+        part = {"n": n, "status": "preparing", "count": len(batch), "started_at": now_iso()}
+        parts.append(part)
+        await db.email_campaign_recipients.update_many(
+            {"id": {"$in": [r["id"] for r in batch]}, "tenant_id": tenant_id},
+            {"$set": {"status": "sending", "part": n, "updated_at": now_iso()}})
+        await db.email_campaigns.update_one({"id": campaign_id, "tenant_id": tenant_id}, {"$set": {"parts": parts}})
+
+        folder = settings.get("brevo_folder_id")
+        if not folder:
+            ok, folder = await asyncio.to_thread(brevo.create_folder, "MADIO CRM")
+            if not ok:
+                return await _email_part_failed(tenant_id, campaign_id, parts, part, folder)
+            s = await _wa_setting(EMAIL_SETTINGS_KEY, sys_user)
+            await _wa_save_setting(EMAIL_SETTINGS_KEY, {**{k: v for k, v in s.items() if k not in
+                                                         ("key", "tenant_id", "_id")}, "brevo_folder_id": folder},
+                                   sys_user)
+        kits = None
+        if emc.has_kits(camp):
+            kits = await _email_kits(camp, sys_user)
+            if any(k not in kits for k in emc.kit_ids(camp)):
+                return await _email_part_failed(tenant_id, campaign_id, parts, part,
+                                                "A kit card's kit isn't published any more")
+            ok, why = await asyncio.to_thread(brevo.ensure_text_attribute, emc.PORTAL_ATTR)
+            if not ok:
+                return await _email_part_failed(tenant_id, campaign_id, parts, part, why)
+        list_name = f"{camp['name'][:30]} {_email_today()} p{n}"
+        ok, list_id = await asyncio.to_thread(brevo.create_list, list_name, folder)
+        if not ok:
+            return await _email_part_failed(tenant_id, campaign_id, parts, part, list_id)
+        part["brevo_list_id"] = list_id
+        added = 0
+        for r in batch:
+            extra = {emc.PORTAL_ATTR: r.get("portal_url", "")} if kits is not None else None
+            if extra is not None and not r.get("portal_url"):
+                ok, why = False, "no portal link"
+            else:
+                ok, why = await asyncio.to_thread(brevo.upsert_contact, r["email"], r.get("first_name", ""),
+                                                  r.get("firm", ""), list_id, extra)
+            if ok:
+                added += 1
+            else:
+                await db.email_campaign_recipients.update_one({"id": r["id"], "tenant_id": tenant_id},
+                                                              {"$set": {"status": "failed", "error": str(why)[:200]}})
+        if not added:
+            return await _email_part_failed(tenant_id, campaign_id, parts, part, "Brevo took none of the contacts")
+        html_body = emc.render_html(camp, company=settings["company"], footer_address=settings["footer_address"],
+                                    kits=kits)
+        name = camp["name"] if n == 1 else f"{camp['name']} (part {n})"
+        ok, brevo_id = await asyncio.to_thread(brevo.create_campaign, name=name, subject=camp["subject"],
+                                               html=html_body, list_id=list_id, preview_text=camp.get("preview_text", ""),
+                                               tag="crm:" + campaign_id[:20])
+        if not ok:
+            return await _email_part_failed(tenant_id, campaign_id, parts, part, brevo_id)
+        part.update({"brevo_campaign_id": brevo_id, "status": "created"})
+        await db.email_campaign_recipients.update_many({"tenant_id": tenant_id, "campaign_id": campaign_id, "part": n, "status": "sending"},
+                                                       {"$set": {"brevo_campaign_id": brevo_id}})
+        await db.email_campaigns.update_one({"id": campaign_id, "tenant_id": tenant_id}, {"$set": {"parts": parts}})
+        ok, why = await asyncio.to_thread(brevo.send_now, brevo_id)
+        if not ok:
+            await _email_fail(tenant_id, campaign_id, why)
+            return {"failed": why}
+        await _email_mark_part_sent(tenant_id, campaign_id, part)
+        await db.email_campaigns.update_one({"id": campaign_id, "tenant_id": tenant_id}, {"$set": {"parts": parts}})
+        return await _email_run_again(tenant_id, campaign_id)
+    except Exception as e:
+        logger.exception("Email campaign send failed")
+        await _email_fail(tenant_id, campaign_id, f"Unexpected error: {e}")
+        return {"failed": str(e)}
+    finally:
+        _EMAIL_RUNS.discard(campaign_id)
+        await _email_refresh_counts(tenant_id, campaign_id)
+
+
+async def _email_run_again(tenant_id: str, campaign_id: str) -> dict:
+    """After a part: finish the campaign now if nobody is left queued; otherwise the next tick sends more."""
+    left = await db.email_campaign_recipients.count_documents(
+        {"tenant_id": tenant_id, "campaign_id": campaign_id, "status": "queued"})
+    if not left:
+        await db.email_campaigns.update_one({"id": campaign_id, "tenant_id": tenant_id, "status": "sending"},
+                                            {"$set": {"status": "sent", "finished_at": now_iso(), "waiting_note": ""}})
+        return {"done": True}
+    return {"more": left}
+
+
+async def _email_mark_part_sent(tenant_id: str, campaign_id: str, part: dict) -> None:
+    await db.email_campaign_recipients.update_many(
+        {"tenant_id": tenant_id, "campaign_id": campaign_id, "part": part["n"], "status": "sending"},
+        {"$set": {"status": "sent", "sent_on": _email_today(), "sent_at": now_iso(), "updated_at": now_iso()}})
+    part.update({"status": "sent", "sent_at": now_iso()})
+
+
+async def _email_part_failed(tenant_id: str, campaign_id: str, parts: list, part: dict, reason) -> dict:
+    """Nothing of this part reached anyone: put its people back in the queue and stop until someone retries."""
+    await db.email_campaign_recipients.update_many(
+        {"tenant_id": tenant_id, "campaign_id": campaign_id, "part": part["n"], "status": "sending"},
+        {"$set": {"status": "queued", "part": 0}})
+    part["status"] = "dropped"
+    await db.email_campaigns.update_one({"id": campaign_id, "tenant_id": tenant_id},
+                                        {"$set": {"parts": [p for p in parts if p.get("status") != "dropped"]}})
+    await _email_fail(tenant_id, campaign_id, str(reason))
+    return {"failed": str(reason)}
+
+
+async def _maybe_run_email_campaigns() -> None:
+    """Every tick: send the next part of any campaign still sending (the rest of a big list, the day after)."""
+    try:
+        if not brevo.connected():
+            return
+        due = await db.email_campaigns.find({"status": "sending"},  # tenant-safe: each row carries its own tenant
+                                            {"_id": 0, "id": 1, "tenant_id": 1}).to_list(20)
+        for c in due:
+            if c["id"] not in _EMAIL_RUNS and c.get("tenant_id"):
+                _email_start(c["tenant_id"], c["id"])
+    except Exception:
+        logger.exception("Email campaign check failed")
+
+
 # ═════════════ WhatsApp → leads (wa_lead_capture.py, docs/WHATSAPP.md "Leads from WhatsApp") ═════════════
 # Salesforce web-to-lead for WhatsApp: every new chat, the lead tag, or a contact card a staff member shares with the
 # business number becomes a lead (source WhatsApp), through the same conversion as the Inbox's Make lead, so a
@@ -37095,6 +38178,84 @@ async def deal_stage_days_save(payload: dict, user: dict = Depends(require_admin
                                                          "updated_at": now_iso(), "updated_by": user.get("name", "")},
                                                         "settings", user)}, upsert=True)
     return await deal_stage_days(user)
+
+
+# ── Sales forecast (docs/FORECAST.md; rules in forecast.py) ──
+# The deals the caller may see (the Quotations grant, own / team scope by owner), by the month they should close, in
+# Won / Commit / Best case / Pipeline, against the company's monthly targets. Targets are set by the admin and the
+# promoters, and shown to whoever sees the whole company's deals (a rep limited to their own deals sees their own
+# figures, not the company's target).
+import forecast as fcast  # noqa: E402
+
+
+async def _sales_targets(user: dict) -> dict:
+    row = await db.settings.find_one(tenancy.scope({"key": fcast.SETTINGS_KEY}, "settings", user), {"_id": 0})
+    return fcast.clean_targets((row or {}).get("targets"))
+
+
+def _stage_chance(stages: list):
+    by = {}
+    for s in stages or ():
+        if s.get("probability") is not None:
+            by[str(s.get("key") or "")] = s["probability"]
+            by[str(s.get("label") or "").strip().lower()] = s["probability"]
+
+    def chance(d: dict) -> float:
+        own = d.get("probability")
+        if isinstance(own, (int, float)) and not isinstance(own, bool):
+            return float(own)
+        st = str(d.get("stage") or "").strip()
+        return float(by.get(st.lower(), by.get(tenancy.stage_key(st), 0)) or 0)
+    return chance
+
+
+@api.get("/forecast")
+async def sales_forecast(months: int = 6, division: str = "", owner: str = "", user: dict = Depends(get_current_user)):
+    roles = await _require_permission("quotes", "view", user)
+    rows = await _visible_rows(user, roles, "opportunities", "quotes", "owner",
+                               {"_id": 0, "id": 1, "name": 1, "status": 1, "stage": 1, "value": 1, "probability": 1,
+                                "owner": 1, "expected_close": 1, "closed_at": 1, "division": 1, "division_key": 1,
+                                "lead_id": 1, "primary_quote_id": 1, "primary_quote_no": 1}, limit=50000)
+    want_div = lc.deal_division({"division": division})
+    rows = [o for o in rows if (not division or o.get("division_key") == want_div)
+            and (not owner or str(o.get("owner") or "").strip().lower() == owner.strip().lower())]
+    stages, _enforced = await workflow_for("quote", user)
+    whole = _is_promoter(user) or perm.scope_for(user, roles, "quotes") == "all"
+    out = fcast.build(rows, _stage_chance(stages), _ist_today(), months, await _sales_targets(user),
+                      division=want_div, show_targets=whole and not owner)
+    out["can_set_targets"] = _is_promoter(user)
+    out["owners"] = sorted({str(o.get("owner") or "").strip() for o in rows if o.get("owner")} - {""})
+    return out
+
+
+@api.get("/forecast/targets")
+async def sales_targets_get(user: dict = Depends(get_current_user)):
+    if not _is_promoter(user):
+        raise HTTPException(status_code=403, detail="Sales targets are set by the admin and the promoters")
+    return {"targets": await _sales_targets(user)}
+
+
+@api.put("/forecast/targets")
+async def sales_targets_save(payload: dict, user: dict = Depends(get_current_user)):
+    """Admin and promoters: {"targets": {"2027-01": {"_all": 1500000}}} or split by division key. A month left out is
+    kept; a month sent with no figures is cleared."""
+    if not _is_promoter(user):
+        raise HTTPException(status_code=403, detail="Sales targets are set by the admin and the promoters")
+    sent = (payload or {}).get("targets")
+    if not isinstance(sent, dict):
+        raise HTTPException(status_code=400, detail="Send the targets by month")
+    merged = await _sales_targets(user)
+    for month, row in sent.items():
+        if fcast.MONTH_RE.match(str(month or "")):
+            merged.pop(str(month), None)
+    merged.update(fcast.clean_targets(sent))
+    await db.settings.update_one(tenancy.scope({"key": fcast.SETTINGS_KEY}, "settings", user),
+                                 {"$set": tenancy.stamp({"key": fcast.SETTINGS_KEY, "targets": merged,
+                                                         "updated_at": now_iso(), "updated_by": user.get("name", "")},
+                                                        "settings", user)}, upsert=True)
+    await record_activity("settings", fcast.SETTINGS_KEY, "update", user, after={"months": sorted(sent)},
+                          note="Sales targets updated")
+    return {"targets": merged}
 
 
 @api.get("/opportunities/{opp_id}")
@@ -38683,6 +39844,107 @@ async def seed_landing_cash_set() -> dict:
         tenant_cache.drop(tid, "roles")
         out[tid] = made
     return out
+
+
+# ---------- Promoter Role (owner, Dec 18 2026) ----------
+# "Promoter access with access to all the data, except landing prices ... put as toggle option ... for now, give that
+# access to that particular role. And ensure that I can disable or enable from time to time." One Role, flagged by the
+# server (permissions.PROMOTER_FLAG), that opens every module company-wide; landing prices and cash are two switches on
+# it that only an administrator flips (both on when it is made). Made by an administrator's click, not at start-up, so
+# nothing in a live company changes by itself. Salesforce: a permission set group the admin mutes / unmutes;
+# Dynamics 365: a field security profile switched on or off for a team.
+PROMOTER_ROLE_NAME = "Promoter"
+PROMOTER_SWITCHES = {"landing_prices": ("view_cost",), "cash": ("view_cash", "split_payments")}
+_PROMOTER_LOCKS: dict = {}
+
+
+def _promoter_role_doc(name: str) -> dict:
+    return {"name": name, "kind": perm.ROLE_KIND, "active": True, "divisions": [], perm.PROMOTER_FLAG: True,
+            "permissions": [{"module": m, "view": True, "create": True, "edit": True, "delete": False,
+                             "approve": True, "export": True, "scope": "all"} for m in ROLE_MODULES],
+            "special": list(perm.SPECIAL_ACCESS),
+            "description": "Promoters: every module, company-wide. Landing prices and cash are switches an "
+                           "administrator turns on or off on People & access."}
+
+
+async def _promoter_role(tid: str) -> dict | None:
+    return await db.roles.find_one({"tenant_id": tid, perm.PROMOTER_FLAG: True, "kind": {"$ne": perm.SET_KIND}},
+                                   {"_id": 0})
+
+
+def _promoter_switches(role: dict | None) -> dict:
+    ticks = set((role or {}).get("special") or [])
+    return {k: all(x in ticks for x in keys) for k, keys in PROMOTER_SWITCHES.items()}
+
+
+async def _promoter_answer(user: dict) -> dict:
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    role = await _promoter_role(tid)
+    people = []
+    if role:
+        people = await db.users.find({"tenant_id": tid, "role_id": role["id"]},
+                                     {"_id": 0, "id": 1, "name": 1, "username": 1, "active": 1}).to_list(200)
+    return {"role": ({"id": role["id"], "name": role.get("name", ""), "active": role.get("active") is not False,
+                      **_promoter_switches(role)} if role else None),
+            "people": sorted(({"id": p["id"], "name": p.get("name") or p.get("username") or "",
+                               "username": p.get("username", ""), "active": p.get("active") is not False}
+                              for p in people), key=lambda p: p["name"].lower())}
+
+
+@api.get("/admin/access/promoter")
+async def access_promoter(user: dict = Depends(require_admin)):
+    """The Promoter Role, its two switches (landing prices, cash) and who holds it. Reads only."""
+    return await _promoter_answer(user)
+
+
+@api.post("/admin/access/promoter/setup")
+async def access_promoter_setup(user: dict = Depends(require_admin)):
+    """Make the company's Promoter Role (every module, company-wide; landing prices and cash on). Nobody is put on it:
+    the administrator picks the promoters. Does nothing if it already exists."""
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    async with _tenant_turn(_PROMOTER_LOCKS, user):
+        if await _promoter_role(tid):
+            return await _promoter_answer(user)
+        name = PROMOTER_ROLE_NAME
+        if await db.roles.find_one({"tenant_id": tid, "name": name}, {"_id": 1}):
+            name = f"{PROMOTER_ROLE_NAME} (all data)"       # the company already has its own Role of that name
+        await _access_backup(user, "Before making the Promoter role")
+        doc = tenancy.stamp({"id": new_id(), "created_at": now_iso(), **_promoter_role_doc(name)}, "roles", user)
+        await db.roles.insert_one(dict(doc))
+        _roles_changed(user)
+        await _audit("role_changed", user, f"{name} made (Promoter role: landing prices on, cash on)")
+    return await _promoter_answer(user)
+
+
+class PromoterSwitches(BaseModel):
+    landing_prices: Optional[bool] = None
+    cash: Optional[bool] = None
+
+
+@api.put("/admin/access/promoter/switches")
+async def access_promoter_switches(payload: PromoterSwitches, user: dict = Depends(require_admin)):
+    """Turn landing prices and / or cash on or off for everyone on the Promoter Role, at once and at any time."""
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    async with _tenant_turn(_PROMOTER_LOCKS, user):
+        role = await _promoter_role(tid)
+        if not role:
+            raise HTTPException(status_code=404, detail="There is no Promoter role yet. Make it first.")
+        ticks = set(role.get("special") or [])
+        said = []
+        for switch, keys in PROMOTER_SWITCHES.items():
+            on = getattr(payload, switch)
+            if on is None:
+                continue
+            ticks = (ticks | set(keys)) if on else (ticks - set(keys))
+            said.append(f"{switch.replace('_', ' ')} {'on' if on else 'off'}")
+        if not said:
+            raise HTTPException(status_code=400, detail="Say which switch to turn on or off.")
+        special = [k for k in perm.SPECIAL_ACCESS if k in ticks]
+        await db.roles.update_one({"tenant_id": tid, "id": role["id"]},
+                                  {"$set": {"special": special, "updated_at": now_iso()}})
+        _roles_changed(user)
+        await _audit("role_changed", user, f"{role.get('name', '')}: " + ", ".join(said))
+    return await _promoter_answer(user)
 
 
 async def go_live_auto_starter_flows():
@@ -40977,6 +42239,103 @@ async def _portal_enquiry_save(c: dict, row: dict, viewer: dict, writer: dict, k
 
 
 # ══════════════════════════════════════════════════════════════════
+# Website enquiries into leads (docs/WEB_ENQUIRIES.md). Rules: web_enquiry.py.
+# ══════════════════════════════════════════════════════════════════
+import web_enquiry as webq  # noqa: E402
+
+_WEBQ_LIMIT = webq.RateLimit()
+
+
+def _webq_writer(tenant_id: str) -> dict:
+    return {"id": "website", "name": "Website", "username": "website", "tenant_id": tenant_id, "role": "admin"}
+
+
+async def _webq_settings(user: dict) -> dict:
+    return await db.settings.find_one(tenancy.scope({"key": webq.SETTINGS_KEY}, "settings", user), {"_id": 0}) or {}
+
+
+def _webq_out(row: dict) -> dict:
+    token = row.get("token") or ""
+    return {"enabled": bool(row.get("enabled")), "assign_to": row.get("assign_to") or "",
+            "default_division": row.get("default_division") or "", "token": token,
+            "path": f"/api/public/web-enquiry/{token}" if token else "", "received": int(row.get("received") or 0),
+            "last_at": row.get("last_at") or ""}
+
+
+@api.get("/web-enquiries/settings")
+async def web_enquiry_settings(user: dict = Depends(require_admin)):
+    return _webq_out(await _webq_settings(user))
+
+
+@api.put("/web-enquiries/settings")
+async def web_enquiry_settings_save(payload: dict, user: dict = Depends(require_admin)):
+    """Admin: switch website enquiries on or off, who gets them, the division when the form doesn't say, and
+    `new_key: true` to replace the address (the old one stops working at once)."""
+    current = await _webq_settings(user)
+    data = webq.clean_settings(payload, current)
+    await db.settings.update_one(tenancy.scope({"key": webq.SETTINGS_KEY}, "settings", user),
+                                 {"$set": tenancy.stamp({"key": webq.SETTINGS_KEY, **data, "updated_at": now_iso(),
+                                                         "updated_by": user.get("name", "")}, "settings", user)},
+                                 upsert=True)
+    await record_activity("settings", webq.SETTINGS_KEY, "update", user,
+                          after={k: data[k] for k in ("enabled", "assign_to", "default_division")},
+                          note="New website address made" if data["token"] != current.get("token") else "")
+    return _webq_out({**current, **data})
+
+
+@api.post("/public/web-enquiry/{key}")
+async def public_web_enquiry(key: str, request: Request):
+    """The company website's enquiry form (JSON or an ordinary form post). A note on an open lead on the same number
+    in that division, else a new lead with Source Website. Salesforce: Web-to-Lead; Dynamics: Customer Insights
+    marketing forms."""
+    if not key or len(key) < 16:
+        raise HTTPException(status_code=404, detail="Not found")
+    row = await db.settings.find_one({"key": webq.SETTINGS_KEY, "token": key}, {"_id": 0})
+    if not row or not row.get("enabled"):
+        raise HTTPException(status_code=404, detail="Not found")
+    if not _WEBQ_LIMIT.allow(_client_ip(request)):
+        raise HTTPException(status_code=429, detail="Too many enquiries from here; please call us instead")
+    fields = webq.parse_body(await request.body(), request.headers.get("content-type", ""))
+    if webq.is_bot(fields):
+        return {"ok": True}
+    try:
+        f = webq.clean(fields)
+    except webq.WebEnquiryError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    writer = _webq_writer(row.get("tenant_id") or DEFAULT_TENANT)
+    profile = await _get_business_profile(writer)
+    division = webq.division_for(f"{f['interested_in']} {f['subject']}", profile.get("divisions") or [],
+                                 row.get("default_division") or "")
+    note = webq.note_text(f)
+    entry = {"at": now_iso(), "by": "Website", "kind": "note", "text": note}
+    found = await _open_leads_by_phone(f["phone"], writer, divisions=[division] if division else None)
+    if found:
+        await db.leads.update_one(tenancy.scope({"id": found[0]["id"]}, "leads", writer), {"$push": {"log": entry}})
+        await record_activity("lead", found[0]["id"], "update", writer, note="Website enquiry again")
+    else:
+        lead = {"id": new_id(), "created_at": now_iso(), "date": lc.today_iso(), "name": f["name"], "phone": f["phone"],
+                "phone_country_code": "+91", "email": f["email"], "source": "Website", "reference": "Website",
+                "stage": "New", "follow_up_date": "", "value": 0, "remarks": note,
+                "assigned_to": row.get("assign_to") or "", "division": division,
+                "divisions": [division] if division else [], "web_form": f["form"],
+                "web_tracking": f["tracking"], "log": [entry]}
+        await _link("leads", lead, writer)
+        stamp_fy(lead, "leads")
+        tenancy.stamp(lead, "leads", writer)
+        await _lead_response_start(lead, writer)
+        await db.leads.insert_one(dict(lead))
+        lead.pop("_id", None)
+        await record_activity("lead", lead["id"], "create", writer, after={"source": "Website"}, note=note)
+        try:
+            await run_stage_automation("leads", None, lead, writer, created=True)
+        except Exception:                           # a flow's failure never loses the enquiry
+            logging.getLogger(__name__).exception("lead automation after website enquiry")
+    await db.settings.update_one(tenancy.scope({"key": webq.SETTINGS_KEY, "token": key}, "settings", writer),
+                                 {"$inc": {"received": 1}, "$set": {"last_at": now_iso()}})
+    return {"ok": True}                            # the same answer either way: says nothing about who already enquired
+
+
+# ══════════════════════════════════════════════════════════════════
 # Payment reminders (docs/PAYMENT_REMINDERS.md). Rules: payment_reminders.py.
 # ══════════════════════════════════════════════════════════════════
 async def _reminder_settings(user: dict) -> dict:
@@ -42628,7 +43987,10 @@ async def _fulfilment_on_receipt(po: dict, received_now: list, vendor_invoice_no
         it = await db.sales_order_items.find_one(owned, {"_id": 0})
         if not it:
             continue
-        unit = actual if actual > 0 else lc.money(lines[idx].get("rate"))
+        # A line ordered in boxes and stocked in pieces fills the order in pieces, at the cost of one piece.
+        per_unit = _po_per_unit(lines[idx].get("per_unit"))
+        unit = (actual if actual > 0 else lc.money(lines[idx].get("rate"))) / per_unit
+        qty = round(qty * per_unit, 3)
         cost = ffl.weighted_cost(it.get("received_qty"), it.get("actual_unit_cost"), qty, unit)
         patch = {"received_qty": round(lc.money(it.get("received_qty")) + qty, 3), "actual_unit_cost": cost,
                  "updated_at": now_iso()}
@@ -43695,6 +45057,7 @@ async def _agent_task_dispatch_loop():
         await _maybe_run_payment_reminders()
         await _maybe_run_lead_response_checks()
         await _maybe_run_wa_broadcasts()
+        await _maybe_run_email_campaigns()
         await _maybe_run_clearance_rebuilds()
         await asyncio.sleep(15)
 
@@ -43961,7 +45324,13 @@ async def _startup_upkeep_steps():
             db.whatsapp_broadcast_recipients.create_index([("tenant_id", 1), ("broadcast_id", 1), ("status", 1)]),
             db.whatsapp_broadcast_recipients.create_index([("tenant_id", 1), ("wa", 1), ("sent_at", -1)]),
             db.whatsapp_optouts.create_index([("tenant_id", 1), ("phone", 1)], unique=True),
-            db.whatsapp_wa_templates.create_index([("tenant_id", 1), ("name", 1), ("language", 1)]))
+            db.whatsapp_wa_templates.create_index([("tenant_id", 1), ("name", 1), ("language", 1)]),
+            # Email campaigns (docs/EMAIL_CAMPAIGNS.md): Brevo's events find a person by Brevo's campaign id alone;
+            # the daily limit counts today's sends; one opt-out per address per company.
+            db.email_campaign_recipients.create_index([("brevo_campaign_id", 1), ("email", 1)]),
+            db.email_campaign_recipients.create_index([("tenant_id", 1), ("campaign_id", 1), ("status", 1)]),
+            db.email_campaign_recipients.create_index([("tenant_id", 1), ("sent_on", 1)]),
+            db.email_optouts.create_index([("tenant_id", 1), ("email", 1)], unique=True))
     except Exception as e:
         logger.warning(f"WhatsApp indexes not created: {e}")
 
